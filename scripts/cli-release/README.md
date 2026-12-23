@@ -90,7 +90,9 @@ Windows uses its native architecture and MSVC target.
 
 Use the pinned Rust toolchain, Node 24 and npm 11.5.1 or newer. Build each target
 on its matching OS and architecture; GNU builds additionally need Docker.
-Choose new absolute output directories.
+Choose new absolute output directories. Install the [Models package](../../data/ai/README.md#installing-the-catalogue)
+before building or checking notices. Rust embeds its model data and the
+notice generator reads its licence.
 
 ```sh
 node scripts/cli-release/native-build.mjs --target aarch64-apple-darwin --out "$PWD/.tmp/native-artifacts"

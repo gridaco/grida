@@ -74,7 +74,8 @@ accepted configuration. Tool descriptions stay beside their schemas. The
 
 ## Run locally
 
-Build with `cargo build -p grida-agent --locked`. Use an absolute workspace
+Install the [Models package](../../data/ai/README.md#installing-the-catalogue)
+before the first `cargo build -p grida-agent --locked`. Use an absolute workspace
 directory and a dedicated state directory. The host creates missing state
 directories with private permissions where the platform supports them.
 The state directory contains the session database `agent.sqlite` and has one
@@ -188,7 +189,7 @@ compatible protocol. Custom destinations can use an explicitly selected
 environment key. Each dispatch revalidates the captured credential and sends
 it only in the approved provider header.
 
-Direct launches use the [bundled Models V2 release](../../data/ai/models/v2)
+Direct launches use the [bundled Models V2 release](../../data/ai/README.md)
 offline. For OpenRouter PNG input, use the exact active model ID with the
 stored OpenRouter key on its reviewed endpoint. For Responses, use the
 exact OpenAI wire ID (for example, `gpt-6.1-sol`). Both the model and its

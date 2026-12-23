@@ -35,21 +35,30 @@ for (const [name, paths, expected] of [
     ["conformance", "docs", "tooling"],
   ],
   ["AI SDK source", ["packages/grida-ai/src/index.ts"], ["conformance"]],
+  [
+    "Models release pin",
+    ["packages/grida-ai/package.json"],
+    ["rust", "conformance", "native", "docs"],
+  ],
+  [
+    "Models release update with lockfile",
+    ["packages/grida-ai/package.json", "pnpm-lock.yaml"],
+    groups,
+  ],
+  [
+    "Rust Models setup",
+    [".github/actions/setup-rust-models/action.yml"],
+    groups,
+  ],
   ["shared auth source", ["packages/grida-auth/src/index.ts"], ["conformance"]],
   ["SDK dependencies", ["packages/grida-auth/package.json"], ["conformance"]],
-  ...[
-    "presets.json",
-    "native-inputs.json",
-    "compat/installed-v1.json",
-    "models/v2/manifest.json",
-    "models/v2/models.json",
-    "models/v2/agents.json",
-    "models/v2/LICENSE",
-  ].map((file) => [
-    "shared Models input " + file,
-    ["data/ai/" + file],
-    ["rust", "conformance", "native", "docs"],
-  ]),
+  ...["presets.json", "native-inputs.json", "compat/installed-v1.json"].map(
+    (file) => [
+      "shared Models input " + file,
+      ["data/ai/" + file],
+      ["rust", "conformance", "native", "docs"],
+    ]
+  ),
   [
     "Cargo dependencies",
     ["Cargo.lock"],
@@ -480,6 +489,7 @@ test("auth infrastructure retains cross-product checks; Machine API remains unco
     [".npmrc", true],
     [".cargo/config.toml", true],
     ["crates/grida-ai/src/lib.rs", true],
+    ["packages/grida-ai/package.json", true],
   ]) {
     assert.equal(
       patterns.some((pattern) => path.matchesGlob(file, pattern)),
@@ -513,6 +523,36 @@ test("all general package CI Turbo tasks exclude the Cargo-backed CLI", () => {
     workflow,
     /node --test \.github\/scripts\/ci-changes\.test\.mjs/
   );
+});
+
+test("standalone Rust builds and license checks install the pinned Models input", () => {
+  const read = (file) => readFileSync(path.join(root, file), "utf8");
+  const action = ".github/actions/setup-rust-models";
+  assert.match(
+    read(`${action}/action.yml`),
+    /run: pnpm --filter @grida\/ai install --frozen-lockfile --ignore-scripts$/m
+  );
+  for (const [file, consumers] of [
+    ["rust.yml", { check: "cargo clippy" }],
+    [
+      "cli-native.yml",
+      { build: "native-build.mjs", candidate: "native-notices.mjs" },
+    ],
+  ]) {
+    const workflow = read(`.github/workflows/${file}`);
+    const setup = `uses: ./${action}`;
+    // Matrix discovery, installed proofs and full workspace installs skip it.
+    assert.equal(
+      workflow.split(setup).length - 1,
+      Object.keys(consumers).length
+    );
+    for (const [job, command] of Object.entries(consumers)) {
+      const steps = workflow.split(`\n  ${job}:\n`)[1]?.split(/^  \S/m)[0];
+      assert(steps?.includes(setup), `${file} ${job} must install Models`);
+      assert(steps.indexOf(setup) < steps.indexOf(command), command);
+      assert.doesNotMatch(steps, /pnpm install/);
+    }
+  }
 });
 
 test("documentation proof has its own CI gate while local and release verification require both suites", () => {

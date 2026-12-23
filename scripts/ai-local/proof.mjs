@@ -29,6 +29,7 @@ const require = createRequire(path.join(repository, "package.json"));
 const guard = fileURLToPath(new URL("./network.cjs", import.meta.url));
 const forbidden =
   /^(?:@grida\/(?!ai$)|@app\/|@agentclientprotocol\/|grida$|electron$|next$|react(?:-dom)?$|hono$|@hono\/|drizzle-orm$)/;
+const modelAssets = ["manifest.json", "models.json", "agents.json"];
 const names = ["grida-ai"];
 const reportPath = path.join(repository, ".cache/ai-local/result.json");
 
@@ -74,6 +75,12 @@ async function sourceHashes() {
   const result = {};
   for (const name of names) {
     const root = path.join(repository, "packages", name);
+    const models = await installed("@grida/ai-models", root);
+    for (const file of ["package.json", "LICENSE", ...modelAssets]) {
+      result[`@grida/ai-models/${file}`] = createHash("sha256")
+        .update(await readFile(path.join(models, file)))
+        .digest("hex");
+    }
     for (const filename of [
       ...(await files(path.join(repository, "data/ai"))).filter(
         (file) => file.endsWith(".json") || path.basename(file) === "LICENSE"
@@ -94,19 +101,25 @@ async function sourceHashes() {
   return result;
 }
 
-// Only the input readers may reach outside the package. Generated modules and
-// packed declarations must use package-local paths for every relative import.
-export function assertRelativeImport(root, filename, specifier) {
+// The seed reader is the sole build-time consumer of Models. Neither packed
+// code nor declarations may require the upstream package at runtime.
+export function assertSdkImport(root, filename, specifier) {
   const reader = path.relative(root, filename).split(path.sep).join("/");
   if (
     reader === "src/catalogue/bundled-models.ts" &&
-    [
-      "../../../../data/ai/models/v2/manifest.json",
-      "../../../../data/ai/models/v2/models.json",
-      "../../../../data/ai/models/v2/agents.json",
-    ].includes(specifier)
+    modelAssets.some((file) => specifier === `@grida/ai-models/${file}`)
   )
     return;
+  if (!specifier.startsWith(".")) {
+    const dependency = specifier.startsWith("@")
+      ? specifier.split("/").slice(0, 2).join("/")
+      : specifier.split("/")[0];
+    assert(
+      !isBuiltin(specifier) && !forbidden.test(dependency),
+      `Forbidden SDK import: ${specifier}`
+    );
+    return;
+  }
   if (
     specifier === "../../../data/ai/native-inputs.json" &&
     [
@@ -430,19 +443,31 @@ async function main() {
     report.dependencies = instances;
 
     let audited = 0;
+    let auditedRuntime = 0;
     for (const name of names) {
       const source = path.join(repository, "packages", name);
       const packageName = JSON.parse(
         await readFile(path.join(source, "package.json"), "utf8")
       ).name;
       const installedPackage = path.join(runtime, "node_modules", packageName);
+      const models = await installed("@grida/ai-models", source);
+      assert.deepEqual(
+        await readFile(path.join(installedPackage, "dist", "LICENSE.models")),
+        await readFile(path.join(models, "LICENSE")),
+        "Packed SDK must include the upstream Models licence"
+      );
       const candidates = [
         ...(await files(path.join(source, "src"))),
         ...(await files(path.join(installedPackage, "dist"))),
       ];
       for (const filename of candidates) {
+        const root = filename.startsWith(source + path.sep)
+          ? source
+          : installedPackage;
+        const runtimeFile =
+          root === installedPackage && /\.[cm]?js$/.test(filename);
         if (
-          !/\.[cm]?tsx?$/.test(filename) ||
+          (!runtimeFile && !/\.[cm]?tsx?$/.test(filename)) ||
           /\.(?:test|spec)\./.test(filename)
         )
           continue;
@@ -451,25 +476,14 @@ async function main() {
           true,
           true
         ).importedFiles) {
-          const specifier = imported.fileName;
-          const dependency = specifier.startsWith("@")
-            ? specifier.split("/").slice(0, 2).join("/")
-            : specifier.split("/")[0];
-          assert(
-            !isBuiltin(specifier) && !forbidden.test(dependency),
-            "Host import in source/declarations"
-          );
-          if (specifier.startsWith(".")) {
-            const root = filename.startsWith(source + path.sep)
-              ? source
-              : installedPackage;
-            assertRelativeImport(root, filename, specifier);
-          }
+          assertSdkImport(root, filename, imported.fileName);
         }
-        audited++;
+        if (runtimeFile) auditedRuntime++;
+        else audited++;
       }
     }
     report.audited_source_and_declaration_files = audited;
+    report.audited_runtime_files = auditedRuntime;
     await cp(
       fileURLToPath(new URL("./gg-fixture.mjs", import.meta.url)),
       path.join(runtime, "gg-fixture.mjs")

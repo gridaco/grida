@@ -35,11 +35,14 @@ Both root and `/providers` exports must work; private media implementations and 
 agent, daemon, auth, account, CLI, Desktop and framework packages are unavailable.
 The `/catalogue` entry must load in ESM and CommonJS. It provides native adapter
 facts, product presets, the schema-1 compatibility codec and the offline V2
-seed. Only the bundled reader may import the three public JSON documents
-from `data/ai/models/v2/` at build time. The media, rigging and Tripo input
-readers share `data/ai/native-inputs.json`. The packed SDK works without a
-checkout or a separately installed Models package. Current GG offerings
-come from anonymous discovery, never a bundled provider binding.
+seed. Only the bundled reader may import `manifest.json`, `models.json` and
+`agents.json` from the SDK's pinned `@grida/ai-models` development dependency.
+The proof hashes those inputs, checks the packed `dist/LICENSE.models` against
+the upstream licence and rejects imports of the Models package in emitted
+JavaScript and declarations. The media, rigging and Tripo input readers share
+`data/ai/native-inputs.json`. The packed SDK works without a checkout or a
+separately installed Models package. Current GG offerings come from anonymous
+discovery, never a bundled provider binding.
 Synthetic transports exercise OpenRouter, Vercel AI Gateway, fal and scoped GG image
 generation and video submit/poll/result chains, input capability discovery, credential-free result downloads,
 explicit provider selection, missing credentials, single submission on failure,

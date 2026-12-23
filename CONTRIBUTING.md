@@ -155,6 +155,11 @@ Rust through rustup; commands use the toolchain pinned in `rust-toolchain.toml`.
 The `grida` npm package bundles all eight supported native executables and
 launches the one matching the user's platform.
 
+The CLI and agent embed the [Models catalogue](data/ai/README.md#installing-the-catalogue)
+installed by `pnpm install`. For a Rust-only checkout, run
+`pnpm --filter @grida/ai install --frozen-lockfile --ignore-scripts` once
+and after the Models version changes. Cargo then builds without running Node.
+
 ```sh
 cargo build --workspace --locked
 cargo fmt --all --check

@@ -37,8 +37,10 @@ host on macOS and Linux. Packaged builds use the npm pins.
 [Desktop manifest](../../../desktop/package.json) · [Lockfile](../../../desktop/pnpm-lock.yaml) · [pnpm settings](../../../desktop/pnpm-workspace.yaml) · [Film release verification](../../../docs/contributing/desktop-release.md#verify-film-packaging)
 
 **Grida Models** publishes the public model facts. When updating the bundled
-seed, import the exact release with `node scripts/ai-catalogue/release.mjs <exact-version>`.
-Commit the upstream manifest, assets and licence together. Package-local
+seed, pin the exact `@grida/ai-models` build dependency in the
+[SDK manifest](../../../packages/grida-ai/package.json) and update the root
+pnpm lockfile. Rust embeds the same installed package. Keep the upstream
+assets out of Git. Package-local
 compatibility modules are disposable build outputs. [Models source](https://github.com/gridaco/models) ·
 [Seed update procedure](../../../data/ai/README.md)
 

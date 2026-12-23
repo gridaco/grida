@@ -1201,6 +1201,9 @@ importers:
         specifier: 7.0.185
         version: 7.0.185(zod@4.3.6)
     devDependencies:
+      '@grida/ai-models':
+        specifier: 2.20261219.0
+        version: 2.20261219.0
       tsdown:
         specifier: ^0.22.1
         version: 0.22.1(tsx@4.21.0)(typescript@6.0.3)(unrun@0.2.36)
@@ -4065,6 +4068,9 @@ packages:
 
   '@github/keytar@7.10.6':
     resolution: {integrity: sha512-mRW6cUsSG+nj4jp5gp8e91zPySaT73r+2JM6VyMZfrEgksjPmjSMr+tPGNOK3HUHV+GUU9B1LAiiYy/wmAnIxA==}
+
+  '@grida/ai-models@2.20261219.0':
+    resolution: {integrity: sha512-5Jgfeaj0vSHKYF7Yg4/XTr9sB4gtvMP8nDQyZKlpGUmfEQ5i7MjqY5+/XNTNKHWBGLtZtlQ8MvhsaO+d4+dOFA==}
 
   '@grida/canvas-wasm@0.91.0-canary.22':
     resolution: {integrity: sha512-w+jjgAqWV/zj21RG2BKqMvdddiZLT5ONSFOQSFwMhq++AGcY5glLYTkX4ga8fTqViiufLBZTXE4NNPDWDjA8Hg==}
@@ -20950,6 +20956,8 @@ snapshots:
     dependencies:
       node-addon-api: 8.9.2
     optional: true
+
+  '@grida/ai-models@2.20261219.0': {}
 
   '@grida/canvas-wasm@0.91.0-canary.22': {}
 

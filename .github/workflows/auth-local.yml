@@ -19,6 +19,7 @@ on:
       - "crates/grida-cli/**"
       - "crates/grida-auth/**"
       - "crates/grida-ai/**"
+      - "packages/grida-ai/package.json"
       - "packages/grida-cli/**"
       - "Cargo.toml"
       - "Cargo.lock"

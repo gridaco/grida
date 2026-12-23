@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 // an image capability or raise a context ceiling.
 static BUNDLED: LazyLock<serde_json::Result<Catalogue>> = LazyLock::new(|| {
     Catalogue::read(
-        include_bytes!("../../../../data/ai/models/v2/models.json"),
+        include_bytes!("../../../../packages/grida-ai/node_modules/@grida/ai-models/models.json"),
         include_bytes!("../../../../data/ai/presets.json"),
     )
 });

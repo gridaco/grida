@@ -12,7 +12,9 @@ pub(super) fn operations() -> Vec<Value> {
         let read =
             |data: &[u8]| serde_json::from_slice(data).expect("validated native catalogue input");
         build(
-            &read(include_bytes!("../../../../data/ai/models/v2/models.json")),
+            &read(include_bytes!(
+                "../../../../packages/grida-ai/node_modules/@grida/ai-models/models.json"
+            )),
             &read(include_bytes!("../../../../data/ai/native-inputs.json")),
             &read(include_bytes!("../../../../data/ai/presets.json")),
             &read(include_bytes!(

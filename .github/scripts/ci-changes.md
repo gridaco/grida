@@ -9,19 +9,21 @@ CI now owns that work.
 
 ## Input inventory
 
-| Group         | Work and inputs                                                                                                                                                                                                                                                                                                                    |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rust`        | Three-platform formatting, Clippy, workspace tests and build. Consumes `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/**`, `crates/**`, the shared Models V2 assets, presets, native inputs and frozen IDs under `data/ai/`, shared auth fixtures and the checker PNG used by the conformance executable.              |
-| `conformance` | Linux/macOS Rust and TypeScript contracts, keyring interoperability, ordered native operation parity, installed npm behavior. Adds the four shared SDK packages (`ai`, `auth`, `account`, `home`), `data/ai/**`, `.oxfmtrc.jsonc`, root Turbo configuration, CLI contract helpers and packaging inputs.                            |
-| `native`      | All eight target builds, ABI/license checks, exact bundled candidate and installed platform matrix. Consumes Cargo inputs, `packages/grida-cli/**`, release helpers, `scripts/cli-contracts/installed.mjs`, npm helpers, `LICENSE`, `.gitattributes` and `.nvmrc`. This workflow does not install the pnpm workspace or run Turbo. |
-| `docs`        | Builds the Next.js docs app, the Rust parser and a host candidate; checks installed help, links and example inputs offline. Consumes Cargo, packaging, `docs/**`, `apps/docs/**`, CLI docs helpers and `fixtures/images/checker.png`. The existing `editor/next.config.ts` routing trigger is retained.                            |
-| `tooling`     | Tests independent package publication and native release guards. Consumes packaging inputs, npm/publisher helpers, Changesets configuration and JavaScript installation configuration.                                                                                                                                             |
+| Group         | Work and inputs                                                                                                                                                                                                                                                                                           |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rust`        | Three-platform formatting, Clippy, workspace tests and build. Consumes `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/**`, `crates/**`, the Models pin in `packages/grida-ai/package.json`, presets, native inputs and frozen IDs under `data/ai/`, shared auth fixtures and the checker PNG. |
+| `conformance` | Linux/macOS Rust and TypeScript contracts, keyring interoperability, ordered native operation parity, installed npm behavior. Adds the four shared SDK packages (`ai`, `auth`, `account`, `home`), `data/ai/**`, `.oxfmtrc.jsonc`, root Turbo configuration, CLI contract helpers and packaging inputs.   |
+| `native`      | All eight target builds, ABI/license checks, exact bundled candidate and installed platform matrix. Consumes Cargo inputs, the Models pin, `packages/grida-cli/**`, release helpers, `scripts/cli-contracts/installed.mjs`, npm helpers, `LICENSE`, `.gitattributes` and `.nvmrc`.                        |
+| `docs`        | Builds the Next.js docs app, the Rust parser and a host candidate; checks installed help, links and example inputs offline. Consumes Cargo, packaging, `docs/**`, `apps/docs/**`, CLI docs helpers and `fixtures/images/checker.png`. The existing `editor/next.config.ts` routing trigger is retained.   |
+| `tooling`     | Tests independent package publication and native release guards. Consumes packaging inputs, npm/publisher helpers, Changesets configuration and JavaScript installation configuration.                                                                                                                    |
 
 Auth fixtures include `packages/grida-auth/fixtures/account-v1/custody.json`
 and `providers-v1/*.toml`, consumed directly by Rust tests. The checker PNG is
 read by the Rust conformance driver and documentation examples. Shared AI
-inputs under `data/ai/` feed the native readers directly. The conformance
-driver checks their ordered operation contracts against the SDK.
+inputs under `data/ai/` feed the native readers directly. Rust and the SDK
+read the same pinned `@grida/ai-models` package. Standalone Rust checks, CLI
+builds and license verification use a [filtered pnpm install](../actions/setup-rust-models/action.yml).
+The conformance driver checks the ordered operation contracts against the SDK.
 The native agent also embeds standalone skills from `skills/` and package
 inputs from `extensions/`, including the Browser tool schema. It also embeds
 the Workbench catalog from `desktop/src/main/desktop-workbench-tools.json`.
@@ -47,8 +49,9 @@ The Machine API boundary workflow intentionally remains unconditional.
 The selector deliberately does not implement a second pnpm dependency resolver.
 Any root `package.json`, lockfile, workspace configuration or `.npmrc` change
 selects the JavaScript-consuming conformance, docs and publication jobs. An
-app-only lockfile update can therefore still compile the host CLI. Native
-delivery has no pnpm dependency graph, so these files alone do not select it.
+app-only lockfile update can therefore still compile the host CLI. A Models
+release change also updates the exact version in `packages/grida-ai/package.json`.
+Any edit to that manifest selects the Rust and native delivery matrices.
 
 The complete Cargo tree remains one unit, including crate tests and docs. The
 complete documentation tree remains one unit within the `docs` group because

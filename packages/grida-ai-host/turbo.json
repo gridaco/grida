@@ -6,6 +6,7 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/data/ai/**",
         "$TURBO_ROOT$/scripts/ai-catalogue/**",
+        "$TURBO_ROOT$/packages/grida-ai/package.json",
         "$TURBO_ROOT$/packages/grida-ai/src/catalogue/*.mts"
       ],
       "outputs": ["dist/**", "src/protocol/generated/**"]
@@ -15,6 +16,7 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/data/ai/**",
         "$TURBO_ROOT$/scripts/ai-catalogue/**",
+        "$TURBO_ROOT$/packages/grida-ai/package.json",
         "$TURBO_ROOT$/packages/grida-ai/src/catalogue/*.mts"
       ]
     },
@@ -23,6 +25,7 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/data/ai/**",
         "$TURBO_ROOT$/scripts/ai-catalogue/**",
+        "$TURBO_ROOT$/packages/grida-ai/package.json",
         "$TURBO_ROOT$/packages/grida-ai/src/catalogue/*.mts"
       ]
     },

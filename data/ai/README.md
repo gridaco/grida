@@ -1,8 +1,8 @@
 # AI client configuration
 
 Model facts are maintained in the public [`gridaco/models`](https://github.com/gridaco/models)
-catalogue. The [upstream manifest](./models/v2/manifest.json) pins the offline
-release shared by TypeScript and the native agent. Desktop checks for newer V2 releases at runtime for its
+catalogue. The SDK [pins `@grida/ai-models`](../../packages/grida-ai/package.json)
+as a build dependency shared by TypeScript and Rust. Desktop checks for newer V2 releases at runtime for its
 ChatGPT subscription, OpenRouter and Vercel foreground chat choices and for BYOK
 image and video. Effective GG offerings, prices and operation
 contracts come from [GG discovery](https://gateway.grida.ai/v1/models).
@@ -46,22 +46,24 @@ otherwise eligible model from OpenAI project, OpenRouter and Vercel chat.
   the pinned public facts and fails if a historical ID disappears. Review the
   compatibility impact before changing the pin in that case.
 
-## Importing a release
+## Installing the catalogue
 
-Choose an exact published V2 version. Only the maintainer import uses the
-network. For example, to reproduce the initial shared release, run
+`pnpm install` installs the published data package. For a native-only checkout,
+install the SDK dependencies once from the repository root and after pin changes.
 
 ```sh
-node scripts/ai-catalogue/release.mjs 2.20261219.0
+pnpm --filter @grida/ai install --frozen-lockfile --ignore-scripts
 ```
 
-The command checks the requested version, manifest format, asset lengths and
-SHA-256 hashes, model and agent documents and fallback Codex version before
-writing. Keep the original `manifest.json`, `models.json`, `agents.json` and
-`LICENSE` together under `models/v2/`. The upstream manifest also describes
-unconsumed files such as logos. The licence comes from the same release
-and has no entry in the manifest. Review its diff along with the public facts,
-provider bindings, excluded and retired routes, prices and subscription changes.
+Rust embeds `models.json` from the installed package. The SDK bundles that same
+file with `manifest.json` and `agents.json`. Both work offline after installation.
+The SDK build checks the installed version, manifest, asset lengths, SHA-256
+hashes and fallback Codex version.
+
+To update the seed, run `pnpm --filter @grida/ai add -DE @grida/ai-models@<exact-version>`.
+Commit the SDK manifest and lockfile. Keep the upstream data out of Git.
+Review the [published changes](https://github.com/gridaco/models/releases)
+for provider bindings, exclusions and retirements, prices and subscription changes.
 Follow the [subscription checklist](../../packages/grida-ai-host/docs/chatgpt-subscription-provider.md#update-the-discovery-version)
 when changing discovery. For a licence change regenerate the CLI notices with
 `node scripts/cli-release/native-notices.mjs`.
@@ -81,8 +83,7 @@ storage contracts. Updating a public model record cannot silently change them.
 
 Builds, tests and typechecks create the SDK and subscription literals in
 ignored package directories. These small projections preserve the literal
-types that installed clients use. Commit the reviewed release and authored
-policy changes. No command rewrites tracked TypeScript or schema files.
+types that installed clients use. No command rewrites tracked TypeScript or schema files.
 
 Run the following checks from the repository root after a change.
 

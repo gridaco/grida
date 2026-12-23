@@ -1,6 +1,6 @@
-import manifest from "../../../../data/ai/models/v2/manifest.json";
-import models from "../../../../data/ai/models/v2/models.json";
-import agents from "../../../../data/ai/models/v2/agents.json";
+import manifest from "@grida/ai-models/manifest.json";
+import models from "@grida/ai-models/models.json";
+import agents from "@grida/ai-models/agents.json";
 import {
   parseModelCatalogue,
   type ModelCatalogueSnapshot,

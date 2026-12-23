@@ -336,8 +336,13 @@ test("the V2 core keeps foreign agent and provider selectors while native projec
 test("clean builds derive only package-local modules and detect stale or invalid inputs", (t) => {
   const fixture = mkdtempSync(join(tmpdir(), "grida-ai-generation-"));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const models = "packages/grida-ai/node_modules/@grida/ai-models";
   for (const name of [
     "data/ai",
+    "packages/grida-ai/package.json",
+    ...["package.json", "manifest.json", "models.json", "agents.json"].map(
+      (name) => `${models}/${name}`
+    ),
     "scripts/ai-catalogue",
     "packages/grida-ai/src/catalogue/public-models.mts",
     "packages/grida-ai/src/catalogue/chat-model-identifier.mts",
@@ -370,7 +375,7 @@ test("clean builds derive only package-local modules and detect stale or invalid
     writeFileSync(target, bytes);
     // Simulate a new, internally consistent release for the projection tests.
     if (name.endsWith("/models.json") || name.endsWith("/agents.json"))
-      update("data/ai/models/v2/manifest.json", (manifest) => {
+      update(`${models}/manifest.json`, (manifest) => {
         manifest.files[name.split("/").at(-1)] = {
           bytes: bytes.length,
           sha256: createHash("sha256").update(bytes).digest("hex"),
@@ -397,8 +402,19 @@ test("clean builds derive only package-local modules and detect stale or invalid
     succeeds(run(...options, "--check"));
     assert.equal(readFileSync(file, "utf8"), clean);
   }
+  // A valid release left from an older install must not silently satisfy a new pin.
+  update("packages/grida-ai/package.json", (sdk) => {
+    sdk.devDependencies["@grida/ai-models"] = "2.20990101.0";
+  });
+  assert.match(
+    run("--check").stderr,
+    /Invalid Models V2 manifest or release version/
+  );
+  update("packages/grida-ai/package.json", (sdk) => {
+    sdk.devDependencies["@grida/ai-models"] = release;
+  });
   for (const asset of ["models.json", "agents.json"]) {
-    const target = join(fixture, "data/ai/models/v2", asset);
+    const target = join(fixture, models, asset);
     const original = readFileSync(target);
     for (const bad of [original.subarray(1), Buffer.alloc(original.length)]) {
       writeFileSync(target, bad);
@@ -415,7 +431,7 @@ test("clean builds derive only package-local modules and detect stale or invalid
       sdk,
     ],
     [
-      "data/ai/models/v2/models.json",
+      `${models}/models.json`,
       (data) => {
         data["text.catalog"][presets.tiers.nano].label = "Changed public label";
       },
@@ -431,7 +447,7 @@ test("clean builds derive only package-local modules and detect stale or invalid
       host,
     ],
     [
-      "data/ai/models/v2/agents.json",
+      `${models}/agents.json`,
       (data) => {
         const entries = data.agents["openai-codex"].models;
         const key = Object.keys(entries)[0];
@@ -450,13 +466,13 @@ test("clean builds derive only package-local modules and detect stale or invalid
     succeeds(run(...options, "--check"));
   }
   // Live catalogues can omit the version, but a packaged client must have a fallback.
-  update("data/ai/models/v2/agents.json", (data) => {
+  update(`${models}/agents.json`, (data) => {
     delete data.agents["openai-codex"].client_version;
   });
   const missingClient = run("--check");
   assert.equal(missingClient.status, 1);
   assert.match(missingClient.stderr, /valid Codex client version/);
-  update("data/ai/models/v2/manifest.json", (data) => {
+  update(`${models}/manifest.json`, (data) => {
     data.version = "v1.0.0";
   });
   assert.match(run("--check").stderr, /Invalid Models V2 manifest/);

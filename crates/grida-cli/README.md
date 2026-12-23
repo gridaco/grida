@@ -42,8 +42,9 @@ access to saved chats through their running owner.
 
 The CLI invokes `grida-ai` through its typed media transport boundary and
 `grida-auth` through its account transport boundary. Those crates do not import
-CLI process or terminal state. Rust and the continuing TypeScript/web packages
-consume shared generated adapter contracts. Explicit BYOK list/inspect uses the
+CLI process or terminal state. Rust and TypeScript read the same
+[installed Models release](../../data/ai/README.md#installing-the-catalogue)
+and adapter inputs. Explicit BYOK list/inspect uses the
 installed offline adapter inventory. GG list/inspect and generation refresh the
 public GG offering and operation schemas, then show only executable native
 interfaces. An unfiltered model list joins those two inventories. A discovery

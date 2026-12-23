@@ -7,8 +7,8 @@ import path from "node:path";
 export const groups = ["rust", "conformance", "native", "docs", "tooling"];
 const all = () => Object.fromEntries(groups.map((group) => [group, true]));
 
-// Keep these rules with the input inventory in ci-changes.md. A pnpm change
-// affects JS consumers conservatively; native delivery never installs that graph.
+// Keep these rules with the input inventory in ci-changes.md. Rust embeds the
+// exact Models release pinned by the AI SDK, independently of SDK source edits.
 const cargo =
   /^(Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo\/.*|crates\/.*)$/;
 const sdk = /^packages\/grida-(ai|auth|account|home)\//;
@@ -46,7 +46,7 @@ export function classify(paths) {
     };
     if (
       cargo.test(file) ||
-      file.startsWith("data/ai/models/v2/") ||
+      file === "packages/grida-ai/package.json" ||
       file === "data/ai/presets.json" ||
       file === "data/ai/native-inputs.json" ||
       file === "data/ai/compat/installed-v1.json" ||

@@ -7,18 +7,35 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { assertRelativeImport, finishReport } from "./proof.mjs";
+import { assertSdkImport, finishReport } from "./proof.mjs";
 
 test("only reviewed SDK readers can import shared data", () => {
   const root = path.resolve("grida-ai");
   const check = (file, specifier) =>
-    assertRelativeImport(root, path.join(root, file), specifier);
+    assertSdkImport(root, path.join(root, file), specifier);
   const native = "../../../data/ai/native-inputs.json";
   for (const kind of ["media", "tripo", "rigging"])
     check(`src/${kind}-inputs.ts`, native);
   const seed = "src/catalogue/bundled-models.ts";
   for (const file of ["manifest", "models", "agents"])
-    check(seed, `../../../../data/ai/models/v2/${file}.json`);
+    check(seed, `@grida/ai-models/${file}.json`);
+  for (const file of [
+    "src/unrelated.ts",
+    "src/catalogue/generated/installed.ts",
+    "dist/catalogue/bundled-models.d.mts",
+    "dist/catalogue/bundled-models.cjs",
+  ])
+    assert.throws(
+      () => check(file, "@grida/ai-models/models.json"),
+      /Forbidden SDK import/
+    );
+  for (const specifier of [
+    "@grida/ai-models",
+    "@grida/ai-models/labs.json",
+    "@grida/ai-host",
+    "node:fs",
+  ])
+    assert.throws(() => check(seed, specifier), /Forbidden SDK import/);
   check("src/catalogue/compat/catalog.ts", "../generated/installed");
   check("dist/catalogue/index.d.mts", "../facts.mjs");
   for (const [file, specifier] of [
@@ -27,7 +44,7 @@ test("only reviewed SDK readers can import shared data", () => {
     [seed, "../../../../data/ai/native-inputs.json"],
     [
       "src/catalogue/generated/installed.ts",
-      "../../../../../data/ai/models/v2/models.json",
+      "../../../../../data/ai/presets.json",
     ],
     ["dist/media-inputs.d.cts", native],
   ])

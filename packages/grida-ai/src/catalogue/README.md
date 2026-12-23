@@ -3,7 +3,7 @@
 `@grida/ai/catalogue` contains the lookup types and projections used by Grida's
 installed adapters and product defaults. It is not the public GG model inventory.
 
-- The [Models V2 manifest](../../../../data/ai/models/v2/manifest.json) pins the bundled seed.
+- The [SDK manifest](../../package.json) pins the published `@grida/ai-models` build dependency.
   `bundledModelCatalogue()` parses the same documents with the same neutral reader as a refresh.
 - `data/ai/presets.json` owns recommendations, explicit exclusions, media
   request defaults, specialized feature subsets and Library storage choices.

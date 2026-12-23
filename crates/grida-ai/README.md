@@ -47,9 +47,10 @@ records. The adapter uses the supplied idempotency key and original job ID
 throughout polling and result collection. Recovery reads use the public job
 route and artifact downloads remain credential-free.
 
-Normal Cargo builds require neither Node nor schema generation. The
+After [installing Models](../../data/ai/README.md#installing-the-catalogue),
+Cargo builds require neither Node nor schema generation. The
 [installed operation reader](src/catalogue/installed.rs) combines the
-[bundled Models V2 release](../../data/ai/models/v2) with the
+installed Models V2 release with the
 [frozen SDK identities](../../data/ai/compat/installed-v1.json),
 [Grida presets](../../data/ai/presets.json) and
 [native input contracts](../../data/ai/native-inputs.json). It builds the
