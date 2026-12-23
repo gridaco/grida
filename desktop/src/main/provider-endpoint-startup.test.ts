@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ChildProcess } from "node:child_process";
 import type { EndpointProviderConfig } from "@grida/ai-host";
+import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const fixture = vi.hoisted(() => ({
@@ -143,6 +144,7 @@ function setup() {
   const agent = path.join(fixture.root, "agent");
   const supervisor = new ServicesSidecarSupervisor({
     agentData: agent,
+    catalogue: bundledModelCatalogue,
     catalogueDirectory: path.join(browser, "model-catalogue"),
     configHome: agent,
     editorBaseUrl: "https://grida.co",

@@ -3,24 +3,40 @@
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import { parseArgs } from "node:util";
-const { values } = parseArgs({
-  options: { check: { type: "boolean", default: false } },
-});
 import { ggTripoContractFixture } from "../../packages/grida-ai/src/testing/gg-contract.ts";
 import { projectRequest } from "./catalogue-request.mjs";
-import { assertOperationVectors } from "./catalogue-vectors.mjs";
+import {
+  assertNativeOperations,
+  assertOperationVectors,
+  installedOperations,
+} from "./catalogue-vectors.mjs";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-const require = createRequire(import.meta.url);
+const { values } = parseArgs({
+  options: {
+    check: { type: "boolean", default: false },
+    native: { type: "string" },
+  },
+});
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../.."
 );
-const api = require(path.join(root, "packages/grida-ai/dist/index.cjs"));
-const operations = new api.MediaOperations();
+const { api, operations } = installedOperations();
 const descriptors = [...operations.list(), ...operations.rigging.list()];
+if (values.native !== undefined) {
+  assert(values.check, "--native requires --check");
+  const output = execFileSync(values.native, ["--operations"], {
+    env: {},
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  assertNativeOperations(descriptors, JSON.parse(output));
+  console.log(
+    `Verified ${descriptors.length} ordered native operation descriptors`
+  );
+}
 const png = Buffer.from("iVBORw0KGgo=", "base64");
 const document = '{"asset":{"version":"2.0"}}';
 const jsonBytes = Buffer.from(

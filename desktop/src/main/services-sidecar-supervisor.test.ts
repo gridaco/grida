@@ -3,6 +3,7 @@
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import { ProtectedRoots } from "@grida/daemon/server";
+import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -48,6 +49,7 @@ describe("ServicesSidecarSupervisor recovery", () => {
     const gridaHome = path.join(root, "grida");
     return {
       agentData: path.join(gridaHome, "agent"),
+      catalogue: bundledModelCatalogue,
       catalogueDirectory: path.join(userData, "model-catalogue"),
       configHome: gridaHome,
       editorBaseUrl: "https://grida.co",

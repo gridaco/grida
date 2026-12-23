@@ -162,6 +162,111 @@ describe("POST /images/generate", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("checks the existing operation without consulting fresh routes or permitting a fallback", async () => {
+    const execute = vi.fn<RetainedImageExecution["generate"]>();
+    execute
+      .mockResolvedValueOnce({
+        kind: "complete",
+        image: { data: Buffer.from(PNG, "base64"), media_type: "image/png" },
+      })
+      .mockResolvedValue({ kind: "unsupported" });
+    const read = vi.fn<NonNullable<ImagesRoutesDeps["runtime_catalogue"]>>();
+    const { app, request } = appWith({
+      keys: { openrouter: "key", vercel: "another" },
+      runtime_catalogue: read,
+      retained_image_execution: execute,
+      allowsFallback: async () => false,
+    });
+    const payload = { model_id: "fixture/retired", prompt: "a test image" };
+    const result = await post(app, payload, undefined, OPERATION_ID);
+    expect(await result.json()).toMatchObject({
+      model_id: payload.model_id,
+      provider_id: "openrouter",
+      images: [{ base64: PNG }],
+    });
+    expect(execute.mock.calls[0][0]).toMatchObject({
+      bindingId: null,
+      modelId: payload.model_id,
+      operationId: OPERATION_ID,
+    });
+    for (const change of [
+      {},
+      { n: 2 },
+      { provider: "vercel" },
+      { provider: "gg" },
+    ]) {
+      expect(
+        (await post(app, { ...payload, ...change }, undefined, OPERATION_ID))
+          .status
+      ).toBe(502);
+    }
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(read).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "refused",
+    "remapped",
+    "retired",
+    "image-only",
+    "unchanged",
+  ] as const)(
+    "preserves the captured V2-only route when Main declines it (%s)",
+    async (change) => {
+      const model_id = "fixture/new-image";
+      const id = "fixture/exact-openrouter";
+      const snapshot = bundledModelCatalogue();
+      const model = snapshot.visual!.image[LISTED]!;
+      const openrouter = { ...model.bindings.openrouter!, id };
+      let bindings: typeof model.bindings = { openrouter };
+      const execute = vi.fn<RetainedImageExecution["generate"]>(async () => {
+        if (change === "refused")
+          return { kind: "refused", code: "provider_unavailable" };
+        if (change === "retired") bindings = { vercel: { ...openrouter, id } };
+        if (change === "remapped")
+          bindings = { openrouter: { ...openrouter, id: "fixture/changed" } };
+        if (change === "image-only")
+          bindings = { openrouter: { ...openrouter, input: "image" } };
+        return { kind: "unsupported" };
+      });
+      const { app, request } = appWith({
+        keys: { openrouter: "key", vercel: "other-key" },
+        runtime_catalogue: async () => ({
+          ...snapshot,
+          visual: {
+            video: {},
+            image: { [model_id]: { ...model, id: model_id, bindings } },
+          },
+        }),
+        retained_image_execution: execute,
+      });
+      const result = await post(
+        app,
+        { model_id, prompt: "a test image" },
+        undefined,
+        OPERATION_ID
+      );
+      expect(execute.mock.calls[0][0]).toMatchObject({
+        modelId: model_id,
+        provider: "openrouter",
+        bindingId: id,
+      });
+      const unchanged = change === "unchanged";
+      expect(result.status).toBe(unchanged ? 200 : 400);
+      expect(await result.json()).toMatchObject(
+        unchanged
+          ? { model_id, provider_id: "openrouter" }
+          : { model_id, code: "image_model_unavailable" }
+      );
+      expect(
+        request.mock.calls.map(
+          ([, init]) => JSON.parse(String(init?.body)).model
+        )
+      ).toEqual(unchanged ? [id] : []);
+    }
+  );
+
   it("keeps unsupported requests on the original path and an uncertain result off it", async () => {
     const execute = vi
       .fn<RetainedImageExecution["generate"]>()

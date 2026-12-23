@@ -593,7 +593,8 @@ function expectImageGenerate(value: unknown): void {
   if (!RetainedImageOperation.isId(image.operationId))
     throw protocolError("invalid retained image operation ID");
   expectBoundedString(image.modelId, "image.modelId", 1, 256);
-  expectBoundedString(image.bindingId, "image.bindingId", 1, 256);
+  if (image.bindingId !== null)
+    expectBoundedString(image.bindingId, "image.bindingId", 1, 256);
   const maxPrompt = RetainedImageOperation.maxPromptBytes;
   expectBoundedString(image.prompt, "image.prompt", 1, maxPrompt);
   if (!image.prompt.trim() || Buffer.byteLength(image.prompt) > maxPrompt)

@@ -39,6 +39,37 @@ describe("runtime visual model readiness", () => {
     },
   };
 
+  it.each(["image", "video"] as const)(
+    "derives %s defaults only from the current prompt routes and preserves retired selections",
+    (kind) => {
+      const preferred = models[kind].default_id!;
+      const picker = MediaModelAvailability.visualPicker;
+      const imageOnly = {
+        ...choice,
+        id: preferred,
+        providers: { fal: { image: true as const } },
+      };
+      const visual = [imageOnly, choice];
+      const implicit = picker(kind, undefined, visual, []);
+      expect(implicit.modelId).toBe(choice.id);
+      expect(implicit.listed).toEqual([
+        { ...choice, providers: { fal: { text: true } } },
+      ]);
+      expect(picker(kind, preferred, visual, []).modelId).toBe(preferred);
+      expect(
+        picker(kind, undefined, [choice, { ...choice, id: preferred }], [])
+          .modelId
+      ).toBe(preferred);
+      expect(picker(kind, undefined, [], [])).toEqual({
+        modelId: "",
+        listed: [],
+      });
+      const legacy = picker(kind, undefined, undefined, null);
+      expect(legacy.modelId).toBe(preferred);
+      expect(legacy.listed).toHaveLength(models[kind].listed_models().length);
+    }
+  );
+
   it("uses the installed host's resolved image operations and connected keys", () => {
     const state = {
       loaded: true,

@@ -75,6 +75,13 @@ function rejects(
 afterEach(() => vi.restoreAllMocks());
 
 describe("MediaOperations discovery", () => {
+  it("keeps the default inventory aligned with the explicit installed snapshot", () => {
+    const installed = new MediaOperations({ snapshot: models.snapshot.seed() });
+    const defaults = new MediaOperations();
+    expect(defaults.list()).toEqual(installed.list());
+    expect(defaults.rigging.list()).toEqual(installed.rigging.list());
+  });
+
   it("lists every existing operation family without constructing authority or contacting a service", () => {
     const network = vi.spyOn(globalThis, "fetch").mockImplementation(() => {
       throw new Error("Discovery must not fetch");

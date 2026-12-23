@@ -1,8 +1,5 @@
 // Project public facts into the interfaces implemented by this client release.
-// GRIDA-SEC-008 — subscription compatibility stays explicit and finite.
 // These field names describe client compatibility, not another authored model list.
-import { isChatModelIdentifier } from "../../packages/grida-ai/src/catalogue/chat-model-identifier.mts";
-
 const fields = {
   "text.catalog": [
     "id",
@@ -192,6 +189,42 @@ function perMillion(rate) {
   return value;
 }
 
+// Authoring uses snake_case. The existing TS API and schema-1 wire format keep
+// their published field names; only these named text-card fields are projected.
+// Model/provider dictionary keys and JSON Schema vocabulary are never renamed.
+function publishedFields(record, names) {
+  for (const [authored, published] of Object.entries(names))
+    if (Object.hasOwn(record, published))
+      throw Error(
+        "Author catalogue field as " + authored + ", not " + published
+      );
+  return Object.fromEntries(
+    Object.entries(record).map(([key, value]) => [names[key] ?? key, value])
+  );
+}
+function textCard(card) {
+  const result = publishedFields(card, {
+    image_input_mimes: "imageInputMimes",
+    context_window: "contextWindow",
+    output_limit: "outputLimit",
+    reasoning_providers: "reasoningProviders",
+  });
+  if (result.cost) {
+    result.cost = publishedFields(result.cost, {
+      cache_read: "cacheRead",
+      cache_write: "cacheWrite",
+      long_context: "longContext",
+    });
+    if (result.cost.longContext)
+      result.cost.longContext = publishedFields(result.cost.longContext, {
+        input_tokens_above: "inputTokensAbove",
+        input_multiplier: "inputMultiplier",
+        output_multiplier: "outputMultiplier",
+      });
+  }
+  return result;
+}
+
 function textCost(card) {
   if (card.cost) return card.cost;
   // The installed text adapter supports these provider meters. An absent native
@@ -283,32 +316,6 @@ function mediaProviders(card, family) {
   return providers;
 }
 
-/** Direct native launches have no supervised binding. Only advertise exact
- * OpenRouter routes with affirmative model and binding capabilities. */
-export function openRouterPngModels(source, excluded) {
-  return Object.entries(source["text.catalog"])
-    .filter(([id, model]) => {
-      const binding = model?.providers?.openrouter;
-      return (
-        isChatModelIdentifier(id) &&
-        model?.id === id &&
-        !excluded.includes(id) &&
-        !model.deprecated &&
-        model.tool_call === true &&
-        model.image_input_mimes?.includes("image/png") &&
-        binding?.provider === "openrouter" &&
-        !binding.deprecated &&
-        binding.id === id &&
-        binding.url === `https://openrouter.ai/${id}` &&
-        binding.capabilities?.tools === true &&
-        binding.capabilities.streaming !== false &&
-        binding.capabilities.image_input === true
-      );
-    })
-    .map(([id]) => id)
-    .sort();
-}
-
 export function projectFacts(source, presets) {
   const result = {
     "audio.transcription.models": Object.fromEntries(
@@ -371,65 +378,9 @@ export function projectFacts(source, presets) {
           card.dimensions = presets.library_embedding.dimensions;
           card.normalized = presets.library_embedding.normalized;
         }
-        return [id, card];
+        return [id, family === "text.catalog" ? textCard(card) : card];
       })
     );
   }
   return result;
-}
-
-/** Client-safe seed constants for hosts using the bundled release. */
-export function projectChatGptSubscription(snapshot, profile) {
-  const wireModels = Object.create(null);
-  const metadata = Object.create(null);
-  for (const [wire, { canonicalModelId: id }] of Object.entries(
-    snapshot.agents["openai-codex"] ?? {}
-  )) {
-    if (!isChatModelIdentifier(id) || !isChatModelIdentifier(wire)) continue;
-    const model = snapshot.text[id];
-    const binding = model.bindings.openai;
-    if (
-      !model.tools ||
-      !binding?.tools ||
-      !binding.reasoning ||
-      binding.streaming !== true
-    )
-      continue;
-    if (Object.hasOwn(wireModels, id))
-      throw Error("Ambiguous ChatGPT subscription selector");
-    wireModels[id] = wire;
-    metadata[id] = {
-      label: model.shortLabel ?? model.label,
-      context_window: binding.contextWindow ?? model.contextWindow ?? null,
-      image_input:
-        model.tools &&
-        model.imageInputMimes.includes("image/png") &&
-        binding.imageInput,
-    };
-  }
-  if (
-    !Object.hasOwn(wireModels, profile.default_model_id) ||
-    !Array.isArray(profile.retired_model_ids) ||
-    new Set(profile.retired_model_ids).size !==
-      profile.retired_model_ids.length ||
-    profile.retired_model_ids.some(
-      (id) =>
-        typeof id !== "string" ||
-        !/^openai\/[a-zA-Z0-9_.-]+$/.test(id) ||
-        Object.hasOwn(wireModels, id)
-    )
-  )
-    throw Error("Invalid ChatGPT subscription default or retired ID");
-  return {
-    default_model_id: profile.default_model_id,
-    model_ids: [
-      profile.default_model_id,
-      ...Object.keys(wireModels).filter(
-        (id) => id !== profile.default_model_id
-      ),
-    ],
-    retired_model_ids: profile.retired_model_ids,
-    wire_models: wireModels,
-    metadata,
-  };
 }

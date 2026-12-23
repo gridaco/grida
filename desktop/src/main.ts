@@ -1115,7 +1115,10 @@ app.on("ready", async () => {
       const provider = await NativeDesktopProfile.configure(app, profile);
       profile = await NativeDevelopmentResources.prepare(profile);
       await prepareChatOutputs();
-      configureServicesSidecar(profile);
+      configureServicesSidecar({
+        ...profile,
+        catalogue: () => modelCatalogue.view(),
+      });
       await prepareChatMedia();
       const mcp = await NativeMcpLaunch.configure(
         process.argv,
@@ -1237,7 +1240,10 @@ app.on("ready", async () => {
       app.quit();
       return;
     }
-    configureServicesSidecar(profile);
+    configureServicesSidecar({
+      ...profile,
+      catalogue: () => modelCatalogue.view(),
+    });
     nativeDocuments = ordinarySelectedSvgFiles(profile);
     if (ordinaryNativeChat) {
       try {

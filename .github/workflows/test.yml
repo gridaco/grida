@@ -11,8 +11,15 @@ on:
       - "**/*.mdx"
       - "branding/**"
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
+  models:
+    uses: ./.github/workflows/models.yml
   test:
+    needs: models
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -26,10 +33,11 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - name: Setup Python
-        uses: actions/setup-python@v7
+      - uses: ./.github/actions/setup-models
         with:
-          python-version: "3.12"
+          release: ${{ needs.models.outputs.release }}
+      - name: Test Models release selection and verification
+        run: python3 -m unittest discover -s scripts/ai-catalogue -p 'test_*.py'
       - name: Test optional local Library importer
         run: python -m unittest discover -s .agents/skills/opt-library/scripts -p 'test_*.py'
       - name: Test CI change selection and release tagging

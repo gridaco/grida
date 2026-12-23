@@ -1,0 +1,21 @@
+name: Prepare Models
+description: Verify the exact Models release selected before the build matrix.
+inputs:
+  release:
+    description: Verified JSON record with the release tag and ZIP digest.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.12"
+    - name: Install and verify the selected Models release
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        MODELS_RELEASE: ${{ inputs.release }}
+      run: |
+        printf '%s\n' "$MODELS_RELEASE" > "$RUNNER_TEMP/models-release.json"
+        python scripts/ai-catalogue/setup.py --release-file "$RUNNER_TEMP/models-release.json"
+        python scripts/ai-catalogue/setup.py --check

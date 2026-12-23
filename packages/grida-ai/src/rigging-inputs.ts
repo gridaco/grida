@@ -1,5 +1,5 @@
 // GRIDA-SEC-004 — neutral rigging contracts and portable GLB validation.
-import contracts from "../schemas/inputs.generated.json";
+import contracts from "../../../data/ai/native-inputs.json";
 import { InputSchema } from "./input-schema";
 import { TripoTransport } from "./tripo-transport";
 import type { RiggingClient } from "./rigging-client";

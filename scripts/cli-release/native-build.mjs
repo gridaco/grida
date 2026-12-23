@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { binaryHeader, platforms } from "./native.mjs";
+import { readReleaseRecord } from "../ai-catalogue/release.mjs";
 import { verifyGlibcBaseline, verifyMuslStatic } from "./native-abi.mjs";
 
 const exec = promisify(execFile);
@@ -24,6 +25,7 @@ assert.equal(
   "Build on the target operating system"
 );
 assert.equal(process.arch, platform.cpu, "Build on the target architecture");
+const models = readReleaseRecord();
 const targetDir = path.join(root, "target/native");
 const environment = {
   ...process.env,
@@ -134,6 +136,11 @@ assert.equal(
   `grida ${manifest.version}`
 );
 await exec(binary, ["--help"], { timeout: 10_000 });
+assert.deepEqual(
+  readReleaseRecord(),
+  models,
+  "Models release changed during build"
+);
 await mkdir(values.out, { recursive: true });
 const destination = path.join(values.out, platform.target);
 await mkdir(destination);
@@ -144,6 +151,7 @@ await writeFile(
   JSON.stringify(
     {
       target: platform.target,
+      models,
       version: manifest.version,
       source_revision: process.env.GITHUB_SHA ?? null,
       cargo_lock_sha256: createHash("sha256")

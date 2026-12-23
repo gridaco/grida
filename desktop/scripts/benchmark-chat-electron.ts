@@ -5,6 +5,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { app, protocol, type BrowserWindow } from "electron";
+import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import { NATIVE_WORKSPACE_CHAT_ARGUMENT } from "../src/bridge/contract";
 import {
   BUNDLED_RENDERER_BASE_URL,
@@ -262,7 +263,7 @@ async function benchmark() {
       { urls: ["http://*/*", "https://*/*"] },
       (_request, respond) => respond({ cancel: true })
     );
-    configureServicesSidecar(profile);
+    configureServicesSidecar({ ...profile, catalogue: bundledModelCatalogue });
     const store = await NativeChatStore.prepareOrdinary({
       workspace: [],
       launch: [],
