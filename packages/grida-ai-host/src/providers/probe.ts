@@ -34,6 +34,7 @@
  */
 
 import {
+  MAX_TOKEN_LIMIT,
   parseEndpointBaseUrl,
   type ProbedEndpointModel,
 } from "../protocol/endpoints";
@@ -281,11 +282,13 @@ function parseOpenAiModels(data: unknown): ProbedEndpointModel[] | null {
     } | null;
     const id = row?.id;
     if (typeof id !== "string" || id.length === 0) continue;
+    // Bounded like a saved config: an out-of-range value must not make the
+    // whole batch fail validation in `updateEndpointModels`.
     const contextWindow = [
       row?.max_model_len,
       row?.context_window,
       row?.context_length,
-    ].find(isPositiveInt);
+    ].find((v): v is number => isPositiveInt(v) && v <= MAX_TOKEN_LIMIT);
     out.push(contextWindow === undefined ? { id } : { id, contextWindow });
   }
   return out;

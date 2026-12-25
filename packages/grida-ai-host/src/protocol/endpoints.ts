@@ -283,7 +283,7 @@ const MAX_MODELS = 64;
 const MAX_MODEL_ID_LEN = 128;
 const MAX_LABEL_LEN = 64;
 const MAX_BASE_URL_LEN = 2048;
-const MAX_TOKEN_LIMIT = 100_000_000;
+export const MAX_TOKEN_LIMIT = 100_000_000;
 const MAX_IMAGE_INPUT_MIMES = 16;
 const MAX_IMAGE_INPUT_MIME_LEN = 128;
 // RFC token characters, excluding `*`: this field declares exact media

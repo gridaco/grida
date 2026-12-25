@@ -105,6 +105,9 @@ describe("probeEndpointModels", () => {
             { id: "windowed", context_window: 262144 },
             { id: "gateway", context_length: 128000 },
             { id: "junk-window", max_model_len: "big", context_length: 0 },
+            // Out of the stored-config range: fall back, else ID only
+            { id: "huge", max_model_len: 2147483647, context_length: 65536 },
+            { id: "huge-only", max_model_len: 2147483647 },
           ],
         },
       })
@@ -117,6 +120,8 @@ describe("probeEndpointModels", () => {
         { id: "windowed", contextWindow: 262144 },
         { id: "gateway", contextWindow: 128000 },
         { id: "junk-window" },
+        { id: "huge", contextWindow: 65536 },
+        { id: "huge-only" },
       ],
     });
   });
