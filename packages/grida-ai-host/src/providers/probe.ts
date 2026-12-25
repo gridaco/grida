@@ -15,7 +15,9 @@
  *      server's actual allocation — authoritative), then `/api/show`
  *      `model_info` (the model's maximum) for models not loaded.
  *   2. **Generic OpenAI-compatible** — `GET <base_url>/models`
- *      (LiteLLM, vLLM, …). Ids only.
+ *      (LiteLLM, vLLM, …). Ids, plus the context window when the row
+ *      reports one: `max_model_len` (vLLM/SGLang — the length the server
+ *      was launched with), else `context_window`, else `context_length`.
  *
  * Context-window honesty: a server explicitly capped below a model's
  * maximum (e.g. `OLLAMA_CONTEXT_LENGTH`) reports the cap via `/api/ps`
@@ -265,15 +267,26 @@ function parseOllamaTags(data: unknown): ProbedEndpointModel[] | null {
   return out;
 }
 
-/** `GET <base>/models` → `{data: [{id}]}` (OpenAI list shape). */
+/** `GET <base>/models` → `{data: [{id, max_model_len?, …}]}` (OpenAI list shape). */
 function parseOpenAiModels(data: unknown): ProbedEndpointModel[] | null {
   const rows = (data as { data?: unknown } | null)?.data;
   if (!Array.isArray(rows)) return null;
   const out: ProbedEndpointModel[] = [];
   for (const m of rows.slice(0, MAX_MODELS)) {
-    const id = (m as { id?: unknown } | null)?.id;
+    const row = m as {
+      id?: unknown;
+      max_model_len?: unknown;
+      context_window?: unknown;
+      context_length?: unknown;
+    } | null;
+    const id = row?.id;
     if (typeof id !== "string" || id.length === 0) continue;
-    out.push({ id });
+    const contextWindow = [
+      row?.max_model_len,
+      row?.context_window,
+      row?.context_length,
+    ].find(isPositiveInt);
+    out.push(contextWindow === undefined ? { id } : { id, contextWindow });
   }
   return out;
 }

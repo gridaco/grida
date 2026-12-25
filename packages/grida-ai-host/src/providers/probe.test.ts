@@ -93,6 +93,34 @@ describe("probeEndpointModels", () => {
     });
   });
 
+  it("reads the context window an OpenAI /models row reports", async () => {
+    const result = await probeEndpointModels(
+      "http://localhost:8000/v1",
+      fakeFetch({
+        "http://localhost:8000/v1/models": {
+          object: "list",
+          data: [
+            // vLLM / SGLang: the launched length, beside OpenRouter-style metadata
+            { id: "vllm-model", max_model_len: 32768, context_length: 131072 },
+            { id: "windowed", context_window: 262144 },
+            { id: "gateway", context_length: 128000 },
+            { id: "junk-window", max_model_len: "big", context_length: 0 },
+          ],
+        },
+      })
+    );
+    expect(result).toEqual({
+      ok: true,
+      source: "openai",
+      models: [
+        { id: "vllm-model", contextWindow: 32768 },
+        { id: "windowed", contextWindow: 262144 },
+        { id: "gateway", contextWindow: 128000 },
+        { id: "junk-window" },
+      ],
+    });
+  });
+
   it("reports unreachable endpoints without throwing", async () => {
     const result = await probeEndpointModels(BASE, async () => {
       throw new Error("ECONNREFUSED");
