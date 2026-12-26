@@ -1,14 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { NATIVE_CHAT_MAX_ATTACHMENTS } from "@grida/desktop-bridge";
+import { toast } from "sonner";
 import type { ComposerCatalog } from "@/kits/composer";
 import { WorkspaceMention } from "@/kits/composer/workspace-mention";
-import type { AcpView } from "@/lib/agent-chat/acp-contract";
+import type { AcpAction, AcpView } from "@/lib/agent-chat/acp-contract";
 import { computeContextUsage } from "@/lib/agent-chat/context-usage";
 import { AgentComposerLayout } from "../shared/agent-composer";
 import type { AgentComposerDraft } from "../shared/agent-composer-input";
 import { ContextMeter } from "../shared/context-meter";
 import { AcpChatController } from "./acp-chat-controller";
+import { useAcpAccess } from "./acp-access";
 import { AcpModelPicker } from "./acp-model-picker";
 
 // Session/account controls are deliberately absent from the completion menu.
@@ -32,18 +35,29 @@ const hiddenCommands = new Set([
   "bypasspermissions",
 ]);
 
-// Codex offers a separate collaboration mode. Claude's permission modes
-// cannot opt into this control, even if a command also happens to be named plan.
+// Codex plans independently of access. Claude uses its permission selector.
+// An advertised slash command alone cannot enable either control.
 function planMode(view: AcpView) {
-  const { plan } = view;
+  const plan = view.agent === "claude" ? view.mode : view.plan;
   if (
-    view.agent !== "codex" ||
     !plan ||
     !plan.options.some(({ id }) => id === "plan") ||
     !plan.options.some(({ id }) => id === "default")
   )
     return;
   return plan.selected;
+}
+
+function planAction(view: AcpView, enabled: boolean): AcpAction {
+  const { agent, chatId } = view;
+  if (agent === "claude")
+    return {
+      type: "mode",
+      agent,
+      chatId,
+      id: enabled ? "plan" : (view.beforePlan ?? "default"),
+    };
+  return { type: "plan", chatId, id: enabled ? "plan" : "default" };
 }
 
 const planCommand = { name: "plan", description: "Plan before making changes" };
@@ -86,7 +100,8 @@ export function AcpComposer({
   editing: RefObject<AgentComposerDraft | null>;
 }) {
   const { agent, chatId, status, messages, draft } = view;
-  const { dispatch, searchPaths } = controller;
+  const { dispatch, searchPaths, pickFiles } = controller;
+  const { access, confirmation } = useAcpAccess(controller, state, view);
   const busy = AcpChatController.busy(view);
   const readOnly = AcpChatController.locksDraft(state);
   const canStop =
@@ -96,8 +111,9 @@ export function AcpComposer({
   const previous = messages.findLast((m) => m.role === "user");
   const command = draft.trim();
   const plan = planMode(view);
-  const unprepared = !view.models && !view.plan && !view.commands;
+  const unprepared = !view.models && !view.plan && !view.mode && !view.commands;
   const canChangePlan =
+    !AcpChatController.archived(view) &&
     !busy &&
     status === "idle" &&
     !state.pending &&
@@ -123,6 +139,49 @@ export function AcpComposer({
     () => contextUsage(messages, view.usage),
     [messages, view.usage]
   );
+
+  const picking = useRef<object | null>(null);
+  useEffect(
+    () => () => {
+      picking.current = null;
+    },
+    [agent, chatId, controller]
+  );
+
+  async function addFiles() {
+    if (!pickFiles || picking.current || readOnly) return;
+    const request = (picking.current = {});
+    const current = () => {
+      const latest = controller.read();
+      return (
+        picking.current === request &&
+        latest.view?.chatId === chatId &&
+        latest.view.agent === agent &&
+        latest.view.draft === draft &&
+        !AcpChatController.locksDraft(latest)
+      );
+    };
+    try {
+      const paths = await pickFiles(chatId);
+      if (!current()) return;
+      if (!paths.length) {
+        editing.current?.focus();
+        return;
+      }
+      const references = paths.map((path) => ({ kind: "file" as const, path }));
+      if (!editing.current?.appendWorkspaceMentions?.(references))
+        toast.error("Couldn’t add the selected files to this draft.");
+    } catch {
+      if (current()) {
+        toast.error(
+          `Choose up to ${NATIVE_CHAT_MAX_ATTACHMENTS} available files in this project.`
+        );
+        editing.current?.focus();
+      }
+    } finally {
+      if (picking.current === request) picking.current = null;
+    }
+  }
 
   const mentions = useMemo<ComposerCatalog["searchMentions"]>(
     () =>
@@ -176,7 +235,13 @@ export function AcpComposer({
     const request = requestedPlan.current;
     if (!request || state.pending || view.preparing) return;
     if (request.source === view && !state.error) return;
-    if (state.error || view.error || request.source.agent !== agent || !plan) {
+    if (
+      state.error ||
+      view.error ||
+      request.source.agent !== agent ||
+      request.source.chatId !== chatId ||
+      !plan
+    ) {
       requestedPlan.current = null;
       return;
     }
@@ -186,7 +251,7 @@ export function AcpComposer({
         void dispatch({ type: "draft", chatId, text: request.text });
     } else if (request.preparing) {
       request.preparing = false;
-      void dispatch({ type: "plan", chatId, id: "plan" });
+      void dispatch(planAction(view, true));
     }
   }, [plan, state.pending, state.error, view, draft, chatId, agent, dispatch]);
 
@@ -197,15 +262,14 @@ export function AcpComposer({
       return;
     }
     requestedPlan.current = { source: view, text, preparing: !plan };
-    if (plan) void dispatch({ type: "plan", chatId, id: "plan" });
+    if (plan) void dispatch(planAction(view, true));
     else void dispatch({ type: "prepare", chatId });
   }
 
-  const planAvailable =
-    !!plan ||
-    (agent === "codex" &&
-      unprepared &&
-      view.agents.some((entry) => entry.agent === agent && entry.available));
+  const canPreparePlan =
+    unprepared &&
+    view.agents.some((entry) => entry.agent === agent && entry.available);
+  const planAvailable = !!plan || (agent === "codex" && canPreparePlan);
 
   return (
     <div
@@ -237,6 +301,7 @@ export function AcpComposer({
           Shorten this message to 64 KiB or less to save and send it.
         </p>
       )}
+      {confirmation}
       <AgentComposerLayout
         catalog={catalog}
         draftRef={editing}
@@ -274,21 +339,28 @@ export function AcpComposer({
         }}
         onSubmit={() => {
           if (!canSend) return;
-          const text = planAvailable ? planRemainder(draft) : undefined;
+          const text =
+            plan || canPreparePlan ? planRemainder(draft) : undefined;
           if (text !== undefined) enablePlan(text);
           else if (fork) void dispatch({ type: "fork", chatId, command: true });
           else void dispatch({ type: "send", chatId, text: draft });
           editing.current?.focus();
         }}
-        access={null}
+        access={access}
         actions={{
+          files: pickFiles
+            ? {
+                disabled: readOnly || AcpChatController.tooLong(draft),
+                onSelect: () => void addFiles(),
+              }
+            : undefined,
           plan: planAvailable
             ? {
                 active: plan === "plan",
                 disabled: !canChangePlan,
                 onChange: (active) => {
                   if (active) enablePlan();
-                  else void dispatch({ type: "plan", chatId, id: "default" });
+                  else void dispatch(planAction(view, false));
                   editing.current?.focus();
                 },
               }

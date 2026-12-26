@@ -33,7 +33,7 @@ const messages: AcpView["messages"] = [
 
 async function setup(
   initial: Partial<AcpView> = {},
-  extras: Pick<AcpBridge, "window" | "searchPaths"> = {}
+  extras: Pick<AcpBridge, "window" | "searchPaths" | "pickFiles"> = {}
 ) {
   let view: AcpView = {
     workspace: "/project",
@@ -80,6 +80,95 @@ async function setup(
     },
   };
 }
+
+async function chooseFiles() {
+  await page.getByRole("button", { name: "Add to message" }).click();
+  await page.getByRole("option", { name: "Files", exact: true }).click();
+}
+
+it.each(["workspace", "chat"] as const)(
+  "adds files to a Claude draft via + in the %s window, with undo and no send",
+  async (role) => {
+    const pickFiles = vi.fn<NonNullable<AcpBridge["pickFiles"]>>(async () => [
+      "assets/first shot.png",
+      "README.md",
+    ]);
+    const { dispatch } = await setup(
+      {
+        agent: "claude",
+        agents: [{ agent: "claude", available: true }],
+        draft: "Review these",
+      },
+      {
+        pickFiles,
+        window:
+          role === "workspace"
+            ? {
+                role,
+                popOut: async () => {},
+                poppedOut: async () => false,
+                onPoppedOut: () => () => {},
+              }
+            : { role, returnToMainWindow: async () => {} },
+      }
+    );
+    await userEvent.keyboard(`{${mod}>}a{/${mod}}`);
+    await chooseFiles();
+    await expect.element(input).toHaveFocus();
+    expect(pickFiles).toHaveBeenCalledExactlyOnceWith("current");
+    await expect
+      .poll(() =>
+        Array.from(
+          input.element().querySelectorAll("[data-workspace-mention]"),
+          (el) => el.getAttribute("title")
+        )
+      )
+      .toEqual(["assets/first shot.png", "README.md"]);
+    const text =
+      'Review these\n\n[first shot.png](<./assets/first shot.png> "Workspace file") [README.md](<./README.md> "Workspace file")';
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "draft",
+      chatId: "current",
+      text,
+    });
+    expect(
+      dispatch.mock.calls.every(([action]) => action.type === "draft")
+    ).toBe(true);
+    await userEvent.keyboard(`{${mod}>}z{/${mod}}`);
+    await expectPrompt("Review these");
+    await userEvent.keyboard(`{${mod}>}{Shift>}z{/Shift}{/${mod}}`);
+    await userEvent.keyboard("{Enter}");
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "send",
+      chatId: "current",
+      text,
+    });
+  }
+);
+
+it("keeps Codex Files available for the next draft and ignores cancellation and late file choices", async () => {
+  const result = Promise.withResolvers<string[]>();
+  const pickFiles = vi.fn<NonNullable<AcpBridge["pickFiles"]>>(
+    () => result.promise
+  );
+  pickFiles.mockResolvedValueOnce([]);
+  const { dispatch, update } = await setup(
+    { messages, status: "running", draft: "Next" },
+    { pickFiles }
+  );
+  await chooseFiles();
+  await expect.element(input).toHaveFocus();
+  await expectPrompt("Next");
+  expect(dispatch).not.toHaveBeenCalled();
+  await chooseFiles();
+  expect(pickFiles).toHaveBeenCalledTimes(2);
+  update({ chatId: "new", status: "idle", messages: [], draft: "Different" });
+  await expectPrompt("Different");
+  result.resolve(["do not add.md"]);
+  await result.promise;
+  await expectPrompt("Different");
+  expect(dispatch).not.toHaveBeenCalled();
+});
 
 it("browses prompt history from an empty draft and retains editor undo and redo", async () => {
   const { dispatch, update } = await setup({ messages });
@@ -287,6 +376,41 @@ const removePlan = page.getByRole("button", {
   exact: true,
 });
 
+it("offers Claude Plan alongside Files and restores the prior access on removal", async () => {
+  const mode = {
+    selected: "auto",
+    options: [...plan.options, { id: "auto", name: "Auto" }],
+  };
+  const { dispatch, update } = await setup(
+    {
+      agent: "claude",
+      agents: [{ agent: "claude", available: true }],
+      mode,
+      draft: "Review",
+    },
+    { pickFiles: async () => [] }
+  );
+  await page.getByRole("button", { name: "Add to message" }).click();
+  await expect
+    .element(page.getByRole("option", { name: "Files", exact: true }))
+    .toBeVisible();
+  await page.getByRole("option", { name: /Plan mode/ }).click();
+  const action = { type: "mode", agent: "claude", chatId: "current" };
+  expect(dispatch).toHaveBeenLastCalledWith({ ...action, id: "plan" });
+  await expect.element(removePlan).not.toBeInTheDocument();
+  update({ mode: { ...mode, selected: "plan" }, beforePlan: "auto" });
+  await expect
+    .element(page.getByRole("button", { name: "Access: Plan" }))
+    .toHaveTextContent(/^$/);
+  await removePlan.click();
+  expect(dispatch).toHaveBeenLastCalledWith({ ...action, id: "auto" });
+  update({ mode: { ...mode, selected: "plan" }, beforePlan: undefined });
+  await removePlan.click();
+  expect(dispatch).toHaveBeenLastCalledWith({ ...action, id: "default" });
+  expect(dispatch.mock.calls.some(([a]) => a.type === "send")).toBe(false);
+  await expectPrompt("Review");
+});
+
 it("offers one negotiated Plan action, retains the draft, and restores default on removal", async () => {
   const { dispatch, update, container } = await setup({
     commands: [
@@ -356,7 +480,7 @@ it("keeps /plan text after failure and removes only the confirmed prefix on retr
   expect(dispatch.mock.calls.some(([a]) => a.type === "send")).toBe(false);
 });
 
-it("never changes Claude permissions or overwrites text typed while Plan is being confirmed", async () => {
+it("ignores unnegotiated Claude Plan and keeps text typed while Codex confirms Plan", async () => {
   const { dispatch, update } = await setup({
     agent: "claude",
     agents: [
@@ -523,21 +647,36 @@ it("clears the current editor selection and keeps the saved selection on its mes
   await expect.element(input).toHaveFocus();
 });
 
-it("prepares a typed Plan command on first use without submitting the prompt", async () => {
-  const { dispatch, update } = await setup({ draft: "Check the folder /plan" });
-  expect(dispatch).not.toHaveBeenCalled();
-  await userEvent.keyboard("{End}{Enter}");
-  expect(dispatch).toHaveBeenCalledWith({ type: "prepare", chatId: "current" });
-  update({ plan });
-  await expect
-    .poll(() => dispatch.mock.calls.some(([action]) => action.type === "plan"))
-    .toBe(true);
-  update({ plan: { ...plan, selected: "plan" } });
-  await expectPrompt("Check the folder");
-  expect(dispatch.mock.calls.some(([action]) => action.type === "send")).toBe(
-    false
-  );
-});
+it.each(["codex", "claude"] as const)(
+  "prepares a typed Plan command on first use with %s without submitting the prompt",
+  async (agent) => {
+    const { dispatch, update } = await setup({
+      draft: "Check the folder /plan",
+      agent,
+      agents: [{ agent, available: true }],
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+    await userEvent.keyboard("{End}{Enter}");
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "prepare",
+      chatId: "current",
+    });
+    const field = agent === "claude" ? "mode" : "plan";
+    update({ [field]: plan });
+    await expect
+      .poll(() =>
+        dispatch.mock.calls.some(
+          ([action]) => action.type === field && action.id === "plan"
+        )
+      )
+      .toBe(true);
+    update({ [field]: { ...plan, selected: "plan" } });
+    await expectPrompt("Check the folder");
+    expect(dispatch.mock.calls.some(([action]) => action.type === "send")).toBe(
+      false
+    );
+  }
+);
 
 it("uses the same Plan menu before discovery and keeps the draft on success", async () => {
   const { dispatch, update } = await setup({ draft: "Keep this" });

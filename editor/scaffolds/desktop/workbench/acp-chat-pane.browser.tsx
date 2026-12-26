@@ -35,6 +35,7 @@ function setup(
     ...initial,
   };
   const dispatch = vi.fn<AcpBridge["dispatch"]>(async () => {});
+  const refresh = vi.fn<AcpBridge["dispatch"]>(async () => {});
   let update!: (view: AcpView) => void;
   const bridge: AcpBridge = {
     window: placement,
@@ -44,7 +45,8 @@ function setup(
       update = listener;
       return () => {};
     },
-    dispatch,
+    dispatch: (action) =>
+      action.type === "refresh" ? refresh(action) : dispatch(action),
   };
   const container = document.createElement("div");
   container.style.cssText = "width: 300px; height: 560px;";
@@ -59,6 +61,7 @@ function setup(
   return {
     view,
     dispatch,
+    refresh,
     container,
     update: (change: Partial<AcpView>) => update({ ...view, ...change }),
   };
@@ -125,7 +128,7 @@ it("uses the shared composer prompt without duplicating the workspace or status"
 });
 
 it("opens the agent menu from the empty heading by keyboard and disables unavailable agents", async () => {
-  const { dispatch } = setup({
+  const { dispatch, refresh } = setup({
     agents: [
       { agent: "claude", available: false, reason: "Install Claude" },
       { agent: "codex", available: true },
@@ -144,7 +147,8 @@ it("opens the agent menu from the empty heading by keyboard and disables unavail
   await expect.element(menu("Check again")).not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
   await expect.element(picker).toHaveFocus();
-  expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "refresh" });
+  expect(refresh).toHaveBeenCalledWith({ type: "refresh" });
+  expect(dispatch).not.toHaveBeenCalled();
 });
 
 it("keeps text across agent selection, sends with Enter, and accepts only the active agent's permission choices", async () => {
@@ -252,25 +256,23 @@ it("shows saved chats and requires a new chat to change agent after the first se
 });
 
 it("automatically discovers an installation while chat stays open, without sending the draft", async () => {
-  const { dispatch, update } = setup({
+  const { dispatch, update, refresh } = setup({
     agents: [{ agent: "codex", available: false, reason: "Codex not found." }],
     draft: "Keep me",
   });
   await expect.element(input).toHaveTextContent("Keep me");
   await expect.element(button("Send")).toBeDisabled();
   await expect
-    .poll(() => dispatch.mock.calls.at(-1)?.[0], { timeout: 7500 })
+    .poll(() => refresh.mock.calls.at(-1)?.[0], { timeout: 7500 })
     .toEqual({ type: "refresh", installationsOnly: true });
   update({ agents: [{ agent: "codex", available: true }], draft: "Keep me" });
   await expect.element(button("Send")).toBeEnabled();
   await expect.element(input).toHaveTextContent("Keep me");
-  expect(
-    dispatch.mock.calls.every(([action]) => action.type === "refresh")
-  ).toBe(true);
+  expect(dispatch).not.toHaveBeenCalled();
 }, 10000);
 
 it("refreshes an unavailable CLI and sends model changes only when offered", async () => {
-  const { dispatch, update } = setup();
+  const { dispatch, update, refresh } = setup();
   await expect.element(input).toBeVisible();
   update({
     agents: [{ agent: "codex", available: false, reason: "Install Codex" }],
@@ -280,7 +282,7 @@ it("refreshes an unavailable CLI and sends model changes only when offered", asy
   await expect.element(modelPicker).not.toBeInTheDocument();
   await expect.element(button("Check again")).not.toBeInTheDocument();
   window.dispatchEvent(new Event("focus"));
-  expect(dispatch).toHaveBeenLastCalledWith({ type: "refresh" });
+  expect(refresh).toHaveBeenLastCalledWith({ type: "refresh" });
   update({
     draft: "Keep me",
     models: {
@@ -386,7 +388,7 @@ it("can open during discovery and display the incoming choices without a second 
 });
 
 it("can explicitly recover when the background preview is unavailable", async () => {
-  const { dispatch, update } = setup({ draft: "Still writing" });
+  const { dispatch, update, refresh } = setup({ draft: "Still writing" });
   await expect.element(modelPicker).toBeEnabled();
   expect(dispatch).not.toHaveBeenCalled();
   await modelPicker.click();
@@ -400,7 +402,7 @@ it("can explicitly recover when the background preview is unavailable", async ()
   await expect.element(input).toHaveTextContent("Still writing");
   update({ error: "Agent could not connect" });
   await expect
-    .poll(() => dispatch.mock.calls.at(-1)?.[0])
+    .poll(() => refresh.mock.calls.at(-1)?.[0])
     .toEqual({ type: "refresh", installationsOnly: true });
   await button("Retry").click();
   expect(dispatch).toHaveBeenLastCalledWith({
@@ -448,6 +450,135 @@ it("shows Ultracode only on supported Claude models and waits for confirmation",
   await expect.element(toggle).toBeChecked();
   update({ agent: "claude", models, ultracode: undefined });
   await expect.element(toggle).not.toBeInTheDocument();
+});
+
+const agentModes = {
+  codex: {
+    selected: "agent",
+    options: [
+      { id: "read-only", name: "Read-only" },
+      { id: "workspace-write", name: "Workspace access" },
+      { id: "agent", name: "Auto review" },
+      { id: "agent-full-access", name: "Full access" },
+    ],
+  },
+  claude: {
+    selected: "auto",
+    options: [
+      { id: "default", name: "Manual" },
+      { id: "acceptEdits", name: "Accept edits" },
+      { id: "plan", name: "Plan" },
+      { id: "auto", name: "Auto" },
+      { id: "bypassPermissions", name: "Bypass permissions" },
+    ],
+  },
+};
+
+it.each(["codex", "claude"] as const)(
+  "uses the confirmed %s permissions and leaves the draft untouched",
+  async (agent) => {
+    const mode = agentModes[agent];
+    const { dispatch, update } = setup({ agent, mode, draft: "Keep typing" });
+    const trigger = button("Access: Auto");
+    await trigger.click();
+    const ask = page.getByRole("button", { name: /^Ask for approval/ });
+    await expect.element(ask).toHaveAttribute("aria-pressed", "false");
+    await expect
+      .element(page.getByRole("button", { name: /^Auto\b/ }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect
+      .element(button(agent === "claude" ? "Accept edits" : "Read-only"))
+      .toBeVisible();
+    if (agent === "claude") await expect.element(button("Plan")).toBeVisible();
+    await ask.click();
+    const id = agent === "claude" ? "default" : "workspace-write";
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "mode",
+      chatId: "current",
+      agent,
+      id,
+    });
+    await expect.element(trigger).toBeVisible();
+    update({ mode: { ...mode, selected: id } });
+    const confirmed = button("Access: Ask for approval");
+    await expect.element(confirmed).toBeEnabled();
+    await expect.element(input).toHaveTextContent("Keep typing");
+    update({
+      status: "running",
+      mode: { ...mode, selected: id },
+      messages: [{ id: "1", role: "user", text: "Hi", tools: [] }],
+    });
+    await expect.element(confirmed).toBeDisabled();
+    await expect.element(button("Choose agent")).not.toBeInTheDocument();
+    update({ mode: undefined });
+    await expect.element(confirmed).not.toBeInTheDocument();
+  }
+);
+
+it.each(["codex", "claude"] as const)(
+  "requires a separate decision for %s Full access in this exact chat",
+  async (agent) => {
+    const mode = agentModes[agent];
+    const { dispatch, update } = setup({ agent, mode, draft: "Keep me" });
+    const chooseFull = async () => {
+      await button("Access: Auto").click();
+      await page.getByRole("button", { name: /^Full access/ }).click();
+      await expect
+        .element(page.getByRole("alertdialog", { name: "Enable Full access?" }))
+        .toBeVisible();
+    };
+    await chooseFull();
+    await expect
+      .element(page.getByText(/project limits and tool approvals/))
+      .toBeVisible();
+    await button("Cancel").click();
+    await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+    expect(dispatch).not.toHaveBeenCalled();
+    await chooseFull();
+    update({ chatId: "replacement" });
+    await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+    expect(dispatch).not.toHaveBeenCalled();
+    await chooseFull();
+    await button("Enable").click();
+    const id = agent === "claude" ? "bypassPermissions" : "agent-full-access";
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "mode",
+      agent,
+      chatId: "replacement",
+      id,
+      confirmed: true,
+    });
+    update({ chatId: "replacement", mode: { ...mode, selected: id } });
+    await expect.element(button("Access: Full access")).toBeVisible();
+    await expect.element(input).toHaveTextContent("Keep me");
+  }
+);
+
+it("withdraws confirmation when a custom permission profile changes", async () => {
+  const profile = {
+    id: "permission-profile:peer",
+    name: "Test profile",
+    description: "Original scope",
+  };
+  const mode = {
+    ...agentModes.codex,
+    options: [...agentModes.codex.options, profile],
+  };
+  const { dispatch, update } = setup({ mode });
+  await button("Access: Auto").click();
+  await page.getByRole("button", { name: /^Test profile/ }).click();
+  await expect.element(page.getByRole("alertdialog")).toBeVisible();
+  update({
+    mode: {
+      ...mode,
+      options: [
+        ...agentModes.codex.options,
+        { ...profile, description: "Changed scope" },
+      ],
+    },
+  });
+  await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+  expect(dispatch).not.toHaveBeenCalled();
 });
 
 it("uses the loaded agent's effort stops, speed opt-in and searchable model list", async () => {
@@ -567,6 +698,42 @@ it("keeps the last effort when returning to the original stop before confirmatio
     id: "medium",
   });
 });
+
+it.each(["", "Still writing"])(
+  "leaves saved chats unselected on New chat with draft %j until keyboard navigation",
+  async (draft) => {
+    const { dispatch } = setup({
+      draft,
+      chats: [
+        { id: "current", agent: "codex", title: draft, draftOnly: true },
+        { id: "old", agent: "claude", title: "hi" },
+      ],
+    });
+    await expect
+      .element(page.getByText("New chat", { exact: true }))
+      .toBeVisible();
+    await button("Open chat list").click();
+    const previous = chatList.getByRole("option", { name: "hi", exact: true });
+    await expect.element(previous).toBeVisible();
+    await userEvent.hover(sidebar.getByRole("button", { name: "New chat" }));
+    for (const row of chatList.getByRole("option").all()) {
+      await expect.element(row).toHaveAttribute("aria-selected", "false");
+      await expect.element(row).not.toHaveAttribute("aria-current");
+      expect(getComputedStyle(row.element()).backgroundColor).toBe(
+        "rgba(0, 0, 0, 0)"
+      );
+    }
+    (chatList.element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(sidebar).toBeVisible();
+    expect(dispatch.mock.calls.some(([a]) => a.type === "open")).toBe(false);
+    await userEvent.keyboard(draft ? "{ArrowDown}{ArrowDown}" : "{ArrowDown}");
+    await expect.element(previous).toHaveAttribute("aria-selected", "true");
+    await expect.element(previous).not.toHaveAttribute("aria-current");
+    await userEvent.keyboard("{Enter}");
+    expect(dispatch).toHaveBeenLastCalledWith({ type: "open", id: "old" });
+  }
+);
 
 it("keeps New chat in the list and leaves the draft untouched on dismissal", async () => {
   const { dispatch } = setup({ draft: "Still writing", agent: "claude" });

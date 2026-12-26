@@ -15,8 +15,10 @@ export class AcpChatController {
   private queuedEffort?: { type: "effort"; id: string; chatId: string };
   private edit?: { chatId: string; text: string };
 
+  readonly pickFiles: AcpBridge["pickFiles"];
   readonly searchPaths: AcpBridge["searchPaths"];
   constructor(private readonly bridge: AcpBridge) {
+    this.pickFiles = bridge.pickFiles;
     this.searchPaths = bridge.searchPaths;
   }
 
@@ -126,6 +128,7 @@ export class AcpChatController {
       return;
     }
     if (
+      action.type === "mode" ||
       action.type === "model" ||
       action.type === "speed" ||
       action.type === "ultracode" ||
@@ -135,6 +138,8 @@ export class AcpChatController {
     ) {
       if (
         action.chatId !== view.chatId ||
+        (action.type === "mode" && action.agent !== view.agent) ||
+        AcpChatController.archived(view) ||
         view.status !== "idle" ||
         view.preparing
       )
@@ -314,6 +319,10 @@ export namespace AcpChatController {
     return available;
   }
 
+  export function archived(view: AcpView) {
+    return view.chats.some((chat) => chat.id === view.chatId && chat.archived);
+  }
+
   export function canSend({ view, pending, error }: Snapshot) {
     return (
       !!view &&
@@ -321,7 +330,7 @@ export namespace AcpChatController {
       !error &&
       view.status === "idle" &&
       !view.preparing &&
-      !view.chats.some((chat) => chat.id === view.chatId && chat.archived) &&
+      !archived(view) &&
       !!view.draft.trim() &&
       !tooLong(view.draft) &&
       view.agents.some((entry) => entry.agent === view.agent && entry.available)

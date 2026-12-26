@@ -75,6 +75,7 @@ function agent() {
     answer: vi.fn<AcpClient["answer"]>(),
     setEffort: vi.fn<AcpClient["setEffort"]>(async () => {}),
     setPlan: vi.fn<AcpClient["setPlan"]>(async () => {}),
+    setMode: vi.fn<AcpClient["setMode"]>(async () => {}),
     setSpeed: vi.fn<AcpClient["setSpeed"]>(async () => {}),
     setModel: vi.fn<AcpClient["setModel"]>(async (id) => models(id)),
   };
@@ -701,6 +702,9 @@ describe("AcpWorkspace local chat list", () => {
     await expect(
       w.dispatch({ type: "send", chatId: id, text: "Hold" })
     ).rejects.toThrow("Unconfirmed draft");
+    await expect(w.dispatch({ type: "prepare", chatId: id })).rejects.toThrow(
+      "Inactive chat"
+    );
     expect(w.view().draft).toBe("Hold");
     expect(launch).not.toHaveBeenCalled();
   });
@@ -1470,6 +1474,198 @@ it("allows only a collaboration choice offered by the current agent and clears i
   expect(peer.prompt).not.toHaveBeenCalled();
 });
 
+describe("Local permission modes", () => {
+  const models = { selected: "a", options: [{ id: "a", name: "Alpha" }] };
+  const profile = { name: "Project", description: "Limited to project tools" };
+  const option = (id: string) => ({
+    id,
+    ...(id.startsWith("permission-profile:") ? profile : { name: id }),
+  });
+
+  it.each([
+    ["codex", "agent", "agent-full-access"],
+    ["codex", "agent", "permission-profile:project"],
+    ["claude", "auto", "bypassPermissions"],
+  ] as const)(
+    "requires explicit confirmation for %s %s → %s and keeps the draft",
+    async (name, initial, id) => {
+      const { w } = fixture();
+      const peer = agent();
+      await w.dispatch({ type: "select", agent: name });
+      const { chatId } = w.view();
+      await draft(w, "Still writing");
+      await w.dispatch({ type: "prepare", chatId });
+      await setImmediate();
+      const report = (selected: string) =>
+        peer.emit({
+          type: "models",
+          models,
+          mode: { selected, options: [option(initial), option(id)] },
+        });
+      report(initial);
+      peer.setMode.mockImplementationOnce(async (value) => report(value));
+      const change = { type: "mode", agent: name, id, chatId } as const;
+      await expect(w.dispatch(change)).rejects.toThrow(/Confirm/);
+      await expect(w.dispatch({ ...change, confirmed: false })).rejects.toThrow(
+        /Confirm/
+      );
+      await expect(
+        w.dispatch({
+          ...change,
+          confirmed: true,
+          agent: name === "codex" ? "claude" : "codex",
+        })
+      ).rejects.toThrow(/Inactive agent/);
+      await expect(
+        w.dispatch({ ...change, confirmed: true, chatId: "other" })
+      ).rejects.toThrow("Connect first");
+      expect(peer.setMode).not.toHaveBeenCalled();
+      await w.dispatch({
+        ...change,
+        confirmed: true,
+        ...(id.startsWith("permission-profile:") && { profile }),
+      });
+      expect(peer.setMode).toHaveBeenCalledExactlyOnceWith(id);
+      expect(w.view()).toMatchObject({
+        agent: name,
+        mode: { selected: id },
+        draft: "Still writing",
+      });
+      expect(peer.prompt).not.toHaveBeenCalled();
+      await w.dispatch({
+        type: "select",
+        agent: name === "codex" ? "claude" : "codex",
+      });
+      expect(w.view().mode).toBeUndefined();
+    }
+  );
+
+  it("keeps Claude's previous access only while it remains a safe alternative to Plan", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    await w.dispatch({ type: "select", agent: "claude" });
+    await w.dispatch({ type: "prepare", chatId: w.view().chatId });
+    await setImmediate();
+    const report = (
+      selected: string,
+      options = ["default", "auto", "acceptEdits", "plan", "bypassPermissions"]
+    ) =>
+      peer.emit({
+        type: "models",
+        models,
+        mode: { selected, options: options.map(option) },
+      });
+    report("auto");
+    report("plan");
+    report("plan");
+    expect(w.view().beforePlan).toBe("auto");
+    report("plan", ["default", "plan"]);
+    expect(w.view().beforePlan).toBeUndefined();
+    report("bypassPermissions");
+    report("plan");
+    expect(w.view().beforePlan).toBeUndefined();
+    report("acceptEdits");
+    report("plan");
+    expect(w.view().beforePlan).toBe("acceptEdits");
+    await w.dispatch({ type: "select", agent: "codex" });
+    expect(w.view().beforePlan).toBeUndefined();
+  });
+
+  it("invalidates permission profile confirmation if the live description differs from the preview", async () => {
+    const { w } = fixture();
+    const probe = agent();
+    const peer = agent();
+    const id = "permission-profile:project";
+    const settings = (description: string) => ({
+      models,
+      mode: {
+        selected: "agent",
+        options: [option("agent"), { id, ...profile, description }],
+      },
+    });
+    probe.preview.mockResolvedValueOnce(settings(profile.description));
+    const { chatId } = w.present();
+    await setImmediate();
+    expect(w.view().mode?.options[1]).toEqual({ id, ...profile });
+    const change = {
+      type: "mode",
+      agent: "codex",
+      id,
+      chatId,
+      confirmed: true,
+    } as const;
+    await expect(w.dispatch(change)).rejects.toThrow(
+      "Permission profile changed"
+    );
+    await expect(
+      w.dispatch({ ...change, profile: { ...profile, name: "Previous" } })
+    ).rejects.toThrow("Permission profile changed");
+    expect(peer.start).not.toHaveBeenCalled();
+    peer.start.mockImplementationOnce(async () => {
+      peer.emit({ type: "models", ...settings("Changed access") });
+      return "session";
+    });
+    await w.dispatch({
+      type: "mode",
+      agent: "codex",
+      id,
+      chatId,
+      confirmed: true,
+      profile,
+    });
+    expect(w.view()).toMatchObject({
+      ...settings("Changed access"),
+      error: expect.stringMatching(/permission option changed/),
+    });
+    expect(peer.setMode).not.toHaveBeenCalled();
+    expect(peer.prompt).not.toHaveBeenCalled();
+  });
+
+  it("keeps permission changes out of running turns and blocks Send until a requested change resolves", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    const { chatId } = w.view();
+    await w.dispatch({ type: "prepare", chatId });
+    await setImmediate();
+    const change = {
+      type: "mode",
+      agent: "codex",
+      chatId,
+      id: "workspace-write",
+    } as const;
+    await expect(w.dispatch(change)).rejects.toThrow("Unavailable choice");
+    const report = (selected: string) =>
+      peer.emit({
+        type: "models",
+        models,
+        mode: { selected, options: [option("agent"), option(change.id)] },
+      });
+    report("agent");
+    const gate = Promise.withResolvers<void>();
+    peer.setMode.mockImplementationOnce(async (id) => {
+      await gate.promise;
+      report(id);
+    });
+    const changing = w.dispatch(change);
+    await draft(w, "Only once");
+    await expect(
+      w.dispatch({ type: "send", chatId, text: "Only once" })
+    ).rejects.toThrow("Unconfirmed draft");
+    expect(w.view().mode?.selected).toBe("agent");
+    gate.resolve();
+    await changing;
+    const pending = peer.pending();
+    await send(w, "Only once");
+    await expect(w.dispatch({ ...change, id: "agent" })).rejects.toThrow(
+      "Agent busy"
+    );
+    expect(peer.setMode).toHaveBeenCalledOnce();
+    expect(w.view().mode?.selected).toBe(change.id);
+    pending.resolve("completed");
+    await setImmediate();
+  });
+});
+
 describe("Workspace-owned desktop tools", () => {
   it("shares active approvals between chat presentations and cancels them on Stop", async () => {
     const { host } = fixture();
@@ -1483,6 +1679,20 @@ describe("Workspace-owned desktop tools", () => {
     const workspace = new AcpWorkspace({ ...host, browser: () => lease });
     onTestFinished(async () => {
       await workspace.close();
+    });
+    // Even an elevated peer does not decide Grida's own browser approvals.
+    await workspace.dispatch({
+      type: "prepare",
+      chatId: workspace.view().chatId,
+    });
+    await setImmediate();
+    peer.emit({
+      type: "models",
+      models: workspace.view().models!,
+      mode: {
+        selected: "agent-full-access",
+        options: [{ id: "agent-full-access", name: "Full access" }],
+      },
     });
     await send(workspace, "open the sample");
     const tools = peer.start.mock.calls[0][3]!;
@@ -1541,6 +1751,112 @@ describe("Workspace-owned desktop tools", () => {
       draft: "use a skill",
       status: "idle",
     });
+  });
+
+  it.each([
+    ["claude", "plan"],
+    ["codex", "read-only"],
+  ] as const)(
+    "withdraws a pending Grida review if %s restricts the turn to %s",
+    async (agentName, mode) => {
+      const { host } = fixture();
+      const peer = agent();
+      const turn = peer.pending();
+      const invoke = vi.fn<DesktopBrowserToolLease["invoke"]>();
+      const workspace = new AcpWorkspace({
+        ...host,
+        browser: () => ({
+          ready: () => true,
+          invoke,
+          close: vi.fn<() => void>(),
+        }),
+      });
+      onTestFinished(async () => {
+        await workspace.close();
+      });
+      await workspace.dispatch({ type: "select", agent: agentName });
+      await send(workspace, "Open the page");
+      const tools = peer.start.mock.calls[0][3]!;
+      const show = () =>
+        tools.call(
+          "workbench_show",
+          { target: { kind: "url", url: "https://example.org/" } },
+          new AbortController().signal
+        );
+      const pending = show();
+      await setImmediate();
+      const request = workspace.view().permissions[0];
+      expect(request).toBeDefined();
+      const models = workspace.view().models!;
+      peer.emit({
+        type: "models",
+        models,
+        mode: { selected: mode, options: [{ id: mode, name: mode }] },
+      });
+      expect(workspace.view().permissions).toEqual([]);
+      expect((await pending).isError).toBe(true);
+      await expect(
+        workspace.dispatch({ type: "answer", id: request.id, option: "allow" })
+      ).rejects.toThrow("Approval expired");
+      peer.emit({ type: "models", models });
+      expect((await show()).isError).toBe(true);
+      expect(invoke).not.toHaveBeenCalled();
+      expect(workspace.view().permissions).toEqual([]);
+      turn.resolve("completed");
+      await setImmediate();
+    }
+  );
+
+  it("honors Claude Plan for selected editor context and mutating workspace tools", async () => {
+    const { host } = fixture();
+    const peer = agent();
+    const pending = peer.pending();
+    const selection = {
+      label: "Rectangle",
+      capture: vi.fn<AcpSelectionHost["capture"]>(),
+      reset: vi.fn<() => void>(),
+    };
+    const invoke = vi.fn<DesktopBrowserToolLease["invoke"]>();
+    const workspace = new AcpWorkspace({
+      ...host,
+      selection: selection as unknown as AcpSelectionHost,
+      browser: () => ({
+        ready: () => true,
+        invoke,
+        close: vi.fn<() => void>(),
+      }),
+    });
+    onTestFinished(async () => {
+      await workspace.close();
+    });
+    await workspace.dispatch({ type: "select", agent: "claude" });
+    await workspace.dispatch({
+      type: "prepare",
+      chatId: workspace.view().chatId,
+    });
+    await setImmediate();
+    peer.emit({
+      type: "models",
+      models: workspace.view().models!,
+      mode: { selected: "plan", options: [{ id: "plan", name: "Plan" }] },
+    });
+    expect(workspace.view().selectionLabel).toBeUndefined();
+    await send(workspace, "Plan a change");
+    expect(selection.capture).not.toHaveBeenCalled();
+    const tools = peer.start.mock.calls[0][3]!;
+    const result = await tools.call(
+      "workbench_show",
+      { target: { kind: "url", url: "https://example.org/" } },
+      new AbortController().signal
+    );
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringMatching(/Plan mode/) }],
+    });
+    expect(workspace.view().permissions).toEqual([]);
+    expect(invoke).not.toHaveBeenCalled();
+    pending.resolve("completed");
+    await setImmediate();
   });
 
   it("retains the draft and avoids a prompt when the attached selection disappears", async () => {

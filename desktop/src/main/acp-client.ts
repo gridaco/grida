@@ -35,6 +35,7 @@ export type AcpClientEvent =
   | { type: "tool"; tool: AcpTool }
   | { type: "permission"; permission: AcpPermission }
   | { type: "permissionClosed"; id: string }
+  | { type: "planStarted" }
   | {
       type: "models";
       models: AcpModels;
@@ -42,6 +43,7 @@ export type AcpClientEvent =
       speed?: AcpModels;
       ultracode?: AcpModels;
       plan?: AcpModels;
+      mode?: AcpModels;
     }
   | { type: "usage"; used: number; size: number }
   | { type: "commands"; commands: Command[] }
@@ -57,6 +59,7 @@ const configIds = {
     speed: "fast-mode",
     ultracode: undefined,
     plan: "collaboration_mode",
+    mode: "mode",
   },
   claude: {
     model: "model",
@@ -64,6 +67,7 @@ const configIds = {
     speed: "fast",
     ultracode: "ultracode",
     plan: undefined,
+    mode: "mode",
   },
 } as const;
 type Picker = keyof (typeof configIds)[AcpAgent];
@@ -308,6 +312,7 @@ function picker(
     | "speed"
     | "model_config"
     | "collaboration_mode"
+    | "mode"
 ): AcpModels | undefined {
   const matches = config.filter((option) => option?.id === id);
   const option = matches[0];
@@ -323,7 +328,7 @@ function picker(
     return;
 
   // Responses, unlike notifications, can arrive without SDK schema validation.
-  const choices = new Map<string, string>();
+  const choices = new Map<string, AcpModels["options"][number]>();
   let target: string | undefined;
   for (const item of option.options) {
     if (!item || typeof item !== "object") return;
@@ -343,31 +348,55 @@ function picker(
           choice.value !== "plan")
       )
         return;
+      const row = { id: choice.value, name: choice.name };
       if (category === "model" && choice.value === "default") {
         // A peer can describe its dynamic default with another option's exact
         // name. Never infer a model from prose, version prefixes or ordering.
         if (validId(choice.description)) target = choice.description;
-        choices.set(
-          choice.value,
-          choice.name.replace(/\s*\(recommended\)$/i, "").trim() || "Default"
-        );
-      } else choices.set(choice.value, choice.name);
+        row.name =
+          choice.name.replace(/\s*\(recommended\)$/i, "").trim() || "Default";
+      }
+      if (category === "mode" && choice.description != null) {
+        if (!validId(choice.description)) return;
+        choices.set(row.id, { ...row, description: choice.description });
+      } else choices.set(row.id, row);
     }
   }
   if (!choices.has(option.currentValue)) return;
+  const options = [...choices.values()];
   const matchesTarget = target
-    ? Array.from(choices).filter(
-        ([value, name]) =>
-          value !== "default" && (value === target || name === target)
+    ? options.filter(
+        ({ id, name }) => id !== "default" && (id === target || name === target)
       )
     : [];
   return {
     selected: option.currentValue,
     ...(matchesTarget.length === 1 && {
-      resolvedDefaultId: matchesTarget[0][0],
+      resolvedDefaultId: matchesTarget[0].id,
     }),
-    options: Array.from(choices, ([id, name]) => ({ id, name })),
+    options,
   };
+}
+
+// The agents assign different permissions to their mode IDs. Never infer
+// authority from a display name or let one adapter select the other's modes.
+function permissionMode(agent: AcpAgent, options?: AcpModels) {
+  const valid = (id: string) =>
+    agent === "claude"
+      ? [
+          "default",
+          "acceptEdits",
+          "plan",
+          "auto",
+          "bypassPermissions",
+        ].includes(id)
+      : ["read-only", "workspace-write", "agent", "agent-full-access"].includes(
+          id
+        ) || /^permission-profile:[^:\s].*$/u.test(id);
+  // Keep an active Plan or read-only restriction even when an adapter
+  // advertises new choices we don't know how to select safely.
+  if (!options || !valid(options.selected)) return;
+  return { ...options, options: options.options.filter(({ id }) => valid(id)) };
 }
 
 type UserTurn = { id: string; text: string };
@@ -971,6 +1000,10 @@ export class AcpClient {
     return this.changePicker("ultracode", id);
   }
 
+  setMode(id: string): Promise<void> {
+    return this.changePicker("mode", id);
+  }
+
   setPlan(id: string): Promise<void> {
     return this.changePicker("plan", id);
   }
@@ -1090,6 +1123,12 @@ export class AcpClient {
     }
     if (!this.prompting) return;
     switch (update.sessionUpdate) {
+      case "current_mode_update":
+        // Claude announces Plan before publishing the revised configuration.
+        // Withdraw writes now. Only a full configuration updates the picker.
+        if (this.agent === "claude" && update.currentModeId === "plan")
+          this.onEvent({ type: "planStarted" });
+        break;
       case "agent_message_chunk":
         if (update.content.type === "text" && update.content.text) {
           // A provider may send a progress message and a separate answer.
@@ -1140,31 +1179,35 @@ export class AcpClient {
       ids.ultracode && picker(config, ids.ultracode, "model_config");
     // Codex collaboration is independent of the agent's permission mode.
     const plan = ids.plan && picker(config, ids.plan, "collaboration_mode");
+    const mode = permissionMode(this.agent, picker(config, ids.mode, "mode"));
     return {
       models: model ?? { selected: "", options: [] },
       ...(effort && { effort }),
       ...(speed && { speed }),
       ...(ultracode && { ultracode }),
       ...(plan && { plan }),
+      ...(mode && { mode }),
     };
   }
 
   private models(options?: SessionConfigOption[] | null): void {
     const choices = this.choices(options);
-    const { models: model, effort, speed, ultracode, plan } = choices;
+    const { models: model, effort, speed, ultracode, plan, mode } = choices;
     const previous = this.pickers;
-    this.pickers = { model, effort, speed, ultracode, plan };
+    this.pickers = { model, effort, speed, ultracode, plan, mode };
     if (
       model.options.length ||
       effort ||
       speed ||
       ultracode ||
       plan ||
+      mode ||
       previous.model?.options.length ||
       previous.effort ||
       previous.speed ||
       previous.ultracode ||
-      previous.plan
+      previous.plan ||
+      previous.mode
     ) {
       this.onEvent({ type: "models", ...choices });
     }
@@ -1187,7 +1230,7 @@ export class AcpClient {
     const title =
       request.toolCall.title ||
       this.tools.get(request.toolCall.toolCallId)?.reviewTitle;
-    const options = request.options.map(({ optionId, name, kind }) => ({
+    let options = request.options.map(({ optionId, name, kind }) => ({
       id: optionId,
       label: name,
       kind,
@@ -1202,6 +1245,20 @@ export class AcpClient {
       options.some((o) => !validId(o.id) || !o.label || o.label.length > 512)
     )
       return cancelled;
+
+    // Claude's ExitPlanMode offers a session-wide bypass as a tool approval.
+    // Only the access picker can confirm that change. Exclude the reserved
+    // option from both the visible choices and the accepted replies.
+    if (this.agent === "claude" && allowed.delete("exit-plan-bypass")) {
+      options = options.filter((option) => allowed.has(option.id));
+      if (
+        !options.some(
+          ({ kind }) => kind === "reject_once" || kind === "reject_always"
+        )
+      )
+        return cancelled;
+    }
+
     return new Promise((resolve) => {
       const abort = () => complete(cancelled);
       const complete = (outcome: RequestPermissionResponse) => {

@@ -681,11 +681,24 @@ This launch profile restricts access to macOS Keychain, so a Claude login
 that works in Terminal may be unavailable here. If Claude refuses the first
 prompt, the draft stays in the composer.
 
-Use **File → Open Folder** to select a trusted project. Type `@` and part
-of a filename to insert a project path. Pop out the chat to keep working in
-the editor. The conversation follows the window, including its draft, tool
-requests and Stop button. An SVG selection captured on Send can receive
-undoable, unsaved edits. Fork and rewind affect conversations only.
+Use **File → Open Folder** to select a trusted project. Choose **+ → Files**
+to append up to eight project file references to a draft, or type `@` and
+part of a filename. Picking files leaves the draft unsent. The agent can
+read the referenced paths in the project when you send the message.
+
+Use the access button next to **+** to change permissions for the current
+session. Each agent supplies its own choices. For example, **Ask for approval**
+lets Codex edit project files while Claude asks before making changes.
+**Full access** requires confirmation. Grida’s project limits and tool
+approvals still apply. Use **+ → Plan mode** or `/plan` to plan before
+making changes. Codex keeps its access setting while planning. For Claude,
+removing Plan restores the previous standard mode when available. Otherwise
+it returns to **Ask for approval**. It never restores Full access automatically.
+
+Pop out the chat to keep working in the editor. The conversation follows
+the window, including its draft, tool requests and Stop button. An SVG
+selection captured on Send can receive undoable, unsaved edits. Fork and
+rewind affect conversations only.
 
 The project window owns editor and browser access. Main registers scoped
 MCP tools for the session. A local agent uses its own account, permission

@@ -14,7 +14,7 @@ import {
   type ModelSpeed,
 } from "./model-picker";
 import type { AcpView } from "@/lib/agent-chat/acp-contract";
-import type { AcpChatController } from "./acp-chat-controller";
+import { AcpChatController } from "./acp-chat-controller";
 import { NativeEffortSlider } from "./native-effort-slider";
 
 const effortLabels = new Map([
@@ -48,7 +48,7 @@ export function AcpModelPicker({
   const Logo = agent === "claude" ? ClaudeLogo : CodexLogo;
   const preparing =
     view.loadingModels || view.preparing || state.pending === "prepare";
-  const busy = view.status !== "idle";
+  const busy = view.status !== "idle" || AcpChatController.archived(view);
   const disabled = busy || !!state.pending || !!preparing;
   const error =
     state.error ??

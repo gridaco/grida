@@ -1,6 +1,16 @@
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { AcpAction, AcpView } from "../src/acp-contract";
 import { AcpChatWindows } from "./acp-chat-windows";
 
@@ -64,6 +74,10 @@ function setup(search: Lookup = async () => []) {
     }
   );
   const directory = {
+    scope: { cwd: "/project", protectedPaths: [] as string[] },
+    pickFiles: vi.fn<(owner: BrowserWindow) => Promise<string[]>>(
+      async () => []
+    ),
     check: vi.fn<() => Promise<void>>(async () => {}),
     copy: vi.fn<() => void>(),
   };
@@ -140,6 +154,92 @@ it("copies the current directory only for the active chat, frame and workspace g
   publish({ chatId: "new" });
   await expect(stale).rejects.toThrow("Inactive chat");
   expect(directory.copy).toHaveBeenCalledTimes(2);
+});
+
+it("returns only validated project files and parents the dialog to the current chat", async () => {
+  const { windows, main, directory, detach, dispatch } = setup();
+  const folder = mkdtempSync(join(realpathSync(tmpdir()), "grida-acp-files-"));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  const cwd = join(folder, "project");
+  const protectedDirectory = join(cwd, "private");
+  directory.scope = { cwd, protectedPaths: [protectedDirectory] };
+  mkdirSync(join(cwd, "assets"), { recursive: true });
+  mkdirSync(protectedDirectory);
+  const names = ["assets/room 1.png", "notes.md"];
+  const paths = names.map((name) => join(cwd, name));
+  const outside = join(folder, "outside.md");
+  const link = join(cwd, "alias.md");
+  const secret = join(protectedDirectory, "hidden.md");
+  for (const path of [...paths, outside, secret])
+    writeFileSync(path, "contents");
+  symlinkSync(outside, link);
+  directory.pickFiles.mockResolvedValueOnce(paths);
+  await expect(windows.pickFiles(main.event(), "active")).resolves.toEqual(
+    names
+  );
+  expect(directory.pickFiles).toHaveBeenLastCalledWith(main.window);
+  const popup = await detach();
+  await expect(windows.pickFiles(main.event(), "active")).rejects.toThrow(
+    "Inactive chat window"
+  );
+  await expect(windows.pickFiles(popup.event(), "active")).resolves.toEqual([]);
+  expect(directory.pickFiles).toHaveBeenLastCalledWith(popup.window);
+  directory.pickFiles.mockResolvedValueOnce(paths);
+  await expect(windows.pickFiles(popup.event(), "active")).resolves.toEqual(
+    names
+  );
+  for (const path of [
+    outside,
+    link,
+    secret,
+    join(cwd, "assets"),
+    join(cwd, "missing.md"),
+  ]) {
+    directory.pickFiles.mockResolvedValueOnce([paths[0], path]);
+    await expect(windows.pickFiles(popup.event(), "active")).rejects.toThrow(
+      /Choose files in this project|native_chat_file_reference_(unavailable|protected)/
+    );
+  }
+  directory.pickFiles.mockResolvedValueOnce(Array(9).fill(paths[0]));
+  await expect(windows.pickFiles(popup.event(), "active")).rejects.toThrow(
+    "Too many files"
+  );
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("rejects a second picker and discards results after owner, agent or project changes", async () => {
+  const { windows, main, directory, detach, publish } = setup();
+  await expect(
+    windows.pickFiles(endpoint(main.url).event(), "active")
+  ).rejects.toThrow("Inactive chat window");
+  await expect(windows.pickFiles(main.event(), "previous")).rejects.toThrow(
+    "Inactive chat"
+  );
+  expect(directory.pickFiles).not.toHaveBeenCalled();
+  const gate = Promise.withResolvers<string[]>();
+  directory.pickFiles.mockReturnValueOnce(gate.promise);
+  const pending = windows.pickFiles(main.event(), "active");
+  await expect(windows.pickFiles(main.event(), "active")).rejects.toThrow(
+    "already open"
+  );
+  const popup = await detach();
+  windows.returnToMain(popup.event());
+  gate.resolve([]);
+  await expect(pending).rejects.toThrow("Inactive file picker");
+  const switchAgent = windows.pickFiles(main.event(), "active");
+  publish({ agent: "claude" });
+  publish({ agent: "codex" });
+  await expect(switchAgent).rejects.toThrow("Inactive file picker");
+  directory.pickFiles.mockImplementationOnce(async () => {
+    directory.check.mockRejectedValueOnce(new Error("Reopen"));
+    return ["/project/file.txt"];
+  });
+  await expect(windows.pickFiles(main.event(), "active")).rejects.toThrow(
+    "Reopen"
+  );
+  const changed = windows.pickFiles(main.event(), "active");
+  publish({ chatId: "new" });
+  await expect(changed).rejects.toThrow("Inactive chat");
 });
 
 it("moves a running chat only after the peer subscribes and returns the last draft without a second send", async () => {

@@ -181,6 +181,45 @@ it("keeps typing local while loading controls and blocks Send until the picker i
     "stop",
   ]);
 });
+it("only configures the current idle agent with an offered permission mode", async () => {
+  const { controller, chat, dispatch, publish, disconnect } = setup();
+  const current = {
+    ...chat,
+    mode: {
+      selected: "agent",
+      options: [
+        { id: "agent", name: "Auto" },
+        { id: "workspace-write", name: "Ask" },
+      ],
+    },
+  };
+  const change = {
+    type: "mode",
+    agent: "codex",
+    chatId: chat.chatId,
+    id: "workspace-write",
+  } as const;
+  publish(current);
+  await controller.dispatch({ ...change, agent: "claude" });
+  await controller.dispatch({ ...change, id: "removed" });
+  await controller.dispatch({ ...change, chatId: "other" });
+  publish({ ...current, status: "running" });
+  await controller.dispatch(change);
+  publish({
+    ...current,
+    chats: [
+      { id: chat.chatId, title: "Saved", agent: "codex", archived: true },
+    ],
+  });
+  await controller.dispatch(change);
+  await controller.dispatch({ type: "prepare", chatId: chat.chatId });
+  expect(dispatch).not.toHaveBeenCalled();
+  publish(current);
+  await controller.dispatch(change);
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(change);
+  disconnect();
+});
+
 it("serializes a drag, applies its last position and blocks sends in between", async () => {
   const { chat, controller, publish, dispatch } = setup();
   const options = ["low", "high", "max"].map((id) => ({ id, name: id }));

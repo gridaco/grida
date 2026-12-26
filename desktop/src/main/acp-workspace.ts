@@ -1,3 +1,4 @@
+// GRIDA-SEC-004 — Main binds the active project, chat, session and tool grants.
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -165,11 +166,13 @@ export class AcpWorkspace {
   private ultracode?: AcpView["ultracode"];
   private speed?: AcpView["speed"];
   private plan?: AcpView["plan"];
+  private mode?: AcpView["mode"];
+  private beforePlan?: AcpView["beforePlan"];
   private preparing = false;
   private presented = false;
   private preview?: Pick<
     AcpView,
-    "models" | "effort" | "speed" | "ultracode" | "plan"
+    "models" | "effort" | "speed" | "ultracode" | "plan" | "mode"
   >;
   private probe?: { owner?: ReturnType<typeof AcpProcess.launch> };
   private commands?: AcpView["commands"];
@@ -340,6 +343,15 @@ export class AcpWorkspace {
     }
   }
 
+  // Codex has a separate collaboration setting. Claude exposes Plan in its
+  // permission selector. Both make Grida's tools read-only for that turn.
+  private get toolRestriction() {
+    const plan = this.preview ? this.preview.plan : this.plan;
+    const mode = this.preview ? this.preview.mode : this.mode;
+    if (plan?.selected === "plan" || mode?.selected === "plan") return "plan";
+    if (mode?.selected === "read-only") return "read-only";
+  }
+
   view(): AcpView {
     const { id: chatId, agent, draft, messages } = this.chat;
     return {
@@ -367,7 +379,7 @@ export class AcpWorkspace {
       error: this.error,
       permissions: this.permissions,
       selectionLabel:
-        this.plan?.selected === "plan" ||
+        this.toolRestriction === "plan" ||
         this.connection?.client.hasMcpTools === false
           ? undefined
           : this.selection?.label,
@@ -378,6 +390,8 @@ export class AcpWorkspace {
         ultracode: this.ultracode,
         speed: this.speed,
         plan: this.plan,
+        mode: this.mode,
+        beforePlan: this.beforePlan,
       }),
       preparing: this.preparing,
       commands: this.commands,
@@ -473,6 +487,8 @@ export class AcpWorkspace {
     this.speed = undefined;
     this.ultracode = undefined;
     this.plan = undefined;
+    this.mode = undefined;
+    this.beforePlan = undefined;
     this.usage = undefined;
     this.commands = undefined;
     this.cursors.clear();
@@ -500,6 +516,9 @@ export class AcpWorkspace {
           this.cursors.set(before, cursorId);
         this.chat.forkBefore = [...this.cursors.keys()];
         break;
+      case "planStarted":
+        this.desktop?.restrict("plan");
+        return;
       case "models":
         this.preview = undefined;
         if (this.models && this.models.selected !== event.models.selected)
@@ -509,6 +528,23 @@ export class AcpWorkspace {
         this.speed = event.speed;
         this.ultracode = event.ultracode;
         this.plan = event.plan;
+        // Claude Plan temporarily replaces the access mode. Retain only
+        // confirmed, non-elevated alternatives across updates and pop-out.
+        if (this.chat.agent !== "claude" || event.mode?.selected !== "plan") {
+          this.beforePlan = undefined;
+        } else {
+          const prior =
+            this.mode?.selected === "plan"
+              ? this.beforePlan
+              : this.mode?.selected;
+          this.beforePlan =
+            (prior === "auto" || prior === "acceptEdits") &&
+            event.mode.options.some(({ id }) => id === prior)
+              ? prior
+              : undefined;
+        }
+        this.mode = event.mode;
+        if (this.toolRestriction) this.desktop?.restrict(this.toolRestriction);
         break;
       case "permission":
         this.permissions.push(event.permission);
@@ -637,7 +673,7 @@ export class AcpWorkspace {
       return this.fork(chat, action);
     }
     if (action.type === "prepare") {
-      if (action.chatId !== chat.id || this.status !== "idle")
+      if (action.chatId !== chat.id || this.status !== "idle" || chat.archived)
         throw new Error("Inactive chat");
       if (this.connection) return;
       this.preparing = true;
@@ -650,6 +686,7 @@ export class AcpWorkspace {
       action.type === "model" ||
       action.type === "effort" ||
       action.type === "plan" ||
+      action.type === "mode" ||
       action.type === "ultracode" ||
       action.type === "speed"
     ) {
@@ -662,21 +699,53 @@ export class AcpWorkspace {
         throw new Error("Connect first");
       const field = action.type === "model" ? "models" : action.type;
       const options = this.preview ? this.preview[field] : this[field];
-      if (!options?.options.some((option) => option.id === action.id))
-        throw new Error("Unavailable choice");
+      const selected = options?.options.find(
+        (option) => option.id === action.id
+      );
+      if (!selected) throw new Error("Unavailable choice");
+      if (action.type === "mode") {
+        if (action.agent !== chat.agent) throw new Error("Inactive agent");
+        const custom = action.id.startsWith("permission-profile:");
+        if (
+          (action.id === "agent-full-access" ||
+            action.id === "bypassPermissions" ||
+            custom) &&
+          action.confirmed !== true
+        )
+          throw new Error("Confirm this access change first.");
+        if (
+          custom &&
+          (action.profile?.name !== selected.name ||
+            action.profile.description !== selected.description)
+        )
+          throw new Error("Permission profile changed.");
+      }
       this.configuring = true;
       this.error = undefined;
       const revision = this.generation;
       const current = () => !this.closed && this.generation === revision;
       try {
         // The setup reply is authoritative. A preview can be out of date by
-        // the time the user chooses a different model or effort.
+        // the time the user changes a session setting.
         await this.connect(chat, current);
         const owner = this.connection;
         if (!current() || !owner || !this.sessionId) return;
-        if (!this[field]?.options.some((option) => option.id === action.id))
-          throw new ClientError("That choice is no longer available.");
+        const live = this[field]?.options.find(
+          (option) => option.id === action.id
+        );
+        if (!live) throw new ClientError("That choice is no longer available.");
+        if (
+          action.type === "mode" &&
+          (live.name !== selected.name ||
+            live.description !== selected.description)
+        )
+          throw new ClientError(
+            "The permission option changed. Review it before choosing again."
+          );
         switch (action.type) {
+          case "mode":
+            await owner.client.setMode(action.id);
+            break;
           case "model":
             await owner.client.setModel(action.id);
             break;
@@ -972,11 +1041,7 @@ export class AcpWorkspace {
           "The selection is unavailable. Check it before sending."
         );
       if (this.connection.client.hasMcpTools)
-        this.desktop?.begin(
-          lifetime.signal,
-          this.plan?.selected === "plan",
-          capture
-        );
+        this.desktop?.begin(lifetime.signal, this.toolRestriction, capture);
       const previousSession = chat.peer;
       chat.peer = this.sessionId;
       // Record the handoff before sending. An unfinished dispatch can only

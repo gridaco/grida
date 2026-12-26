@@ -5,7 +5,7 @@ import type { DesktopBrowserToolLease } from "./desktop-browser-tools";
 import type { AcpSelectionHost } from "./acp-selection-host";
 import type { DesktopSelectedSvgSelection } from "./desktop-selected-svg-selection";
 
-function fixture(plan = false) {
+function fixture(restriction?: "plan" | "read-only") {
   const lease = {
     ready: vi.fn<() => boolean>(() => true),
     close: vi.fn<() => void>(),
@@ -43,7 +43,7 @@ function fixture(plan = false) {
     label: "Rectangle",
     deliver,
   };
-  tools.begin(controller.signal, plan, capture);
+  tools.begin(controller.signal, restriction, capture);
   const call = (name: string, args: Record<string, unknown> = {}) =>
     tools.call(name, args, new AbortController().signal);
   return { tools, lease, review, controller, call, targetId, deliver, check };
@@ -164,25 +164,53 @@ describe("Desktop tools for local chat", () => {
     });
     expect(deliver).toHaveBeenCalledOnce();
     tools.end();
-    tools.begin(new AbortController().signal, false);
+    tools.begin(new AbortController().signal);
     expect((await call(name, args)).isError).toBe(true);
     expect(deliver).toHaveBeenCalledOnce();
   });
-  it("blocks mutations in Plan without ever prompting", async () => {
-    const { review, lease, call, deliver, targetId } = fixture(true);
+  it("revokes an in-flight tool on a mode change until the next turn", async () => {
+    const { tools, review, call, deliver, targetId } = fixture();
+    review.mockImplementationOnce(async (_title, signal) => {
+      tools.restrict("plan");
+      expect(signal.aborted).toBe(true);
+      return true;
+    });
+    const edit = () =>
+      call("svg_set_selection_opacity", { revision: targetId, opacity: 0.5 });
+    expect((await edit()).isError).toBe(true);
+    expect((await edit()).isError).toBe(true);
+    expect(review).toHaveBeenCalledOnce();
+    expect(deliver).not.toHaveBeenCalled();
+    expect((await call("browser_help")).isError).toBe(false);
+    tools.end();
+    tools.begin(new AbortController().signal);
     expect(
       (
-        await call("svg_replace_selected_text", {
-          text: "replacement",
-          revision: targetId,
+        await call("workbench_show", {
+          target: { kind: "file", path: "welcome.md" },
         })
       ).isError
-    ).toBe(true);
-    expect(
-      (await call("browser_open", { url: "https://example.org" })).isError
-    ).toBe(true);
-    expect(review).not.toHaveBeenCalled();
-    expect(deliver).not.toHaveBeenCalled();
-    expect(lease.invoke).not.toHaveBeenCalled();
+    ).toBe(false);
   });
+
+  it.each(["plan", "read-only"] as const)(
+    "blocks mutations in %s without ever prompting",
+    async (mode) => {
+      const { review, lease, call, deliver, targetId } = fixture(mode);
+      expect(
+        (
+          await call("svg_replace_selected_text", {
+            text: "replacement",
+            revision: targetId,
+          })
+        ).isError
+      ).toBe(true);
+      expect(
+        (await call("browser_open", { url: "https://example.org" })).isError
+      ).toBe(true);
+      expect(review).not.toHaveBeenCalled();
+      expect(deliver).not.toHaveBeenCalled();
+      expect(lease.invoke).not.toHaveBeenCalled();
+    }
+  );
 });

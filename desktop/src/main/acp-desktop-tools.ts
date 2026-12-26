@@ -21,7 +21,7 @@ type Turn = {
   lease?: DesktopBrowserToolLease;
   tools: readonly NativeDesktopTools.Tool[];
   signal: AbortSignal;
-  plan: boolean;
+  writes: AbortController;
 };
 type Review = (title: string, signal: AbortSignal) => Promise<boolean>;
 
@@ -215,14 +215,18 @@ export class AcpDesktopTools implements AcpMcpTools {
       .join(" ");
   }
 
-  begin(signal: AbortSignal, plan: boolean, capture?: Capture) {
+  begin(
+    signal: AbortSignal,
+    restriction?: "plan" | "read-only",
+    capture?: Capture
+  ) {
     if (!this.lease?.ready()) {
       this.lease?.close();
       this.lease = this.host.browser?.();
     }
     this.turn = {
       signal,
-      plan,
+      writes: new AbortController(),
       lease: this.lease,
       tools: [
         ...(this.lease ? DesktopBrowserMcp.bind(this.lease, true) : []),
@@ -230,6 +234,13 @@ export class AcpDesktopTools implements AcpMcpTools {
         ...(this.extensions?.tools ?? []),
       ],
     };
+    if (restriction) this.restrict(restriction);
+  }
+
+  // An agent can enter Plan while a tool is waiting for consent. Withdraw
+  // pending writes immediately. Only a new Send can renew them.
+  restrict(mode: "plan" | "read-only") {
+    this.turn?.writes.abort(mode);
   }
 
   end() {
@@ -261,7 +272,20 @@ export class AcpDesktopTools implements AcpMcpTools {
           : "Tool unavailable."
       );
     const browser = DesktopBrowserMcp.hasDefinition(name);
-    const signal = AbortSignal.any([turn.signal, request]);
+    const writes =
+      tool.definition.annotations?.readOnlyHint !== true
+        ? turn.writes.signal
+        : undefined;
+    const restricted = () =>
+      failed(
+        writes?.reason === "plan"
+          ? "This action is unavailable in Plan mode."
+          : "This action is unavailable in read-only mode."
+      );
+    if (writes?.aborted) return restricted();
+    const signal = AbortSignal.any(
+      writes ? [turn.signal, request, writes] : [turn.signal, request]
+    );
     const current = async () => {
       await this.host.check();
       return (
@@ -273,8 +297,6 @@ export class AcpDesktopTools implements AcpMcpTools {
     const expired = () =>
       failed("The project or tool changed. Check the result before retrying.");
     if (!(await current())) return expired();
-    if (turn.plan && tool.definition.annotations?.readOnlyHint !== true)
-      return failed("This action is unavailable in Plan mode.");
     const file = fileTarget(name, args);
     if (
       name === "workbench_show" &&
@@ -293,7 +315,9 @@ export class AcpDesktopTools implements AcpMcpTools {
     try {
       const review = reviewFor(name, args, turn.lease, page?.origin);
       if (review && !(await this.review(review, signal)))
-        return failed("The user declined this action.");
+        return writes?.aborted
+          ? restricted()
+          : failed("The user declined this action.");
       if (!(await current()) || (page && !page.current())) return expired();
       // Tabs may appear during the last project check even without a review.
       if (browser && reviewFor(name, args, turn.lease, page?.origin) !== review)

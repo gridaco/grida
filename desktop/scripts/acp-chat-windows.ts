@@ -1,6 +1,11 @@
+// GRIDA-SEC-004 — Only the active chat frame can request project file references.
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import type { AcpAction, AcpView } from "../src/acp-contract";
-import type { WorkspacePathMatch } from "@grida/desktop-bridge";
+import {
+  NATIVE_CHAT_MAX_ATTACHMENTS,
+  type WorkspacePathMatch,
+} from "@grida/desktop-bridge";
+import { NativeFileReference } from "../src/main/native-file-reference";
 
 type Endpoint = { window: BrowserWindow; url: string };
 type ChatWindow = Endpoint & {
@@ -47,6 +52,7 @@ export class AcpChatWindows {
   private popup?: ChatWindow;
   private disposed = false;
   private lookup?: AbortController;
+  private picker?: Pick<AcpView, "chatId" | "agent">;
 
   constructor(
     private readonly workspace: Endpoint,
@@ -56,7 +62,12 @@ export class AcpChatWindows {
       query: string,
       signal: AbortSignal
     ) => Promise<WorkspacePathMatch[]>,
-    private readonly directory: { check(): Promise<void>; copy(): void }
+    private readonly directory: {
+      check(): Promise<void>;
+      copy(): void;
+      scope: NativeFileReference.Scope;
+      pickFiles(owner: BrowserWindow): Promise<string[]>;
+    }
   ) {}
 
   private check(event: IpcMainInvokeEvent, endpoint: Endpoint) {
@@ -111,6 +122,54 @@ export class AcpChatWindows {
     this.directory.copy();
   }
 
+  /** Only Main chooses paths. Return references, never bytes or a new grant. */
+  async pickFiles(event: IpcMainInvokeEvent, chatId: string) {
+    this.checkChat(event, chatId);
+    if (this.picker) throw new Error("A file picker is already open");
+    const picker = { chatId, agent: this.chat.view().agent };
+    this.picker = picker;
+    const check = () => {
+      this.checkChat(event, chatId);
+      if (this.picker !== picker || this.chat.view().agent !== picker.agent)
+        throw new Error("Inactive file picker");
+    };
+    try {
+      await this.directory.check();
+      check();
+      const owner = this.popup ?? this.workspace;
+      const paths = await this.directory.pickFiles(owner.window);
+      check();
+      if (!paths.length) return [];
+      if (paths.length > NATIVE_CHAT_MAX_ATTACHMENTS)
+        throw new Error("Too many files");
+      await this.directory.check();
+      check();
+      const relative = await Promise.all(
+        paths.map(async (path) => {
+          const file = await NativeFileReference.resolve(
+            path,
+            this.directory.scope
+          );
+          if (
+            file.kind !== "file" ||
+            !file.workspacePath ||
+            /[\\\p{Cc}]/u.test(file.workspacePath) ||
+            file.workspacePath
+              .split("/")
+              .some((part) => !part || part === "." || part === "..")
+          )
+            throw new Error("Choose files in this project");
+          return file.workspacePath;
+        })
+      );
+      await this.directory.check();
+      check();
+      return relative;
+    } finally {
+      if (this.picker === picker) this.picker = undefined;
+    }
+  }
+
   /** Search only names inside the captured workspace. A late result cannot
    * cross into a new window, chat or document, even on the same root. */
   async searchPaths(event: IpcMainInvokeEvent, chatId: string, query: string) {
@@ -135,6 +194,11 @@ export class AcpChatWindows {
   }
 
   publish(view: AcpView) {
+    if (
+      this.picker &&
+      (this.picker.chatId !== view.chatId || this.picker.agent !== view.agent)
+    )
+      this.picker = undefined;
     if (this.disposed || !available(this.workspace)) return;
     const owner =
       this.popup && !this.popup.opening ? this.popup : this.workspace;
@@ -150,6 +214,7 @@ export class AcpChatWindows {
       return;
     }
     this.lookup?.abort();
+    this.picker = undefined;
     const popup: ChatWindow = this.create();
     this.popup = popup;
     const { window, url } = popup;
@@ -188,6 +253,7 @@ export class AcpChatWindows {
   private release(popup: ChatWindow) {
     if (this.popup !== popup) return;
     this.lookup?.abort();
+    this.picker = undefined;
     this.popup = undefined;
     if (popup.opening) {
       clearTimeout(popup.opening.timer);

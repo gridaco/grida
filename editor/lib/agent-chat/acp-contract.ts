@@ -29,7 +29,7 @@ export type AcpModels = {
   selected: string;
   /** Display alias only. The peer's selected value still owns the session. */
   resolvedDefaultId?: string;
-  options: { id: string; name: string }[];
+  options: { id: string; name: string; description?: string }[];
 };
 export type AcpMessage = {
   id: string;
@@ -62,6 +62,9 @@ export type AcpView = {
   selectionLabel?: string;
   permissions: AcpPermission[];
   models?: AcpModels;
+  mode?: AcpModels;
+  /** Claude session preference to restore when explicitly leaving Plan. */
+  beforePlan?: "auto" | "acceptEdits";
   effort?: AcpModels;
   speed?: AcpModels;
   ultracode?: AcpModels;
@@ -87,6 +90,14 @@ export type AcpAction =
   | { type: "clearSelection"; chatId: string }
   | { type: "prepare"; chatId: string }
   | {
+      type: "mode";
+      chatId: string;
+      agent: AcpAgent;
+      id: string;
+      confirmed?: boolean;
+      profile?: { name: string; description?: string };
+    }
+  | {
       type: "model" | "effort" | "speed" | "ultracode" | "plan";
       chatId: string;
       id: string;
@@ -109,6 +120,8 @@ export type AcpBridge = {
     | { role: "chat"; returnToMainWindow(): Promise<void> };
   /** Main copies the active workspace root without disclosing it to the renderer. */
   copyWorkingDirectory?(chatId: string): Promise<void>;
+  /** Selected project paths only. Cancelling returns an empty list. */
+  pickFiles?(chatId: string): Promise<string[]>;
   /** Up to eight workspace-relative names. Never returns file contents. */
   searchPaths?(
     chatId: string,

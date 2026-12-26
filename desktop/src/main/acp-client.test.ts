@@ -72,6 +72,17 @@ function speed(id: string, currentValue: string) {
   };
 }
 
+function permissionMode(currentValue: string, values: string[]) {
+  return {
+    id: "mode",
+    name: "Mode",
+    type: "select",
+    category: "mode",
+    currentValue,
+    options: values.map((value) => ({ value, name: value })),
+  };
+}
+
 function collaboration(currentValue: string) {
   return {
     id: "collaboration_mode",
@@ -228,12 +239,16 @@ describe("AcpClient", () => {
           configOptions: [
             ...models("b"),
             effort(name === "claude" ? "effort" : "reasoning_effort", "high"),
+            name === "claude"
+              ? permissionMode("auto", ["auto", "plan"])
+              : permissionMode("agent", ["agent", "read-only"]),
           ],
         },
       });
       expect(await pending).toMatchObject({
         models: { selected: "b" },
         effort: { selected: "high" },
+        mode: { selected: name === "claude" ? "auto" : "agent" },
       });
       expect(p.events).toEqual([]);
       await expect(p.client.setModel("a")).rejects.toThrow("Connect");
@@ -303,6 +318,34 @@ describe("AcpClient", () => {
       expect(p.events.at(-1)).toMatchObject({ models: { selected: "o1" } });
     }
   );
+
+  it("withdraws writes on Claude’s first Plan notification for the current turn", async () => {
+    const p = peer("claude");
+    await p.start([permissionMode("auto", ["auto", "plan"])]);
+    const update = {
+      sessionUpdate: "current_mode_update",
+      currentModeId: "plan",
+    };
+    p.update(update);
+    // Wait for the stream to deliver the idle update before starting a turn.
+    p.update({ sessionUpdate: "usage_update", used: 1, size: 100 });
+    await vi.waitFor(() => expect(p.events.at(-1)?.type).toBe("usage"));
+    const pending = p.client.prompt("Plan this change");
+    const request = await p.read();
+    p.update(update, "other");
+    p.update(update);
+    p.update({ ...update, currentModeId: "auto" });
+    p.send({ id: request.id, result: { stopReason: "end_turn" } });
+    await pending;
+    expect(p.events).toEqual([
+      expect.objectContaining({
+        type: "models",
+        mode: expect.objectContaining({ selected: "auto" }),
+      }),
+      { type: "usage", used: 1, size: 100 },
+      { type: "planStarted" },
+    ]);
+  });
 
   it("keeps one session for consecutive prompts, projects only current text and merges partial tool updates", async () => {
     const p = peer();
@@ -664,6 +707,170 @@ describe("AcpClient", () => {
     const codex = peer();
     await codex.start([setting("off")]);
     await expect(codex.client.setUltracode("on")).rejects.toThrow(
+      "unavailable"
+    );
+  });
+
+  it.each([
+    ["claude", "default", "auto"],
+    ["codex", "workspace-write", "agent"],
+  ] as const)(
+    "reads and changes %s permissions independently of model and collaboration mode",
+    async (name, from, to) => {
+      const p = peer(name);
+      const config = (selected: string) => [
+        ...models("a"),
+        permissionMode(selected, [from, to]),
+        collaboration("plan"),
+      ];
+      await p.start(config(from));
+      expect(p.events.at(-1)).toMatchObject({ mode: { selected: from } });
+      await expect(p.client.setMode("anything")).rejects.toThrow("unavailable");
+      await p.client.setMode(from);
+      const request = p.client.setMode(to);
+      const change = await p.read();
+      expect(change).toMatchObject({
+        method: "session/set_config_option",
+        params: { sessionId, configId: "mode", value: to },
+      });
+      await expect(p.client.prompt("hold")).rejects.toThrow("busy");
+      p.send({ id: change.id, result: { configOptions: config(to) } });
+      await request;
+      expect(p.events.at(-1)).toMatchObject({
+        models: { selected: "a" },
+        mode: { selected: to },
+        ...(name === "codex" && { plan: { selected: "plan" } }),
+      });
+      expect("plan" in p.events.at(-1)!).toBe(name === "codex");
+      p.update(
+        { sessionUpdate: "config_option_update", configOptions: config(from) },
+        "retired"
+      );
+      p.update({ sessionUpdate: "config_option_update", configOptions: [] });
+      await vi.waitFor(() =>
+        expect(p.events.at(-1)).toEqual({
+          type: "models",
+          models: { selected: "", options: [] },
+        })
+      );
+      expect(p.events).toHaveLength(3);
+      await expect(p.client.setMode(to)).rejects.toThrow("unavailable");
+    }
+  );
+
+  it("uses Codex’s grouped permission profiles with their descriptions and exact IDs", async () => {
+    const p = peer();
+    const profile = "permission-profile:custom";
+    const config = (currentValue: string) => [
+      {
+        ...permissionMode(currentValue, []),
+        options: [
+          {
+            group: "sandbox-modes",
+            name: "Sandbox Modes",
+            options: [{ value: "read-only", name: "Read-only" }],
+          },
+          {
+            group: "permission-profiles",
+            name: "Permission Profiles",
+            options: [
+              {
+                value: profile,
+                name: "custom",
+                description: "Scoped workspace",
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    await p.start(config("read-only"));
+    expect(p.events[0]).toMatchObject({
+      mode: {
+        selected: "read-only",
+        options: [
+          { id: "read-only", name: "Read-only" },
+          { id: profile, name: "custom", description: "Scoped workspace" },
+        ],
+      },
+    });
+    const change = p.client.setMode(profile);
+    const request = await p.read();
+    expect(request.params).toEqual({
+      sessionId,
+      configId: "mode",
+      value: profile,
+    });
+    p.send({ id: request.id, result: { configOptions: config(profile) } });
+    await change;
+    expect(p.events.at(-1)).toMatchObject({ mode: { selected: profile } });
+  });
+
+  it("reports Claude's actual mode when Auto falls back to accepting edits", async () => {
+    const p = peer("claude");
+    const config = (selected: string) => [
+      permissionMode(selected, ["default", "auto", "acceptEdits"]),
+    ];
+    await p.start(config("default"));
+    const change = p.client.setMode("auto");
+    p.send({
+      id: (await p.read()).id,
+      result: { configOptions: config("acceptEdits") },
+    });
+    await expect(change).rejects.toThrow("did not confirm");
+    expect(p.events.at(-1)).toMatchObject({
+      mode: { selected: "acceptEdits" },
+    });
+  });
+
+  it.each([
+    ["codex", "read-only"],
+    ["claude", "plan"],
+  ] as const)(
+    "keeps %s in %s when another advertised permission mode is unknown",
+    async (name, selected) => {
+      const p = peer(name);
+      await p.start([permissionMode(selected, [selected, "future-mode"])]);
+      expect(p.events[0]).toMatchObject({
+        mode: { selected, options: [{ id: selected, name: selected }] },
+      });
+      await expect(p.client.setMode("future-mode")).rejects.toThrow(
+        "unavailable"
+      );
+    }
+  );
+
+  it("rejects miscategorized, ambiguous, malformed or foreign permission modes", async () => {
+    const mode = permissionMode("agent", ["agent", "workspace-write"]);
+    for (const invalid of [
+      [{ ...mode, id: "permissions" }],
+      [{ ...mode, category: "collaboration_mode" }],
+      [mode, mode],
+      [permissionMode("agent", ["agent", "agent"])],
+      [permissionMode("auto", ["auto", "bypassPermissions"])],
+      [permissionMode("permission-profile:", ["permission-profile:"])],
+      [
+        permissionMode("permission-profile::reserved", [
+          "permission-profile::reserved",
+        ]),
+      ],
+      [
+        {
+          ...mode,
+          options: [
+            { value: "agent", name: "Auto", description: "bad\nlabel" },
+          ],
+        },
+      ],
+    ]) {
+      const p = peer();
+      await p.start([...models("a"), ...invalid]);
+      expect(p.events[0]).not.toHaveProperty("mode");
+      await expect(p.client.setMode("agent")).rejects.toThrow("unavailable");
+    }
+    const claude = peer("claude");
+    await claude.start([mode]);
+    await expect(claude.client.setMode("workspace-write")).rejects.toThrow(
       "unavailable"
     );
   });
@@ -1202,6 +1409,97 @@ describe("AcpClient", () => {
     });
     p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
     expect(await turn).toBe("completed");
+  });
+
+  const planBypass = {
+    optionId: "exit-plan-bypass",
+    name: "Yes, and bypass permissions",
+    kind: "allow_always",
+  };
+  const planDefault = {
+    optionId: "exit-plan-default",
+    name: "Yes, manually approve edits",
+    kind: "allow_once",
+  };
+  const keepPlanning = {
+    optionId: "reject",
+    name: "No, keep planning",
+    kind: "reject_once",
+  };
+
+  it("keeps Claude plan approval and refusal available without offering or accepting a session bypass", async () => {
+    const p = peer("claude");
+    await p.start();
+    const turn = p.client.prompt("plan");
+    const prompt = await p.read();
+    const auto = {
+      optionId: "exit-plan-auto",
+      name: "Yes, and use auto mode",
+      kind: "allow_always",
+    };
+    p.send({
+      id: 56,
+      method: "session/request_permission",
+      params: {
+        sessionId,
+        toolCall: { toolCallId: "plan", title: "Approve Plan" },
+        options: [planBypass, auto, planDefault, keepPlanning],
+      },
+    });
+    const review = await p.permission();
+    expect(review.options.map((option) => option.id)).toEqual([
+      "exit-plan-auto",
+      "exit-plan-default",
+      "reject",
+    ]);
+    expect(() => p.client.answer(review.id, "exit-plan-bypass")).toThrow(
+      "unavailable"
+    );
+    p.client.answer(review.id, "exit-plan-auto");
+    expect(await p.read()).toMatchObject({
+      id: 56,
+      result: { outcome: { outcome: "selected", optionId: "exit-plan-auto" } },
+    });
+    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    await turn;
+  });
+
+  it("cancels Claude plan bypass requests without a safe decline and preserves a lone refusal", async () => {
+    const p = peer("claude");
+    await p.start();
+    const turn = p.client.prompt("plan");
+    const prompt = await p.read();
+    const request = (id: number, options: (typeof planBypass)[]) =>
+      p.send({
+        id,
+        method: "session/request_permission",
+        params: {
+          sessionId,
+          toolCall: { toolCallId: "plan", title: "Approve Plan" },
+          options,
+        },
+      });
+    request(57, [planBypass]);
+    request(58, [planBypass, planDefault]);
+    for (const id of [57, 58]) {
+      expect(await p.read()).toMatchObject({
+        id,
+        result: { outcome: { outcome: "cancelled" } },
+      });
+    }
+    expect(p.events.some((e) => e.type === "permission")).toBe(false);
+    request(59, [planBypass, keepPlanning]);
+    const review = await p.permission();
+    expect(review.options).toEqual([
+      { id: "reject", label: "No, keep planning", kind: "reject_once" },
+    ]);
+    p.client.answer(review.id, "reject");
+    expect(await p.read()).toMatchObject({
+      id: 59,
+      result: { outcome: { outcome: "selected", optionId: "reject" } },
+    });
+    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    await turn;
   });
 
   it("keeps the specific consent request separate from the retained action label", async () => {

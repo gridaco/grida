@@ -155,6 +155,9 @@ async function start() {
   ipcMain.handle("acp:copy-directory", (event, chatId) =>
     windows().copyWorkingDirectory(event, chatId)
   );
+  ipcMain.handle("acp:pick-files", (event, chatId) =>
+    windows().pickFiles(event, chatId)
+  );
   ipcMain.handle("acp:search-paths", (event, chatId, query) =>
     windows().searchPaths(event, chatId, query)
   );
@@ -287,7 +290,19 @@ async function start() {
           await check();
           return matches;
         },
-        { check, copy: () => clipboard.writeText(grant.root) }
+        {
+          check,
+          copy: () => clipboard.writeText(grant.root),
+          scope: { cwd: grant.root, protectedPaths: grant.protected },
+          pickFiles: async (owner) => {
+            const result = await dialog.showOpenDialog(owner, {
+              title: "Choose project files",
+              defaultPath: grant.root,
+              properties: ["openFile", "multiSelections"],
+            });
+            return result.canceled ? [] : result.filePaths;
+          },
+        }
       );
       active = { window, chat, url, windows };
       await window.loadURL(url);

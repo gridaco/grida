@@ -54,6 +54,7 @@ it("exposes only chat controls to the exact dedicated main frame", () => {
   expect(Object.keys(bridge).sort()).toEqual([
     "copyWorkingDirectory",
     "dispatch",
+    "pickFiles",
     "read",
     "searchPaths",
     "subscribe",
@@ -65,6 +66,8 @@ it("exposes only chat controls to the exact dedicated main frame", () => {
   });
   if (bridge.window?.role === "chat") void bridge.window.returnToMainWindow();
   expect(invoke).toHaveBeenCalledExactlyOnceWith("acp:return");
+  void bridge.pickFiles?.("current");
+  expect(invoke).toHaveBeenLastCalledWith("acp:pick-files", "current");
   void bridge.copyWorkingDirectory?.("current");
   expect(invoke).toHaveBeenLastCalledWith("acp:copy-directory", "current");
   void bridge.searchPaths?.("current", "index");
@@ -92,4 +95,6 @@ it("keeps placement and pop-out controls on the workspace and strips IPC events"
   void controls.popOut("current");
   expect(invoke).toHaveBeenCalledExactlyOnceWith("acp:pop-out", "current");
   expect(controls).not.toHaveProperty("returnToMainWindow");
+  void bridge.pickFiles?.("current");
+  expect(invoke).toHaveBeenLastCalledWith("acp:pick-files", "current");
 });

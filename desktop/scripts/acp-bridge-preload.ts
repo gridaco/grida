@@ -32,6 +32,7 @@ export function exposeChat(role: "workspace" | "chat") {
     read: () => ipcRenderer.invoke("acp:read"),
     copyWorkingDirectory: (chatId) =>
       ipcRenderer.invoke("acp:copy-directory", chatId),
+    pickFiles: (chatId) => ipcRenderer.invoke("acp:pick-files", chatId),
     searchPaths: (chatId, query) =>
       ipcRenderer.invoke("acp:search-paths", chatId, query),
     dispatch: (action) => ipcRenderer.invoke("acp:dispatch", action),
