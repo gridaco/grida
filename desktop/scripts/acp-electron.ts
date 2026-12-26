@@ -38,6 +38,16 @@ const home = app.getPath("home");
 const profile = path.join(app.getPath("appData"), "Grida ACP Dev");
 const browser = path.join(profile, "Browser");
 const scratch = path.join(home, "Grida ACP Playground");
+// Keep the existing folder and profile so saved chats and files stay in place.
+const playgroundName = "Grida Playground";
+class DevelopmentCatalog extends NativeWorkspaceCatalog {
+  override async find(id: string) {
+    const workspace = await super.find(id);
+    return workspace?.root === scratch
+      ? { ...workspace, name: playgroundName }
+      : workspace;
+  }
+}
 const history = path.join(profile, "History");
 for (const directory of [profile, browser, history]) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -50,7 +60,7 @@ for (const directory of [profile, browser, history]) {
   )
     throw new Error("Private ACP profile required");
 }
-app.setName("Grida ACP Dev");
+app.setName("Grida Chat Dev");
 app.setPath("userData", browser);
 app.setPath("sessionData", browser);
 registerWorkspaceMediaScheme([BUNDLED_RENDERER_SCHEME]);
@@ -93,7 +103,7 @@ async function start() {
     path.join(home, ".ssh"),
     path.join(home, ".aws"),
   ];
-  const catalog = new NativeWorkspaceCatalog({
+  const catalog = new DevelopmentCatalog({
     browserData: browser,
     projectsRoot: path.join(home, "Grida ACP Projects"),
     protectedPaths,
@@ -136,7 +146,7 @@ async function start() {
   const window = create_desktop_window({
     base_url: BUNDLED_RENDERER_BASE_URL,
     urlPath: null,
-    title: "Grida ACP Dev",
+    title: app.getName(),
     show: false,
   });
   const contents = window.webContents;
@@ -162,6 +172,7 @@ async function start() {
       if (stopping || window.isDestroyed()) return;
       const chat: AcpWorkspace = new AcpWorkspace({
         root: grant.root,
+        displayName: grant.root === scratch ? playgroundName : workspace.name,
         bundle: __dirname,
         file: path.join(history, key + ".json"),
         check: async () => {
@@ -201,7 +212,7 @@ async function start() {
   async function choose() {
     const result = await dialog.showOpenDialog(window, {
       properties: ["openDirectory", "createDirectory"],
-      title: "Choose a trusted ACP workspace",
+      title: "Choose a workspace",
     });
     if (!result.canceled && result.filePaths[0]) {
       try {
@@ -227,7 +238,7 @@ async function start() {
             accelerator: "CmdOrCtrl+O",
             click: () => void choose(),
           },
-          { label: "Open ACP Playground", click: () => void open(scratch) },
+          { label: "Open Playground", click: () => void open(scratch) },
           { type: "separator" },
           { role: "close" },
         ],

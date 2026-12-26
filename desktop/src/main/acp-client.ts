@@ -132,7 +132,9 @@ export class AcpClient {
           },
         });
       if (protocolVersion !== PROTOCOL_VERSION) {
-        throw new ClientError("This agent does not support ACP v1.");
+        throw new ClientError(
+          "This version of the agent is incompatible. Update the agent and try again."
+        );
       }
       let config: SessionConfigOption[] | null | undefined;
       let id: string;

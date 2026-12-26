@@ -21,6 +21,7 @@ type Chat = {
 };
 type Host = {
   root: string;
+  displayName?: string;
   bundle: string;
   file: string;
   check: () => Promise<void>;
@@ -122,7 +123,7 @@ export class AcpWorkspace {
         reason: found
           ? undefined
           : "Install " +
-            (agent === "codex" ? "Codex" : "Claude Code") +
+            (agent === "codex" ? "Codex" : "Claude") +
             " and check again.",
       };
     });
@@ -130,7 +131,7 @@ export class AcpWorkspace {
   view(): AcpView {
     const { id: chatId, agent, draft, messages } = this.chat;
     return {
-      workspace: basename(this.host.root),
+      workspace: this.host.displayName ?? basename(this.host.root),
       chatId,
       agent,
       draft,

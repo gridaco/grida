@@ -54,12 +54,35 @@ const button = (name: string) =>
 const menu = (name: string) => page.getByRole("menuitem", { name });
 const input = page.getByRole("textbox", { name: "Message" });
 
+it("keeps an installed agent's empty state and running footer minimal", async () => {
+  const { container, update } = setup();
+  await expect.element(input).toBeVisible();
+  update({ agent: "claude" });
+  await expect
+    .element(page.getByRole("heading", { name: "Claude", exact: true }))
+    .toBeVisible();
+  await expect.element(input).toHaveAttribute("placeholder", "Message Claude");
+  expect(container.innerText).not.toMatch(
+    /Claude Code|Runs with your local sign-in|Local CLI|\bACP\b/
+  );
+  await expect
+    .element(page.getByText("project", { exact: true }))
+    .toBeVisible();
+  update({
+    agent: "claude",
+    status: "running",
+    messages: [{ id: "1", role: "user", text: "Hello", tools: [] }],
+  });
+  await expect.element(button("Stop")).toBeVisible();
+  expect(container.innerText).not.toMatch(/\bWorking\b|\bACP\b|Claude Code/);
+});
+
 it("keeps text across agent selection, sends with Enter, and accepts only the active agent's permission choices", async () => {
   const { dispatch, update, container } = setup();
   await expect.element(input).toBeVisible();
   await input.fill("Review");
   await button("Choose agent").click();
-  await menu("Claude Code").click();
+  await page.getByRole("menuitem", { name: "Claude", exact: true }).click();
   expect(dispatch).toHaveBeenLastCalledWith({
     type: "select",
     agent: "claude",

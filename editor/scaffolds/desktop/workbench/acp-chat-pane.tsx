@@ -45,12 +45,12 @@ import type {
 import { AcpChatController } from "./acp-chat-controller";
 import layout from "./native-chat-layout.module.css";
 
-const names = { claude: "Claude Code", codex: "Codex" };
+const names = { claude: "Claude", codex: "Codex" };
 const logos = { claude: ClaudeLogo, codex: CodexLogo };
 const statuses = {
-  idle: "ACP",
+  idle: null,
   connecting: "Connecting…",
-  running: "Working…",
+  running: null,
   stopping: "Stopping…",
   uncertain: "Unconfirmed",
 };
@@ -119,6 +119,8 @@ function Chat({ controller, state, view }: ChatProps) {
         : undefined);
   const last = messages.at(-1);
   const running = status === "running";
+  const statusText =
+    permission && running ? "Needs approval" : statuses[status];
 
   return (
     <>
@@ -185,11 +187,6 @@ function Chat({ controller, state, view }: ChatProps) {
           <div className="my-auto flex max-w-72 flex-col items-center gap-2">
             <Logo className="mb-1 size-8" aria-hidden />
             <h2 className="text-base font-medium">{names[agent]}</h2>
-            <p className="text-sm leading-5 text-muted-foreground">
-              {active?.available
-                ? "Runs with your local sign-in. The agent can edit files, run commands and use the network."
-                : "Install the command-line app and sign in from Terminal, then check again."}
-            </p>
           </div>
         </div>
       ) : (
@@ -301,12 +298,13 @@ function Chat({ controller, state, view }: ChatProps) {
         <div className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
           <FolderIcon aria-hidden className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate" title={workspace}>
-            Local CLI ·{" "}
             {workspace.split(/[\\/]/).filter(Boolean).at(-1) || workspace}
           </span>
-          <span role="status" className="shrink-0">
-            {permission && running ? "Needs approval" : statuses[status]}
-          </span>
+          {statusText && (
+            <span role="status" className="shrink-0">
+              {statusText}
+            </span>
+          )}
         </div>
       </div>
     </>
