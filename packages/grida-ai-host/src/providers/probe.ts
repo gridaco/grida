@@ -15,23 +15,26 @@
  *      server's actual allocation — authoritative), then `/api/show`
  *      `model_info` (the model's maximum) for models not loaded.
  *   2. **Generic OpenAI-compatible** — `GET <base_url>/models`
- *      (LiteLLM, vLLM, …). Ids only.
+ *      for model IDs and optional context windows. Prefer the server's
+ *      configured `max_model_len` (vLLM, SGLang) over `context_window`
+ *      and then `context_length`, which may describe a larger maximum.
  *
  * Context-window honesty: a server explicitly capped below a model's
  * maximum (e.g. `OLLAMA_CONTEXT_LENGTH`) reports the cap via `/api/ps`
  * only once the model is loaded — the `/api/show` maximum can overshoot
- * such a setup. The field stays user-editable for exactly that case.
+ * such a setup. A manual override takes precedence over detection.
  *
  * Threat note (reviewed): the probe makes the host GET a user-supplied
  * URL. This is the SAME egress the run path already performs against a
  * configured endpoint (and the writer is the same authenticated loopback
  * client), so it widens nothing — but the route must never become a
- * generic proxy: responses are parsed and reduced to `{id, tool_call}`
- * rows; raw bodies never reach the client. Reads are bounded (timeout +
+ * generic proxy. Responses are reduced to `ProbedEndpointModel` rows.
+ * Raw bodies never reach the client. Reads are bounded (timeout +
  * size cap) and the URL shape is pinned to http(s).
  */
 
 import {
+  isValidTokenLimit,
   parseEndpointBaseUrl,
   type ProbedEndpointModel,
 } from "../protocol/endpoints";
@@ -84,7 +87,6 @@ export async function probeEndpointModels(
     }
   }
 
-  // Generic OpenAI-compatible — ids only.
   const openai = await openaiProbe;
   if (openai.ok) {
     const models = parseOpenAiModels(openai.data);
@@ -194,11 +196,13 @@ async function enrichContextWindows(
   if (ps.ok) {
     const rows = (ps.data as { models?: unknown } | null)?.models;
     if (Array.isArray(rows)) {
-      for (const row of rows) {
-        const name = (row as { name?: unknown } | null)?.name;
-        const length = (row as { context_length?: unknown }).context_length;
-        if (typeof name === "string" && isPositiveInt(length)) {
-          loaded.set(name, length);
+      for (const m of rows) {
+        const row = m as Record<string, unknown> | null;
+        if (
+          typeof row?.name === "string" &&
+          isValidTokenLimit(row.context_length)
+        ) {
+          loaded.set(row.name, row.context_length);
         }
       }
     }
@@ -224,7 +228,7 @@ async function enrichContextWindows(
       const info = (show.data as { model_info?: unknown } | null)?.model_info;
       if (!info || typeof info !== "object") continue;
       for (const [key, value] of Object.entries(info)) {
-        if (key.endsWith(".context_length") && isPositiveInt(value)) {
+        if (key.endsWith(".context_length") && isValidTokenLimit(value)) {
           model.contextWindow = value;
           break;
         }
@@ -239,10 +243,6 @@ async function enrichContextWindows(
       () => enrichNext()
     )
   );
-}
-
-function isPositiveInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value > 0;
 }
 
 /** `GET /api/tags` → `{models: [{name, capabilities?: string[]}]}`. */
@@ -265,15 +265,21 @@ function parseOllamaTags(data: unknown): ProbedEndpointModel[] | null {
   return out;
 }
 
-/** `GET <base>/models` → `{data: [{id}]}` (OpenAI list shape). */
+/** `GET <base>/models` → `{data: [{id, max_model_len?, …}]}` (OpenAI list shape). */
 function parseOpenAiModels(data: unknown): ProbedEndpointModel[] | null {
   const rows = (data as { data?: unknown } | null)?.data;
   if (!Array.isArray(rows)) return null;
   const out: ProbedEndpointModel[] = [];
   for (const m of rows.slice(0, MAX_MODELS)) {
-    const id = (m as { id?: unknown } | null)?.id;
-    if (typeof id !== "string" || id.length === 0) continue;
-    out.push({ id });
+    const row = m as Record<string, unknown> | null;
+    if (typeof row?.id !== "string" || row.id.length === 0) continue;
+    const { id } = row;
+    const contextWindow = [
+      row.max_model_len,
+      row.context_window,
+      row.context_length,
+    ].find(isValidTokenLimit);
+    out.push(contextWindow === undefined ? { id } : { id, contextWindow });
   }
   return out;
 }

@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import {
+  mergeProbedModels,
+  resolveEndpointModel,
+  validateEndpointProviderConfig,
+} from "../protocol/endpoints";
 import { probeEndpointModels, type ProbeFetch } from "./probe";
 
 /** Fake fetch keyed by URL; POSTs may key on `url body.model`. */
@@ -76,7 +81,32 @@ describe("probeEndpointModels", () => {
     expect(byId.get("opaque:1b")).toBeUndefined();
   });
 
-  it("falls back to the OpenAI /models listing (ids only)", async () => {
+  it("ignores Ollama context windows outside the saved configuration range", async () => {
+    const result = await probeEndpointModels(
+      BASE,
+      fakeFetch({
+        "http://localhost:11434/api/tags": {
+          models: [{ name: "fallback" }, { name: "unknown" }],
+        },
+        "http://localhost:11434/api/ps": {
+          models: [null, { name: "fallback", context_length: 100_000_001 }],
+        },
+        "http://localhost:11434/api/show fallback": {
+          model_info: { "llama.context_length": 32_768 },
+        },
+        "http://localhost:11434/api/show unknown": {
+          model_info: { "llama.context_length": 100_000_001 },
+        },
+      })
+    );
+    expect(result).toEqual({
+      ok: true,
+      source: "ollama",
+      models: [{ id: "fallback", contextWindow: 32_768 }, { id: "unknown" }],
+    });
+  });
+
+  it("keeps IDs when the OpenAI /models listing omits context windows", async () => {
     const result = await probeEndpointModels(
       "http://localhost:4000/v1",
       fakeFetch({
@@ -91,6 +121,91 @@ describe("probeEndpointModels", () => {
       source: "openai",
       models: [{ id: "gpt-proxy-a" }, { id: "gpt-proxy-b" }],
     });
+  });
+
+  it("uses the first valid context window on each OpenAI /models row", async () => {
+    const result = await probeEndpointModels(
+      "http://localhost:8000/v1",
+      fakeFetch({
+        "http://localhost:8000/v1/models": {
+          object: "list",
+          data: [
+            {
+              id: "vllm-model",
+              max_model_len: 32_768,
+              context_window: 65_536,
+              context_length: 131_072,
+            },
+            {
+              id: "windowed",
+              context_window: 262_144,
+              context_length: 128_000,
+            },
+            { id: "gateway", context_length: 100_000_000 },
+            {
+              id: "invalid",
+              max_model_len: "8192",
+              context_window: 1.5,
+              context_length: 0,
+            },
+            {
+              id: "fallback",
+              max_model_len: 100_000_001,
+              context_length: 65_536,
+            },
+            { id: "unknown", context_window: -1, context_length: 100_000_001 },
+            null,
+            { max_model_len: 8_192 },
+          ],
+        },
+      })
+    );
+    expect(result).toEqual({
+      ok: true,
+      source: "openai",
+      models: [
+        { id: "vllm-model", contextWindow: 32_768 },
+        { id: "windowed", contextWindow: 262_144 },
+        { id: "gateway", contextWindow: 100_000_000 },
+        { id: "invalid" },
+        { id: "fallback", contextWindow: 65_536 },
+        { id: "unknown" },
+      ],
+    });
+  });
+
+  it("saves a refreshed OpenAI window without losing a manual override or prior detection", async () => {
+    const result = await probeEndpointModels(
+      BASE,
+      fakeFetch({
+        [`${BASE}/models`]: {
+          data: [
+            { id: "manual", max_model_len: 32_768 },
+            { id: "previous", context_length: 2_147_483_647 },
+          ],
+        },
+      })
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const { models } = mergeProbedModels(
+      [
+        { id: "manual", overrides: { contextWindow: 8_192 } },
+        { id: "previous", contextWindow: 16_384 },
+      ],
+      result.models
+    );
+    const saved = validateEndpointProviderConfig({
+      id: "local",
+      base_url: BASE,
+      models,
+    });
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) return;
+    const [manual, previous] = saved.config.models;
+    expect(manual.contextWindow).toBe(32_768);
+    expect(resolveEndpointModel(manual).contextWindow).toBe(8_192);
+    expect(previous.contextWindow).toBe(16_384);
   });
 
   it("reports unreachable endpoints without throwing", async () => {

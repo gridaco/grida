@@ -147,6 +147,17 @@ Grida remembers the connection on this device, including after you quit and
 reopen Desktop. Model discovery and opening Settings reuse the connection
 without another approval dialog.
 
+Choose **Detect** after changing the server’s context window. When the server
+reports a window, Desktop shows it beside the model as **ctx** and uses it
+to decide when to [compact long chats](./settings.md). For a model with a
+2,048-token window, Desktop allows up to 1,024 tokens for the reply. Running
+and queued messages keep the limits they started with.
+
+If the server omits the window, Desktop keeps the last detected value. If it
+has never reported one, you can enter the token count in Settings. To correct
+a reported value, open **endpoints.json** and set `overrides.contextWindow`
+on that model. Manual values take precedence when you detect models again.
+
 If a saved endpoint needs to be connected again, choose **Connect** beside
 its configuration. An address changed outside Settings needs this explicit
 action before Desktop uses it. Choose **Remove** to disconnect the endpoint.
