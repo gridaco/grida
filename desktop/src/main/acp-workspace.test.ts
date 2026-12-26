@@ -86,7 +86,6 @@ function fixture() {
     bundle: join(dir, "app"),
     file: join(dir, "history.json"),
     check: vi.fn<() => Promise<void>>(async () => {}),
-    confirm: vi.fn<() => Promise<boolean>>(async () => true),
     publish: vi.fn<(view: AcpView) => void>(),
   };
   const owners: AcpWorkspace[] = [];
@@ -114,9 +113,33 @@ async function send(w: AcpWorkspace, text: string) {
 }
 
 describe("AcpWorkspace", () => {
-  it("keeps a denied draft across restart and never starts the CLI", async () => {
-    const { w, host, launch, open } = fixture();
-    host.confirm.mockResolvedValueOnce(false);
+  it.each(["codex", "claude"] as const)(
+    "starts %s directly on Send and never on selection or typing",
+    async (name) => {
+      const { w, launch } = fixture();
+      const peer = agent();
+      await w.dispatch({ type: "select", agent: name });
+      await draft(w, "hello");
+      expect(launch).not.toHaveBeenCalled();
+      await w.dispatch({
+        type: "send",
+        chatId: w.view().chatId,
+        text: "hello",
+      });
+      await setImmediate();
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(launch.mock.calls[0][0]).toMatchObject({
+        agent: name,
+        identity: name,
+      });
+      expect(peer.prompt).toHaveBeenCalledExactlyOnceWith("hello");
+    }
+  );
+
+  it("keeps a draft across restart if the selected CLI is unavailable", async () => {
+    const { w, launch, open } = fixture();
+    vi.mocked(AcpProcess.discover).mockReturnValueOnce(undefined);
+    await w.dispatch({ type: "refresh" });
     await send(w, "unsent");
     expect(launch).not.toHaveBeenCalled();
     await w.close();
@@ -192,12 +215,9 @@ describe("AcpWorkspace", () => {
     expect(w.view().error).toMatch(/save/);
   });
 
-  it("revalidates the workspace after consent before launching the peer", async () => {
+  it("revalidates the workspace before launching the peer", async () => {
     const { w, host, launch } = fixture();
-    host.confirm.mockImplementationOnce(async () => {
-      host.check.mockRejectedValueOnce(new ClientError("Workspace changed"));
-      return true;
-    });
+    host.check.mockRejectedValueOnce(new ClientError("Workspace changed"));
     await send(w, "stay here");
     expect(launch).not.toHaveBeenCalled();
     expect(w.view()).toMatchObject({
@@ -212,8 +232,8 @@ describe("AcpWorkspace", () => {
     const { w, host } = fixture();
     const peer = agent();
     const turn = peer.pending();
-    const confirm = Promise.withResolvers<boolean>();
-    host.confirm.mockReturnValueOnce(confirm.promise);
+    const checked = Promise.withResolvers<void>();
+    host.check.mockReturnValueOnce(checked.promise);
     const command = {
       type: "send",
       chatId: w.view().chatId,
@@ -224,7 +244,7 @@ describe("AcpWorkspace", () => {
     expect(w.view().status).toBe("connecting");
     await expect(w.dispatch(command)).rejects.toThrow("Unconfirmed draft");
     await expect(draft(w, "other")).rejects.toThrow("Already sending");
-    confirm.resolve(true);
+    checked.resolve();
     await setImmediate();
     expect(w.view().status).toBe("running");
     await expect(w.dispatch(command)).rejects.toThrow("Unconfirmed draft");

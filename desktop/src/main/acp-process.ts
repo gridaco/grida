@@ -10,7 +10,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import type { AcpAgent } from "../acp-contract";
-import { AcpClient, type AcpClientEvent } from "./acp-client";
+import { AcpClient, ClientError, type AcpClientEvent } from "./acp-client";
 
 const agents = {
   codex: { command: "codex", override: "CODEX_PATH", state: ".codex" },
@@ -146,7 +146,9 @@ export namespace AcpProcess {
     const root = realpathSync.native(workspace);
     const current = discover(install.agent, bundle, root);
     if (!current || current.identity !== install.identity)
-      throw new Error("The installation changed. Refresh and try again.");
+      throw new ClientError(
+        "The installation changed. Select Check again before sending."
+      );
     const { agent, cli, adapter } = current;
     const home = realpathSync.native(homedir());
     const state = path.join(home, agents[agent].state);

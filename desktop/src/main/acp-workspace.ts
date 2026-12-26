@@ -23,7 +23,6 @@ type Host = {
   root: string;
   bundle: string;
   file: string;
-  confirm: (installation: AcpInstall) => Promise<boolean>;
   check: () => Promise<void>;
   publish: (value: AcpView) => void;
 };
@@ -82,6 +81,7 @@ function load(file: string): Chat[] {
 export class AcpWorkspace {
   private readonly chats: Chat[];
   private agents: AcpView["agents"];
+  private readonly installations = new Map<AcpAgent, AcpInstall>();
   private connection?: ReturnType<typeof AcpProcess.launch>;
   private retired = Promise.resolve(true);
   private generation = 0;
@@ -108,12 +108,14 @@ export class AcpWorkspace {
     return this.chats[0];
   }
   private scan() {
+    this.installations.clear();
     return (["codex", "claude"] as const).map((agent) => {
       const found = AcpProcess.discover(
         agent,
         this.host.bundle,
         this.host.root
       );
+      if (found) this.installations.set(agent, found);
       return {
         agent,
         available: !!found,
@@ -344,18 +346,13 @@ export class AcpWorkspace {
       await this.host.check();
       if (!current()) return;
       if (!this.connection) {
-        const install = AcpProcess.discover(
-          chat.agent,
-          this.host.bundle,
-          this.host.root
-        );
+        // Send starts the selected local agent. Launch rechecks the exact
+        // CLI and adapter discovered for this workspace before spawning.
+        const install = this.installations.get(chat.agent);
         if (!install)
           throw new ClientError(
             "The agent is unavailable. Check the installation and refresh."
           );
-        if (!(await this.host.confirm(install)) || !current()) return;
-        await this.host.check();
-        if (!current()) return;
         const owner: ReturnType<typeof AcpProcess.launch> = AcpProcess.launch(
           install,
           this.host.bundle,

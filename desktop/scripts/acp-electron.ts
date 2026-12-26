@@ -160,7 +160,6 @@ async function start() {
           "The previous agent has not stopped. Restart the development app."
         );
       if (stopping || window.isDestroyed()) return;
-      const approved = new Set<string>();
       const chat: AcpWorkspace = new AcpWorkspace({
         root: grant.root,
         bundle: __dirname,
@@ -179,26 +178,6 @@ async function start() {
             next.identity.birthTimeNs !== grant.identity.birthTimeNs
           )
             throw new ClientError("Reopen the workspace before continuing.");
-        },
-        confirm: async (install) => {
-          if (approved.has(install.identity)) return true;
-          const name = install.agent === "codex" ? "Codex" : "Claude Code";
-          const { response } = await dialog.showMessageBox(window, {
-            type: "question",
-            title: "Local agent access",
-            message: "Use " + name + " in " + workspace.name + "?",
-            detail:
-              grant.root +
-              "\n\n" +
-              install.cli +
-              "\n\nThis local development agent can run commands and edit files. It uses its own account, network, settings and tools, which may incur charges. Only continue with a trusted project. Access lasts until you leave this workspace.",
-            buttons: ["Allow access", "Cancel"],
-            defaultId: 1,
-            cancelId: 1,
-          });
-          if (response !== 0 || active?.chat !== chat) return false;
-          approved.add(install.identity);
-          return true;
         },
         publish: (view) => {
           if (
