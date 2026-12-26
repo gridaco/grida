@@ -7,6 +7,7 @@ import {
   CopyIcon,
   EllipsisVerticalIcon,
   EyeOffIcon,
+  ExternalLinkIcon,
   GitForkIcon,
   HashIcon,
   SearchIcon,
@@ -48,12 +49,14 @@ export function AcpChatHeader({
   disabled,
   focusComposer,
   onFind,
+  popOut,
 }: {
   controller: AcpChatController;
   view: AcpView;
   disabled: boolean;
   focusComposer: () => void;
   onFind?: () => void;
+  popOut?: { open: () => void; disabled: boolean; moving: boolean };
 }) {
   const { dispatch } = controller;
   const { chats, agent, chatId } = view;
@@ -111,6 +114,18 @@ export function AcpChatHeader({
     const uncertain = id === chatId && view.status === "uncertain";
     return (
       <>
+        {id === chatId && popOut && (
+          <>
+            <DropdownMenuItem
+              disabled={popOut.disabled}
+              onSelect={() => afterClose(popOut.open)}
+            >
+              <ExternalLinkIcon aria-hidden />
+              {popOut.moving ? "Popping out chat…" : "Pop out chat"}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuItem
           onSelect={() => afterClose(() => begin("rename", row))}
         >
@@ -249,6 +264,20 @@ export function AcpChatHeader({
           {activeTitle}
           {current?.archived && " · Archived"}
         </span>
+      )}
+      {popOut && !editing && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Pop out chat"
+          title="Pop out chat"
+          aria-busy={popOut.moving}
+          disabled={popOut.disabled}
+          onClick={popOut.open}
+        >
+          <ExternalLinkIcon aria-hidden className="size-3.5" />
+        </Button>
       )}
       {current?.title && !inline && (
         <DropdownMenu>

@@ -1,0 +1,92 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { exposeChat } from "./acp-bridge-preload";
+import type { AcpBridge } from "../src/acp-contract";
+
+type Wire = (
+  channel: string,
+  listener: (event: unknown, value: unknown) => void
+) => void;
+const { expose, invoke, on, removeListener } = vi.hoisted(() => ({
+  expose: vi.fn<(key: string, bridge: AcpBridge) => void>(),
+  invoke: vi.fn<(channel: string, ...args: unknown[]) => Promise<unknown>>(),
+  on: vi.fn<Wire>(),
+  removeListener: vi.fn<Wire>(),
+}));
+vi.mock("electron", () => ({
+  contextBridge: { exposeInMainWorld: expose },
+  ipcRenderer: { invoke, on, removeListener },
+}));
+const base = "grida-app://desktop/desktop/workspace?";
+const id = "id=0123456789abcde0";
+const windowUrl =
+  base + "chat-window=1&launch=aee61adc-55c4-4a30-b607-94526d8279f3&" + id;
+function route(href: string, mainFrame = true) {
+  vi.stubGlobal("location", { href });
+  vi.stubGlobal("process", { ...process, isMainFrame: mainFrame });
+}
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+it("exposes only chat controls to the exact dedicated main frame", () => {
+  for (const href of [
+    base + id,
+    windowUrl + "#extra",
+    windowUrl + "&" + id,
+    base + "chat-window=1&" + id,
+    windowUrl.replace("desktop/", "other/"),
+  ]) {
+    route(href);
+    expect(exposeChat("chat")).toBe(false);
+  }
+  route(windowUrl, false);
+  expect(exposeChat("chat")).toBe(false);
+  route(windowUrl);
+  expect(exposeChat("workspace")).toBe(false);
+  expect(expose).not.toHaveBeenCalled();
+  expect(exposeChat("chat")).toBe(true);
+  expect(expose).toHaveBeenCalledExactlyOnceWith(
+    "gridaAcpDev",
+    expect.any(Object)
+  );
+  const bridge: AcpBridge = expose.mock.calls[0][1];
+  expect(Object.keys(bridge).sort()).toEqual([
+    "dispatch",
+    "read",
+    "searchPaths",
+    "subscribe",
+    "window",
+  ]);
+  expect(bridge.window).toEqual({
+    role: "chat",
+    returnToMainWindow: expect.any(Function),
+  });
+  if (bridge.window?.role === "chat") void bridge.window.returnToMainWindow();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("acp:return");
+  void bridge.searchPaths?.("current", "index");
+  expect(invoke).toHaveBeenLastCalledWith(
+    "acp:search-paths",
+    "current",
+    "index"
+  );
+});
+
+it("keeps placement and pop-out controls on the workspace and strips IPC events", () => {
+  route(base + id);
+  expect(exposeChat("workspace")).toBe(true);
+  const bridge: AcpBridge = expose.mock.calls[0][1];
+  const controls = bridge.window;
+  if (controls?.role !== "workspace")
+    throw new Error("Missing workspace controls");
+  const observe = vi.fn<(value: boolean) => void>();
+  const off = controls.onPoppedOut(observe);
+  const listener = on.mock.calls[0][1];
+  listener({ sender: "private" }, true);
+  expect(observe).toHaveBeenCalledExactlyOnceWith(true);
+  off();
+  expect(removeListener).toHaveBeenCalledWith("acp:window-state", listener);
+  void controls.popOut("current");
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("acp:pop-out", "current");
+  expect(controls).not.toHaveProperty("returnToMainWindow");
+});

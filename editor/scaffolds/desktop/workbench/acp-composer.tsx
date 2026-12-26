@@ -1,5 +1,7 @@
 "use client";
 
+import { EditorSelectionIndicator } from "@/kits/agent-chat/editor-selection-indicator";
+
 import {
   useEffect,
   useId,
@@ -13,6 +15,8 @@ import {
   ArrowUpIcon,
   CheckIcon,
   ChevronDownIcon,
+  FileIcon,
+  FolderIcon,
   ListChecksIcon,
   RefreshCwIcon,
   SquareIcon,
@@ -33,7 +37,12 @@ import {
   PopoverContent,
 } from "@app/ui/components/popover";
 import { Textarea } from "@app/ui/components/textarea";
-import { ComposerToolbarChip, ComposerToolbarTooltip } from "@/kits/composer";
+import {
+  ComposerMention,
+  ComposerToolbarChip,
+  ComposerToolbarTooltip,
+} from "@/kits/composer";
+import { WorkspaceMention } from "@/kits/composer/workspace-mention";
 import type { AcpView } from "@/lib/agent-chat/acp-contract";
 import { computeContextUsage } from "@/lib/agent-chat/context-usage";
 import { ContextMeter } from "../shared/context-meter";
@@ -44,6 +53,71 @@ const names = { claude: "Claude", codex: "Codex" };
 const logos = { claude: ClaudeLogo, codex: CodexLogo };
 
 type Command = NonNullable<AcpView["commands"]>[number];
+type Option = Command & { path?: string; folder?: boolean };
+type PathQuery = {
+  chatId: string;
+  draft: string;
+  query: string;
+  from: number;
+  to: number;
+};
+
+function pathQuery(
+  input: HTMLTextAreaElement,
+  chatId: string
+): PathQuery | undefined {
+  const { value: draft, selectionStart: to, selectionEnd } = input;
+  if (selectionEnd !== to) return;
+  const match = /(?:^|\s)@(\S+)$/u.exec(draft.slice(0, to));
+  if (!match) return;
+  return {
+    chatId,
+    draft,
+    query: match[1].toLowerCase(),
+    from: to - match[1].length - 1,
+    to,
+  };
+}
+
+function usePathOptions(controller: AcpChatController, token?: PathQuery) {
+  const [result, setResult] = useState<{
+    token: PathQuery;
+    options: Option[];
+  }>();
+  useEffect(() => {
+    const search = controller.searchPaths;
+    if (!token || !search) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void search(token.chatId, token.query)
+        .then((matches) => {
+          if (!current) return;
+          const options = matches.flatMap(({ path, kind }) => {
+            if (!WorkspaceMention.isPath(path)) return [];
+            const folder = kind === "directory";
+            const parts = ComposerMention.pathParts({
+              id: path,
+              path,
+              kind: folder ? "folder" : "file",
+              label: WorkspaceMention.name(path),
+            });
+            return parts
+              ? [{ path, folder, name: parts.name, description: parts.parent }]
+              : [];
+          });
+          setResult({ token, options });
+        })
+        .catch(() => {
+          if (current) setResult({ token, options: [] });
+        });
+    }, 90);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [controller, token]);
+  return result?.token === token ? result?.options : undefined;
+}
 
 // Session/account controls are deliberately absent from the completion menu.
 // The local fork and negotiated plan actions take precedence over agent commands.
@@ -175,10 +249,22 @@ export function AcpComposer({
     [messages, view.usage]
   );
   const [completion, setCompletion] = useState<number>();
-  const options =
+  const [lookup, setLookup] = useState<PathQuery>();
+  const mention =
+    completion !== undefined &&
+    !readOnly &&
+    lookup?.chatId === chatId &&
+    lookup.draft === draft
+      ? lookup
+      : undefined;
+  const paths = usePathOptions(controller, mention);
+  const searching = !!mention && !paths;
+  const options: Option[] =
     completion === undefined || readOnly
       ? []
-      : suggestions(view, planText !== undefined);
+      : mention
+        ? (paths ?? [])
+        : suggestions(view, planText !== undefined);
   const selected = Math.min(completion ?? 0, options.length - 1);
   const menu = useId();
   const replacing = useRef(false);
@@ -241,16 +327,20 @@ export function AcpComposer({
     editing.current?.focus({ preventScroll: true });
   }
 
-  function replaceDraft(text: string) {
+  function replaceDraft(text: string, from = 0, to = draft.length) {
     const input = editing.current;
     if (!input || readOnly) return;
     input.focus({ preventScroll: true });
-    input.select();
+    input.setSelectionRange(from, to);
     // Chromium's editing command makes recall and completion a single native
     // undo step and emits the same input event as ordinary typing.
     replacing.current = true;
     if (!input.ownerDocument.execCommand("insertText", false, text))
-      void dispatch({ type: "draft", chatId, text });
+      void dispatch({
+        type: "draft",
+        chatId,
+        text: draft.slice(0, from) + text + draft.slice(to),
+      });
     replacing.current = false;
     setCompletion(undefined);
   }
@@ -270,15 +360,20 @@ export function AcpComposer({
     )
       return;
     if (key === "Escape") {
-      if (!options.length && !canStop) return;
+      if (!options.length && !searching && !canStop) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
-      if (options.length) setCompletion(undefined);
+      if (options.length || searching) setCompletion(undefined);
       else if (Date.now() < confirmUntil) {
         setConfirmUntil(0);
         void dispatch({ type: "stop" });
       } else setConfirmUntil(Date.now() + 2000);
+      return;
+    }
+    if (searching && (key === "Enter" || key === "Tab")) {
+      // A fast confirmation while the menu is loading must not send the partial prompt.
+      event.preventDefault();
       return;
     }
     if (options.length) {
@@ -303,7 +398,23 @@ export function AcpComposer({
     }
   }
 
-  function choose(option: Command) {
+  function choose(option: Option) {
+    if (option.path) {
+      if (
+        !mention ||
+        editing.current?.selectionStart !== mention.to ||
+        editing.current?.selectionEnd !== mention.to
+      )
+        return;
+      // ACP gets only the same relative path the user sees in their text.
+      const path = "./" + option.path + (option.folder ? "/" : "");
+      const literal = /[\s"'`]/u.test(path) ? JSON.stringify(path) : path;
+      return replaceDraft(
+        literal + (mention.to === draft.length ? " " : ""),
+        mention.from,
+        mention.to
+      );
+    }
     if (option.name === "plan" && planText !== undefined)
       return enablePlan(planText);
     replaceDraft("/" + option.name + (option.hint ? " " : ""));
@@ -318,6 +429,17 @@ export function AcpComposer({
     >
       <PopoverAnchor asChild>
         <div className="@container rounded-xl border bg-background shadow-[0_1px_2px_rgb(0_0_0/0.03),0_4px_24px_rgb(0_0_0/0.04)] transition-colors focus-within:border-foreground/25 dark:bg-accent">
+          {view.selectionLabel && (
+            <div className="flex px-3 pt-2">
+              <EditorSelectionIndicator
+                label={view.selectionLabel}
+                onClear={() => {
+                  void dispatch({ type: "clearSelection", chatId });
+                  editing.current?.focus();
+                }}
+              />
+            </div>
+          )}
           <Textarea
             ref={editing}
             aria-label="Message"
@@ -335,14 +457,30 @@ export function AcpComposer({
               setConfirmUntil(0);
             }}
             onPointerDown={() => setConfirmUntil(0)}
+            onSelect={(event) => {
+              const input = event.currentTarget;
+              if (
+                mention &&
+                input.value === mention.draft &&
+                (input.selectionStart !== mention.to ||
+                  input.selectionEnd !== mention.to)
+              )
+                setCompletion(undefined);
+            }}
             onChange={(event) => {
               const text = event.currentTarget.value;
               void dispatch({ type: "draft", chatId, text });
               requestedPlan.current = null;
               const inlinePlan =
                 agent === "codex" && /(?:^|\s)\/[a-z]*$/.test(text);
+              const token =
+                !replacing.current && controller.searchPaths
+                  ? pathQuery(event.currentTarget, chatId)
+                  : undefined;
+              setLookup(token);
               setCompletion(
-                !replacing.current && (text.startsWith("/") || inlinePlan)
+                !replacing.current &&
+                  (token || text.startsWith("/") || inlinePlan)
                   ? 0
                   : undefined
               );
@@ -492,7 +630,7 @@ export function AcpComposer({
       <PopoverContent
         id={menu}
         role="listbox"
-        aria-label="Commands"
+        aria-label={mention ? "Workspace paths" : "Commands"}
         side="top"
         sideOffset={8}
         className="max-h-[min(16rem,var(--radix-popover-content-available-height))] w-[var(--radix-popover-trigger-width)] overflow-y-auto rounded-xl p-1"
@@ -505,21 +643,36 @@ export function AcpComposer({
       >
         {options.map((option, index) => (
           <button
-            key={option.name}
+            key={option.path ?? option.name}
             id={menu + "-" + index}
             type="button"
             role="option"
-            disabled={option.name === "plan" && !canChangePlan}
+            disabled={!option.path && option.name === "plan" && !canChangePlan}
             aria-selected={index === selected}
             ref={index === selected ? activeOption : undefined}
             tabIndex={-1}
-            title={option.description}
+            title={option.path ?? option.description}
             className="flex w-full items-baseline gap-2 rounded-md px-2 py-1 text-start text-sm aria-selected:bg-accent disabled:opacity-50"
             onMouseDown={(event) => event.preventDefault()}
             onMouseMove={() => setCompletion(index)}
             onClick={() => choose(option)}
           >
-            <span className="max-w-full truncate">/{option.name}</span>
+            {option.path &&
+              (option.folder ? (
+                <FolderIcon
+                  aria-hidden
+                  className="size-3.5 shrink-0 self-center text-muted-foreground"
+                />
+              ) : (
+                <FileIcon
+                  aria-hidden
+                  className="size-3.5 shrink-0 self-center text-muted-foreground"
+                />
+              ))}
+            <span className="max-w-full truncate">
+              {option.path ? "" : "/"}
+              {option.name}
+            </span>
             <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
               {option.hint || option.description}
             </span>

@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { AcpExtensions } from "./acp-extensions";
 import type { AcpAgent } from "../acp-contract";
 import { AcpClient, ClientError, type AcpClientEvent } from "./acp-client";
 
@@ -134,14 +135,15 @@ export namespace AcpProcess {
   }
 
   // The dev app has no provider service. The selected CLI uses its own
-  // configuration, credentials and OS networking. No Grida environment,
-  // listener, renderer authority or host filesystem tools cross this pipe.
+  // configuration, credentials and OS networking. No Grida provider grants,
+  // renderer authority or host shell are delegated to the adapter.
   export function launch(
     install: AcpInstall,
     bundle: string,
     workspace: string,
     onEvent: (event: AcpClientEvent) => void,
-    executable = process.execPath
+    executable = process.execPath,
+    extensions?: AcpExtensions.Grant
   ) {
     const root = realpathSync.native(workspace);
     const current = discover(install.agent, bundle, root);
@@ -150,6 +152,9 @@ export namespace AcpProcess {
         "The installation changed. Select Check again before sending."
       );
     const { agent, cli, adapter } = current;
+    const programs =
+      extensions &&
+      AcpExtensions.programs(extensions, realpathSync.native(bundle), root);
     const home = realpathSync.native(homedir());
     const state = path.join(home, agents[agent].state);
     const scratch = mkdtempSync(
@@ -186,6 +191,18 @@ export namespace AcpProcess {
       '(allow file-write* (require-all (subpath (param "ROOT")) (require-not (literal (param "ROOT")))))',
       '(deny file-write* (subpath (param "APP")) (literal (param "ADAPTER")) (literal (param "CLI")))',
     ];
+    // Only the private, pinned program projection is visible. The agent
+    // retains its existing shell, approvals and workspace restrictions.
+    const search =
+      "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin";
+    for (const [index, directory] of (programs?.runtimePaths ?? []).entries()) {
+      const key = "PROGRAMS" + index;
+      params[key] = directory;
+      policy.push(
+        '(allow file-read-data file-read* (subpath (param "' + key + '")))',
+        '(deny file-write* (subpath (param "' + key + '")))'
+      );
+    }
     // Keep session and sign-in writes available, but protect installed agent
     // extensions, other worktrees and the selected project's own metadata.
     const readOnly = [
@@ -224,7 +241,8 @@ export namespace AcpProcess {
           HOME: home,
           USER: process.env.USER,
           LOGNAME: process.env.LOGNAME,
-          PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
+          PATH: programs ? programs.bin + path.delimiter + search : search,
+          ...(programs && { GRIDA_FX_NETWORK: "off" }),
           LANG: "en_US.UTF-8",
           TMPDIR: scratch + "/",
           ELECTRON_RUN_AS_NODE: "1",
@@ -233,7 +251,12 @@ export namespace AcpProcess {
         },
       }
     );
-    const client = new AcpClient(child, agent, onEvent);
+    const client = new AcpClient(
+      child,
+      agent,
+      onEvent,
+      agent === "claude" ? scratch : undefined
+    );
     let closing: Promise<boolean> | undefined;
     const signal = (name: NodeJS.Signals | 0) => {
       if (!child.pid) return false;

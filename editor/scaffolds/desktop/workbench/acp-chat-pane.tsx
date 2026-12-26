@@ -1,7 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { CircleAlertIcon, FolderIcon, ShieldQuestionIcon } from "lucide-react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  CircleAlertIcon,
+  FolderIcon,
+  ShieldQuestionIcon,
+  PanelLeftOpenIcon,
+} from "lucide-react";
+import { toast } from "sonner";
 import { ClaudeLogo, CodexLogo } from "@grida/react-icons/logos";
 import { AcpTranscript, type AcpTranscriptHandle } from "./acp-transcript";
 import { Button } from "@app/ui/components/button";
@@ -31,9 +43,56 @@ export function AcpChatPane({ bridge }: { bridge: AcpBridge }) {
     controller.read
   );
   useEffect(controller.connect, [controller]);
+  const placement = bridge.window;
+  const [moving, setMoving] = useState(false);
+  const workspace = state.view?.workspace;
+  useEffect(() => {
+    if (placement?.role === "chat" && workspace)
+      document.title = workspace + " · Chat";
+  }, [placement, workspace]);
+  const canMove =
+    !moving &&
+    !state.pending &&
+    !!state.view &&
+    !AcpChatController.tooLong(state.view.draft);
+  async function move() {
+    if (!placement || !canMove || !state.view) return;
+    setMoving(true);
+    try {
+      if (placement.role === "workspace")
+        await placement.popOut(state.view.chatId);
+      else await placement.returnToMainWindow();
+    } catch {
+      toast.error(
+        placement.role === "workspace"
+          ? "Couldn’t pop out chat."
+          : "Couldn’t return chat to the main window."
+      );
+    } finally {
+      setMoving(false);
+    }
+  }
   return (
     <TooltipProvider>
+      {placement?.role === "chat" && (
+        <header className="desktop-drag-area desktop-title-bar-height flex shrink-0 items-center gap-2 bg-background pr-3 pl-[90px] text-xs text-muted-foreground select-none">
+          <h1 className="truncate font-medium text-foreground">{workspace}</h1>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="desktop-no-drag ms-auto"
+            disabled={!canMove}
+            aria-label="Return to main window"
+            title="Return to main window"
+            onClick={() => void move()}
+          >
+            <PanelLeftOpenIcon aria-hidden className="size-3.5" />
+          </Button>
+        </header>
+      )}
       <section
+        inert={moving}
         data-testid="acp-chat-pane"
         data-chat-list-swipe-surface=""
         aria-label="Local agent chat"
@@ -44,7 +103,16 @@ export function AcpChatPane({ bridge }: { bridge: AcpBridge }) {
           className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeViewport}`}
         >
           {state.view ? (
-            <Chat controller={controller} state={state} view={state.view} />
+            <Chat
+              controller={controller}
+              state={state}
+              view={state.view}
+              popOut={
+                placement?.role === "workspace"
+                  ? { open: () => void move(), disabled: !canMove, moving }
+                  : undefined
+              }
+            />
           ) : (
             <div className="m-auto grid justify-items-center gap-2 p-4 text-center text-xs text-muted-foreground">
               {state.error ? (
@@ -73,9 +141,10 @@ type ChatProps = {
   controller: AcpChatController;
   state: AcpChatController.Snapshot;
   view: AcpView;
+  popOut?: { open: () => void; disabled: boolean; moving: boolean };
 };
 
-function Chat({ controller, state, view }: ChatProps) {
+function Chat({ controller, state, view, popOut }: ChatProps) {
   const { dispatch } = controller;
   const { agent, chatId, messages, status, workspace } = view;
   const active = view.agents.find((entry) => entry.agent === agent);
@@ -104,6 +173,7 @@ function Chat({ controller, state, view }: ChatProps) {
   return (
     <div ref={pane} className="relative flex min-h-0 flex-1 flex-col">
       <AcpChatHeader
+        popOut={popOut}
         controller={controller}
         view={view}
         disabled={locked}

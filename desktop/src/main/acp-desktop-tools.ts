@@ -1,0 +1,330 @@
+// GRIDA-SEC-004 / GRIDA-SEC-016 — only the project document supplies tools.
+// The adapter receives ordinary MCP schemas, never a renderer or a host handle.
+import { randomUUID } from "node:crypto";
+import { NativeEditorSurfaces } from "@grida/desktop-bridge";
+import type { AcpMcpTools } from "./acp-client";
+import type { AcpExtensions } from "./acp-extensions";
+import type { AcpSelectionHost } from "./acp-selection-host";
+import type { BrowserAutomationTarget } from "./browser-host";
+import { DesktopBrowserMcp } from "./desktop-browser-mcp";
+import type { DesktopBrowserToolLease } from "./desktop-browser-tools";
+import { DesktopSelectedSvgSelection } from "./desktop-selected-svg-selection";
+import { NativeDesktopTools } from "./native-desktop-tools";
+
+type Capture = Awaited<ReturnType<AcpSelectionHost["capture"]>>;
+type Owner = {
+  browser?: () => DesktopBrowserToolLease | undefined;
+  selection?: AcpSelectionHost;
+  check(): Promise<void>;
+};
+type Turn = {
+  lease?: DesktopBrowserToolLease;
+  tools: readonly NativeDesktopTools.Tool[];
+  signal: AbortSignal;
+  plan: boolean;
+};
+type Review = (title: string, signal: AbortSignal) => Promise<boolean>;
+
+function failed(text: string) {
+  return { isError: true, content: [{ type: "text" as const, text }] };
+}
+
+function selectionTools(capture?: Capture) {
+  return DesktopSelectedSvgSelection.bind(
+    capture?.targetId ?? "",
+    capture?.deliver ?? (async () => ({ kind: "unavailable" })),
+    { subject: capture?.subject, supportsText: true }
+  );
+}
+
+function fileTarget(name: string, args: Record<string, unknown>) {
+  if (
+    name !== "workbench_show" ||
+    !args.target ||
+    typeof args.target !== "object"
+  )
+    return;
+  const target = args.target as Record<string, unknown>;
+  if (target.kind === "file" && typeof target.path === "string") {
+    const path = target.path.startsWith("/") ? target.path : "/" + target.path;
+    if (NativeEditorSurfaces.isPath(path))
+      return { ...args, target: { ...target, path } };
+  }
+}
+
+function httpOrigin(value: unknown) {
+  if (typeof value !== "string") return;
+  try {
+    const url = new URL(value);
+    if (url.protocol === "http:" || url.protocol === "https:")
+      return url.origin;
+  } catch {
+    return;
+  }
+}
+
+function reviewFor(
+  name: string,
+  args: Record<string, unknown>,
+  lease?: DesktopBrowserToolLease,
+  reviewedOrigin?: string
+) {
+  const target = args.target as Record<string, unknown> | undefined;
+  const tabs = DesktopBrowserMcp.hasDefinition(name)
+    ? lease?.workbench?.tabs()?.tabs
+    : undefined;
+  const page = tabs?.find((tab) => tab.tabId === (target?.tabId ?? args.tabId));
+  const origin = reviewedOrigin ?? httpOrigin(page?.url);
+  const subject = origin ? "the page at " + origin : "this browser page";
+  switch (name) {
+    case "browser_help":
+    case "svg_read_selected_text":
+    case "svg_inspect_selection":
+    case "read_skill":
+      return;
+    case "workbench_list_tabs":
+      return tabs?.length === 0
+        ? undefined
+        : "Share the titles and addresses of open browser tabs?";
+    case "svg_set_selection_opacity":
+      return typeof args.opacity === "number"
+        ? "Set the selection’s opacity to " +
+            Number((args.opacity * 100).toFixed(3)) +
+            "%?"
+        : "Change the selection’s opacity?";
+    case "svg_replace_selected_text":
+      return "Replace the selected text in the editor?";
+    case "workbench_close_tab":
+      return "Close " + subject + "?";
+    case "workbench_show": {
+      const focus = args.presentation === "focus";
+      if (target?.kind === "file")
+        return focus
+          ? "Show this file and bring Grida to the front?"
+          : undefined;
+      if (target?.kind === "url")
+        return (
+          "Open " +
+          (httpOrigin(target.url) ?? "this URL") +
+          (focus ? " and bring Grida to the front?" : " in Grida?")
+        );
+      return focus
+        ? "Show this tab and bring Grida to the front?"
+        : "Show this tab in Grida?";
+    }
+    case "browser_open":
+      return (
+        "Open " + (httpOrigin(args.url) ?? "this URL") + " in the background?"
+      );
+    case "browser_close":
+      return "Close this background page?";
+    case "browser_capture":
+      return "Take a screenshot of " + subject + "?";
+    case "browser_snapshot":
+      return "Read " + subject + "?";
+    case "browser_diagnostics":
+      return "Read console messages and errors from " + subject + "?";
+    case "browser_evaluate":
+      return (
+        "Run JavaScript on " +
+        subject +
+        "? This can read or change its contents."
+      );
+    case "browser_wait":
+      return "Check the contents of " + subject + "?";
+    case "browser_navigate": {
+      const action = args.action as
+        | { kind?: unknown; url?: unknown }
+        | undefined;
+      switch (action?.kind) {
+        case "goto":
+          return (
+            "Navigate " +
+            subject +
+            " to " +
+            (httpOrigin(action.url) ?? "a new address") +
+            "?"
+          );
+        case "back":
+          return "Go back on " + subject + "?";
+        case "forward":
+          return "Go forward on " + subject + "?";
+        case "reload":
+          return "Reload " + subject + "?";
+        case "stop":
+          return "Stop loading " + subject + "?";
+        default:
+          return "Navigate " + subject + "?";
+      }
+    }
+    case "browser_action": {
+      const action = (args.action as { kind?: unknown } | undefined)?.kind;
+      const label =
+        action === "click"
+          ? "Click an element"
+          : action === "fill"
+            ? "Fill a field"
+            : action === "press"
+              ? "Press a key"
+              : action === "select"
+                ? "Choose an option"
+                : action === "hover"
+                  ? "Hover over an element"
+                  : action === "scroll"
+                    ? "Scroll"
+                    : "Interact";
+      return label + " on " + subject + "?";
+    }
+    default:
+      return "Use this tool in Grida?";
+  }
+}
+
+/** Definitions last for a connection. Rights are captured afresh on Send. */
+export class AcpDesktopTools implements AcpMcpTools {
+  private lease?: DesktopBrowserToolLease;
+  private turn?: Turn;
+  readonly tools: AcpMcpTools["tools"];
+  readonly instructions: string;
+  constructor(
+    private readonly host: Owner,
+    private readonly extensions: AcpExtensions.Grant | undefined,
+    private readonly review: Review
+  ) {
+    this.tools = [
+      ...(host.browser ? DesktopBrowserMcp.bind(undefined, true) : []),
+      ...(host.selection ? selectionTools() : []),
+      ...(extensions?.tools ?? []),
+    ].map(({ definition: { name, description, inputSchema } }) => ({
+      name,
+      description:
+        name === "workbench_show"
+          ? description +
+            " Use paths relative to the workspace, for example /report.md."
+          : description,
+      inputSchema,
+    }));
+    this.instructions = [
+      host.browser &&
+        "Use workbench_show to present a project file or page in Grida. Use the browser tools for Grida browser tabs.",
+      host.selection &&
+        "For a selection in Grida use svg_inspect_selection first. Live edits are undoable and unsaved. Never substitute a disk edit for a stale selection.",
+      extensions?.instructions,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+
+  begin(signal: AbortSignal, plan: boolean, capture?: Capture) {
+    if (!this.lease?.ready()) {
+      this.lease?.close();
+      this.lease = this.host.browser?.();
+    }
+    this.turn = {
+      signal,
+      plan,
+      lease: this.lease,
+      tools: [
+        ...(this.lease ? DesktopBrowserMcp.bind(this.lease, true) : []),
+        ...(capture ? selectionTools(capture) : []),
+        ...(this.extensions?.tools ?? []),
+      ],
+    };
+  }
+
+  end() {
+    this.turn = undefined;
+  }
+
+  detach() {
+    this.end();
+    this.lease?.close();
+    this.lease = undefined;
+  }
+
+  close() {
+    this.detach();
+    this.extensions?.close();
+  }
+
+  async call(
+    name: string,
+    args: Record<string, unknown>,
+    request: AbortSignal
+  ) {
+    const turn = this.turn;
+    const tool = turn?.tools.find((item) => item.definition.name === name);
+    if (!turn || !tool)
+      return failed(
+        name.startsWith("svg_")
+          ? "No matching live SVG selection was attached to this message."
+          : "Tool unavailable."
+      );
+    const browser = DesktopBrowserMcp.hasDefinition(name);
+    const signal = AbortSignal.any([turn.signal, request]);
+    const current = async () => {
+      await this.host.check();
+      return (
+        this.turn === turn &&
+        !signal.aborted &&
+        (!browser || turn.lease?.ready())
+      );
+    };
+    const expired = () =>
+      failed("The project or tool changed. Check the result before retrying.");
+    if (!(await current())) return expired();
+    if (turn.plan && tool.definition.annotations?.readOnlyHint !== true)
+      return failed("This action is unavailable in Plan mode.");
+    const file = fileTarget(name, args);
+    if (
+      name === "workbench_show" &&
+      (args.target as { kind?: unknown } | undefined)?.kind === "file" &&
+      !file
+    )
+      return failed("Use a file path inside the project.");
+    const target =
+      name === "workbench_close_tab"
+        ? { kind: "workbench" as const, tabId: args.tabId as string }
+        : name.startsWith("browser_")
+          ? (args.target as BrowserAutomationTarget | undefined)
+          : undefined;
+    const page = target && turn.lease?.reviewPage?.(target);
+    if (target && !page) return expired();
+    try {
+      const review = reviewFor(name, args, turn.lease, page?.origin);
+      if (review && !(await this.review(review, signal)))
+        return failed("The user declined this action.");
+      if (!(await current()) || (page && !page.current())) return expired();
+      // Tabs may appear during the last project check even without a review.
+      if (browser && reviewFor(name, args, turn.lease, page?.origin) !== review)
+        return expired();
+    } finally {
+      page?.release();
+    }
+    const reply = await NativeDesktopTools.reply(
+      {
+        jsonrpc: "2.0",
+        id: randomUUID(),
+        method: "tools/call",
+        params: {
+          name,
+          arguments: file ?? args,
+          _meta: { "co.grida/definitionRevision": tool.revision },
+        },
+      },
+      [tool],
+      { signal, expiresAtMs: Date.now() + 30000 }
+    );
+    if (!(await current())) return expired();
+    if (!reply || "error" in reply) return failed("Invalid tool request.");
+    if (!Array.isArray(reply.result.content))
+      return failed("Missing tool result.");
+    const { content, structuredContent, isError } =
+      reply.result as typeof reply.result & NativeDesktopTools.ToolResult;
+    // Some clients only present text blocks, including for structured results.
+    const blocks = [...content];
+    if (structuredContent && !blocks.some((block) => block.type === "text"))
+      blocks.push({ type: "text", text: JSON.stringify(structuredContent) });
+    return { content: blocks, structuredContent, isError };
+  }
+}

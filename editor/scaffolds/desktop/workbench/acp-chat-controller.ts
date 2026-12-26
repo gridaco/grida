@@ -14,7 +14,10 @@ export class AcpChatController {
   private queuedEffort?: { type: "effort"; id: string; chatId: string };
   private edit?: { chatId: string; text: string };
 
-  constructor(private readonly bridge: AcpBridge) {}
+  readonly searchPaths: AcpBridge["searchPaths"];
+  constructor(private readonly bridge: AcpBridge) {
+    this.searchPaths = bridge.searchPaths;
+  }
 
   readonly subscribe = (listener: () => void) => {
     this.listeners.add(listener);

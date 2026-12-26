@@ -1,0 +1,311 @@
+import { EventEmitter } from "node:events";
+import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
+import { afterEach, expect, it, vi } from "vitest";
+import type { AcpAction, AcpView } from "../src/acp-contract";
+import { AcpChatWindows } from "./acp-chat-windows";
+
+const base = "grida-app://desktop/desktop/workspace?";
+const id = "id=0123456789abcdef";
+function endpoint(url: string) {
+  let destroyed = false;
+  const contents = Object.assign(new EventEmitter(), {
+    getURL: () => contents.mainFrame.url,
+    mainFrame: { url },
+    isDestroyed: () => destroyed,
+    send: vi.fn<(channel: string, payload: unknown) => void>(),
+    setWindowOpenHandler:
+      vi.fn<BrowserWindow["webContents"]["setWindowOpenHandler"]>(),
+  });
+  const stub = Object.assign(new EventEmitter(), {
+    webContents: contents,
+    isDestroyed: () => destroyed,
+    loadURL: vi.fn<BrowserWindow["loadURL"]>(async () => {}),
+    isMinimized: () => false,
+    show: vi.fn<() => void>(),
+    focus: vi.fn<() => void>(),
+    destroy: vi.fn<() => void>(() => {
+      destroyed = true;
+      stub.emit("closed");
+    }),
+  });
+  const event = () =>
+    ({
+      sender: contents,
+      senderFrame: contents.mainFrame,
+    }) as unknown as IpcMainInvokeEvent;
+  return {
+    window: stub as unknown as BrowserWindow,
+    url,
+    contents,
+    stub,
+    event,
+  };
+}
+
+type Lookup = ConstructorParameters<typeof AcpChatWindows>[3];
+function setup(search: Lookup = async () => []) {
+  const main = endpoint(base + id);
+  const popups: ReturnType<typeof endpoint>[] = [];
+  let data: AcpView = {
+    workspace: "Workspace",
+    chatId: "active",
+    draft: "Unsent",
+    agent: "codex",
+    agents: [],
+    chats: [],
+    messages: [{ id: "r", role: "assistant", text: "Reading", tools: [] }],
+    status: "running",
+    permissions: [],
+  };
+  const dispatch = vi.fn<(action: AcpAction) => Promise<void>>(
+    async (action) => {
+      if (action.type === "draft") data = { ...data, draft: action.text };
+      if (action.type === "answer") data = { ...data, permissions: [] };
+    }
+  );
+  const windows = new AcpChatWindows(
+    main,
+    { view: () => data, dispatch },
+    () => {
+      const child = endpoint(
+        base + "chat-window=1&launch=" + popups.length + "&" + id
+      );
+      popups.push(child);
+      return child;
+    },
+    search
+  );
+  const publish = (change: Partial<AcpView>) => {
+    data = { ...data, ...change };
+    windows.publish(data);
+  };
+  const detach = async () => {
+    const opened = windows.popOut(main.event(), "active");
+    const child = popups.at(-1)!;
+    windows.read(child.event());
+    await opened;
+    return child;
+  };
+  return { main, popups, windows, dispatch, publish, detach };
+}
+
+afterEach(() => vi.useRealTimers());
+
+it("moves a running chat only after the peer subscribes and returns the last draft without a second send", async () => {
+  const { main, popups, windows, dispatch, publish } = setup();
+  const opening = windows.popOut(main.event(), "active");
+  const child = popups[0];
+  expect(windows.poppedOut(main.event())).toBe(false);
+  expect(child.stub.show).not.toHaveBeenCalled();
+  expect(() => windows.dispatch(main.event(), { type: "stop" })).toThrow(
+    "Chat is moving"
+  );
+  expect(() => windows.dispatch(child.event(), { type: "stop" })).toThrow(
+    "Chat is moving"
+  );
+  publish({
+    permissions: [
+      {
+        id: "ask",
+        title: "Read?",
+        options: [{ id: "yes", label: "Once", kind: "allow_once" }],
+      },
+    ],
+  });
+  expect(windows.read(child.event())).toMatchObject({
+    status: "running",
+    draft: "Unsent",
+    permissions: [{ id: "ask" }],
+  });
+  await opening;
+  expect(windows.poppedOut(main.event())).toBe(true);
+  expect(main.contents.send).toHaveBeenLastCalledWith("acp:window-state", true);
+  expect(child.stub.focus).toHaveBeenCalledOnce();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(() => windows.dispatch(main.event(), { type: "stop" })).toThrow(
+    "Inactive chat window"
+  );
+  expect(() => windows.read(main.event())).toThrow("Inactive chat window");
+  await windows.dispatch(child.event(), {
+    type: "answer",
+    id: "ask",
+    option: "yes",
+  });
+  publish({
+    messages: [
+      { id: "r", role: "assistant", text: "Read the file", tools: [] },
+    ],
+  });
+  expect(child.contents.send).toHaveBeenLastCalledWith(
+    "acp:view",
+    expect.objectContaining({
+      permissions: [],
+      messages: [expect.objectContaining({ text: "Read the file" })],
+    })
+  );
+  expect(main.contents.send).toHaveBeenLastCalledWith("acp:window-state", true);
+  await windows.dispatch(child.event(), {
+    type: "draft",
+    chatId: "active",
+    text: "Keep this",
+  });
+  windows.returnToMain(child.event());
+  expect(child.stub.destroy).toHaveBeenCalledOnce();
+  expect(main.contents.send).toHaveBeenCalledWith("acp:window-state", false);
+  expect(windows.read(main.event()).draft).toBe("Keep this");
+  expect(main.stub.focus).toHaveBeenCalledOnce();
+  expect(dispatch).toHaveBeenCalledTimes(2);
+});
+
+it("rejects subframes, other windows, obsolete chats, and a stale peer even with a matching URL", async () => {
+  const { main, windows, popups, detach, dispatch } = setup();
+  await expect(windows.popOut(main.event(), "previous")).rejects.toThrow(
+    "Inactive chat"
+  );
+  const subframe = {
+    ...main.event(),
+    senderFrame: { url: main.url },
+  } as IpcMainInvokeEvent;
+  await expect(windows.popOut(subframe, "active")).rejects.toThrow(
+    "Inactive chat window"
+  );
+  expect(popups).toHaveLength(0);
+  const child = await detach();
+  expect(() => windows.read(endpoint(child.url).event())).toThrow(
+    "Inactive chat window"
+  );
+  expect(() => windows.poppedOut(child.event())).toThrow(
+    "Inactive chat window"
+  );
+  expect(() => windows.returnToMain(main.event())).toThrow(
+    "Inactive chat window"
+  );
+  await expect(windows.popOut(child.event(), "active")).rejects.toThrow(
+    "Inactive chat window"
+  );
+  await windows.popOut(main.event(), "active");
+  expect(popups).toHaveLength(1);
+  expect(child.stub.focus).toHaveBeenCalledTimes(2);
+  child.stub.destroy();
+  const next = await detach();
+  expect(() => windows.dispatch(child.event(), { type: "stop" })).toThrow(
+    "Inactive chat window"
+  );
+  next.contents.mainFrame.url += "&foreign=1";
+  expect(() => windows.dispatch(next.event(), { type: "stop" })).toThrow(
+    "Inactive chat window"
+  );
+  expect(dispatch).not.toHaveBeenCalled();
+  windows.dispose();
+});
+
+it.each(["closed", "crash", "route"])(
+  "returns the current selection on %s and ignores stale lifecycle callbacks",
+  async (reason) => {
+    const { windows, main, detach, publish } = setup();
+    const child = await detach();
+    publish({ chatId: "chosen", draft: "Latest", status: "idle" });
+    if (reason === "closed") child.stub.destroy();
+    else if (reason === "crash") child.contents.emit("render-process-gone");
+    else
+      child.contents.emit(
+        "did-navigate-in-page",
+        {},
+        child.url + "#other",
+        true
+      );
+    expect(windows.read(main.event())).toMatchObject({
+      chatId: "chosen",
+      draft: "Latest",
+    });
+    expect(windows.poppedOut(main.event())).toBe(false);
+    expect(child.stub.destroy).toHaveBeenCalledOnce();
+    publish({ chatId: "active" });
+    const next = await detach();
+    child.contents.emit("render-process-gone");
+    expect(windows.poppedOut(main.event())).toBe(true);
+    expect(next.stub.destroy).not.toHaveBeenCalled();
+    windows.dispose();
+  }
+);
+
+it("revokes both windows immediately at workspace replacement without focusing the obsolete workspace", async () => {
+  const { windows, main, detach, publish } = setup();
+  const child = await detach();
+  main.contents.mainFrame.url = base + "id=2222222222222222";
+  expect(() => windows.read(child.event())).toThrow("Inactive chat window");
+  publish({ draft: "Private" });
+  expect(child.contents.send).not.toHaveBeenCalled();
+  windows.dispose();
+  expect(child.stub.destroy).toHaveBeenCalledOnce();
+  expect(main.stub.focus).not.toHaveBeenCalled();
+  main.contents.mainFrame.url = main.url;
+  expect(() => windows.read(main.event())).toThrow("Inactive chat window");
+  expect(() => windows.read(child.event())).toThrow("Inactive chat window");
+});
+
+it.each(["timeout", "failed", "disposed"])(
+  "keeps the draft with the workspace when chat startup is %s",
+  async (reason) => {
+    vi.useFakeTimers();
+    const { windows, main, popups } = setup();
+    const opening = windows.popOut(main.event(), "active");
+    const child = popups[0];
+    if (reason === "timeout") vi.advanceTimersByTime(16_000);
+    else if (reason === "failed")
+      child.contents.emit("did-fail-load", {}, -2, "failed", child.url, true);
+    else windows.dispose();
+    await expect(opening).rejects.toThrow("Could not open the chat window.");
+    expect(child.stub.destroy).toHaveBeenCalledOnce();
+    expect(() => windows.read(child.event())).toThrow("Inactive chat window");
+    if (reason === "disposed") return;
+    expect(windows.read(main.event()).draft).toBe("Unsent");
+  }
+);
+
+it("allows only the presenting chat to search for workspace names and discards late results on return", async () => {
+  const lookup = vi.fn<Lookup>(async () => [
+    { path: "src/index.ts", kind: "file" as const },
+  ]);
+  const { windows, main, detach } = setup(lookup);
+  await expect(
+    windows.searchPaths(main.event(), "active", "index")
+  ).resolves.toEqual([{ path: "src/index.ts", kind: "file" }]);
+  const child = await detach();
+  await expect(
+    windows.searchPaths(main.event(), "active", "index")
+  ).rejects.toThrow("Inactive chat window");
+  await expect(
+    windows.searchPaths(child.event(), "different", "index")
+  ).rejects.toThrow("Inactive chat");
+  for (const query of ["", "\0", "x".repeat(4097)])
+    await expect(
+      windows.searchPaths(child.event(), "active", query)
+    ).rejects.toThrow("Invalid search");
+  expect(lookup).toHaveBeenCalledOnce();
+  const deferred = Promise.withResolvers<{ path: string; kind: "file" }[]>();
+  lookup.mockImplementationOnce(() => deferred.promise);
+  const request = windows.searchPaths(child.event(), "active", "src");
+  windows.returnToMain(child.event());
+  expect(lookup.mock.calls.at(-1)?.[1].aborted).toBe(true);
+  deferred.resolve([{ path: "src/index.ts", kind: "file" }]);
+  await expect(request).rejects.toThrow(/aborted/i);
+});
+
+it("supersedes earlier queries and checks the chat again before returning a path", async () => {
+  const first = Promise.withResolvers<{ path: string; kind: "file" }[]>();
+  const lookup = vi.fn<Lookup>(async () => [
+    { path: "README", kind: "file" as const },
+  ]);
+  lookup.mockImplementationOnce(() => first.promise);
+  const { windows, main, publish } = setup(lookup);
+  const request = windows.searchPaths(main.event(), "active", "r");
+  await expect(
+    windows.searchPaths(main.event(), "active", "read")
+  ).resolves.toEqual([{ path: "README", kind: "file" }]);
+  first.resolve([]);
+  await expect(request).rejects.toThrow(/aborted/i);
+  const pending = windows.searchPaths(main.event(), "active", "file");
+  publish({ chatId: "new" });
+  await expect(pending).rejects.toThrow("Inactive chat");
+});

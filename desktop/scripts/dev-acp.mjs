@@ -6,6 +6,7 @@ import {
   mkdir,
   realpath,
   rename,
+  rm,
   stat,
   unlink,
   writeFile,
@@ -15,6 +16,9 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { build } from "vite";
+import { stageBundledPython } from "../python/product/bundle.mjs";
+import { stageBundledFilm } from "./bundled-film.mjs";
+import { stageBundledPrograms } from "./bundled-programs.mjs";
 import { buildAcpAdapters } from "./build-acp-adapters.mjs";
 import { verifyRendererBundle } from "./verify-renderer-bundle.mjs";
 
@@ -28,7 +32,10 @@ const usage =
 async function compileEntry(name, source) {
   await build({
     root: desktop,
-    configFile: path.join(desktop, `vite.${name}.config.ts`),
+    configFile: path.join(
+      desktop,
+      name === "main" ? "vite.main.config.ts" : "vite.preload.config.ts"
+    ),
     mode: "production",
     logLevel: "warn",
     // Resolve the same Node exports as Forge and bench-chat-startup.mjs.
@@ -57,26 +64,58 @@ async function compileEntry(name, source) {
   });
 }
 
-// File tree and preview workers reuse this binary. Native chat, sandbox
-// helpers, Python and other Desktop resources are not used by this launcher.
-async function stageFileWorker() {
+// The file workers use grida-agent. The extension projection uses the same
+// pinned sandbox helper and executable inventory as Desktop's native launch.
+async function stageNativeResources() {
   const workspace = path.resolve(desktop, "..");
   execFileSync(
     "cargo",
-    ["build", "--locked", "-p", "grida-agent", "--bin", "grida-agent"],
-    {
-      cwd: workspace,
-      stdio: "inherit",
-    }
+    [
+      "build",
+      "--locked",
+      "-p",
+      "grida-agent",
+      "--bin",
+      "grida-agent",
+      "-p",
+      "agent-kit-sandbox",
+      "--bin",
+      "agent-kit-sandbox-helper",
+    ],
+    { cwd: workspace, stdio: "inherit" }
   );
   const target = path.resolve(
     workspace,
     process.env.CARGO_TARGET_DIR || "target"
   );
-  const binary = path.join(output, "native-agent", "grida-agent");
-  const temporary = binary + ".tmp-" + process.pid;
-  await copyFile(path.join(target, "debug", "grida-agent"), temporary);
-  await rename(temporary, binary);
+  for (const name of ["grida-agent", "agent-kit-sandbox-helper"]) {
+    const binary = path.join(output, "native-agent", name);
+    const temporary = binary + ".tmp-" + process.pid;
+    await copyFile(path.join(target, "debug", name), temporary);
+    await rename(temporary, binary);
+  }
+
+  // Stage only the published pins. An unavailable package must not leave
+  // stale commands in the next build or disable the other extensions.
+  const resources = path.join(output, "extensions");
+  for (const [name, stage] of [
+    ["bundled-programs", stageBundledPrograms],
+    ["nothing", stageBundledFilm],
+    ["managed-python", stageBundledPython],
+  ]) {
+    const destination = path.join(resources, name);
+    await rm(destination, { recursive: true, force: true });
+    try {
+      await stage(resources, process.platform, process.arch);
+    } catch (error) {
+      await rm(destination, { recursive: true, force: true });
+      console.warn(
+        "Skipping unavailable Desktop extension",
+        name,
+        error.message
+      );
+    }
+  }
 }
 
 async function buildApp() {
@@ -87,6 +126,7 @@ async function buildApp() {
     renderer,
     path.join(output, "adapters"),
     path.join(output, "native-agent"),
+    path.join(output, "extensions"),
   ]) {
     await mkdir(directory, { recursive: true });
     if (!(await lstat(directory)).isDirectory())
@@ -96,11 +136,17 @@ async function buildApp() {
     if (error.code !== "ENOENT") throw error;
   });
   console.log("Building Grida ACP Dev…");
-  await stageFileWorker();
+  await stageNativeResources();
   await buildAcpAdapters();
   await compileEntry("main", "acp-electron.ts");
   await compileEntry("preload", "acp-preload.ts");
+  await compileEntry("chat-preload", "acp-chat-preload.ts");
+  await compileEntry(
+    "browser-guest-preload",
+    "../src/browser-guest-preload.ts"
+  );
   let paneResolved = false;
+  let windowStateResolved = false;
   await build({
     configFile: path.join(desktop, "vite.renderer.config.ts"),
     mode: "development",
@@ -108,23 +154,33 @@ async function buildApp() {
       {
         name: "grida-acp-workspace-pane",
         enforce: "pre",
+        transformIndexHtml: {
+          order: "pre",
+          handler(html) {
+            if (!html.includes('src="/main.tsx"'))
+              throw new Error("Could not locate the Desktop renderer entry.");
+            return html.replace('src="/main.tsx"', 'src="/acp-entry.tsx"');
+          },
+        },
         resolveId(source, importer) {
           if (
-            source === "./agent-pane" &&
-            importer?.endsWith(
+            !importer?.endsWith(
               "/scaffolds/desktop/workbench/workspace-workbench.tsx"
             )
-          ) {
-            paneResolved = true;
-            return path.join(desktop, "renderer", "acp-workspace-pane.tsx");
-          }
+          )
+            return;
+          if (source === "./agent-pane") paneResolved = true;
+          else if (source === "./use-native-chat-window-state")
+            windowStateResolved = true;
+          else return;
+          return path.join(desktop, "renderer", "acp-workspace-pane.tsx");
         },
       },
     ],
     logLevel: "warn",
     build: { outDir: renderer },
   });
-  if (!paneResolved)
+  if (!paneResolved || !windowStateResolved)
     throw new Error(
       "Could not locate the workspace chat pane in the development renderer."
     );
@@ -202,6 +258,8 @@ async function main() {
     ".ready",
     "main.js",
     "preload.js",
+    "chat-preload.js",
+    "browser-guest-preload.js",
     "renderer/index.html",
     "native-agent/grida-agent",
     "adapters/claude.mjs",

@@ -1,12 +1,5 @@
 // Opt-in development app. No account session, provider service, or production preload capability.
-import {
-  app,
-  dialog,
-  ipcMain,
-  Menu,
-  type BrowserWindow,
-  type IpcMainInvokeEvent,
-} from "electron";
+import { app, dialog, ipcMain, Menu, BrowserWindow } from "electron";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -29,6 +22,10 @@ import { servicesSidecarClient } from "../src/main/services-sidecar-client";
 import { disposeAllWorkspaceWatches } from "../src/main/workspace-watcher-host";
 import { ClientError } from "../src/main/acp-client";
 import { AcpWorkspace } from "../src/main/acp-workspace";
+import { AcpSelectionHost } from "../src/main/acp-selection-host";
+import { AcpExtensions } from "../src/main/acp-extensions";
+import type { DesktopBrowserTools } from "../src/main/desktop-browser-tools";
+import { AcpChatWindows } from "./acp-chat-windows";
 
 if (app.isPackaged || process.platform !== "darwin" || process.arch !== "arm64")
   throw new Error(
@@ -66,7 +63,12 @@ app.setPath("sessionData", browser);
 registerWorkspaceMediaScheme([BUNDLED_RENDERER_SCHEME]);
 const workers = new WorkspaceFileWorkers(__dirname);
 let active:
-  | { window: BrowserWindow; url: string; chat: AcpWorkspace }
+  | {
+      window: BrowserWindow;
+      url: string;
+      chat: AcpWorkspace;
+      windows: AcpChatWindows;
+    }
   | undefined;
 let stopping = false;
 let changing = false;
@@ -75,14 +77,30 @@ let draining = Promise.resolve(true);
 function revoke() {
   const previous = active;
   active = undefined;
-  if (previous) draining = previous.chat.close();
+  if (previous) {
+    previous.windows.dispose();
+    draining = previous.chat.close();
+  }
   return draining;
 }
 
+let browserHost: ReturnType<typeof registerIpcHandlers> | undefined;
 async function start() {
-  app.on("web-contents-created", (_, contents) =>
-    contents.on("will-attach-webview", (event) => event.preventDefault())
-  );
+  let browserTools: DesktopBrowserTools | undefined;
+  // GRIDA-SEC-016 — same guest admission as the regular workbench.
+  app.on("web-contents-created", (_, contents) => {
+    contents.on("will-attach-webview", (event, preferences, params) => {
+      if (browserHost)
+        browserHost.willAttach(contents, event, preferences, params);
+      else event.preventDefault();
+    });
+    contents.on("did-attach-webview", (_, guest) => {
+      if (browserHost) browserHost.didAttach(contents, guest);
+      else if (!guest.isDestroyed())
+        guest.close({ waitForBeforeUnload: false });
+    });
+    browserHost?.createdContents(contents);
+  });
   await app.whenReady();
   installBundledRenderer(path.join(__dirname, "renderer"));
   const session = bundledRendererSession();
@@ -111,7 +129,10 @@ async function start() {
   await catalog.initialize();
   servicesSidecarClient.setWorkspaceCatalog(catalog, { workers });
   handleWorkspaceMediaProtocol(catalog, workers, session.protocol);
-  registerIpcHandlers({
+  browserHost = registerIpcHandlers({
+    on_browser_tools: (tools) => {
+      browserTools = tools;
+    },
     profile: {
       mediaRoot: path.join(profile, "Media"),
       resourcesPath: __dirname,
@@ -126,22 +147,22 @@ async function start() {
     open_tools: () => {},
   });
 
-  function admitted(event: IpcMainInvokeEvent) {
-    const owner = active;
-    if (
-      !owner ||
-      event.sender !== owner.window.webContents ||
-      !event.senderFrame ||
-      event.senderFrame !== event.sender.mainFrame ||
-      event.senderFrame.url !== owner.url
-    )
-      throw new Error("Inactive workspace");
-    return owner.chat;
+  function windows() {
+    if (!active || stopping) throw new Error("Inactive workspace");
+    return active.windows;
   }
-  ipcMain.handle("acp:read", (event) => admitted(event).view());
-  ipcMain.handle("acp:dispatch", (event, action) =>
-    admitted(event).dispatch(action)
+  ipcMain.handle("acp:read", (event) => windows().read(event));
+  ipcMain.handle("acp:search-paths", (event, chatId, query) =>
+    windows().searchPaths(event, chatId, query)
   );
+  ipcMain.handle("acp:dispatch", (event, action) =>
+    windows().dispatch(event, action)
+  );
+  ipcMain.handle("acp:pop-out", (event, chatId) =>
+    windows().popOut(event, chatId)
+  );
+  ipcMain.handle("acp:window-state", (event) => windows().poppedOut(event));
+  ipcMain.handle("acp:return", (event) => windows().returnToMain(event));
 
   const window = create_desktop_window({
     base_url: BUNDLED_RENDERER_BASE_URL,
@@ -150,6 +171,14 @@ async function start() {
     show: false,
   });
   const contents = window.webContents;
+  ipcMain.on("acp:editor-label", (event, label) => {
+    if (event.sender === contents && event.senderFrame)
+      active?.chat.selection?.publish(event.senderFrame, label);
+  });
+  ipcMain.on("acp:editor-reply", (event, id, value) => {
+    if (event.sender === contents && event.senderFrame)
+      active?.chat.selection?.reply(event.senderFrame, id, value);
+  });
   let location = "";
   async function open(directory: string) {
     if (changing || stopping) return;
@@ -170,37 +199,93 @@ async function start() {
           "The previous agent has not stopped. Restart the development app."
         );
       if (stopping || window.isDestroyed()) return;
+      const selection: AcpSelectionHost = new AcpSelectionHost(
+        contents,
+        url,
+        () => active?.chat === chat,
+        () => chat.selectionChanged()
+      );
+      const check = async () => {
+        const next = await catalog.fileGrant(workspace.id).catch(() => {
+          throw new ClientError("Reopen the workspace before continuing.");
+        });
+        if (
+          active?.chat !== chat ||
+          contents.isDestroyed() ||
+          contents.getURL() !== url ||
+          next.root !== grant.root ||
+          next.identity.device !== grant.identity.device ||
+          next.identity.inode !== grant.identity.inode ||
+          next.identity.birthTimeNs !== grant.identity.birthTimeNs
+        )
+          throw new ClientError("Reopen the workspace before continuing.");
+      };
       const chat: AcpWorkspace = new AcpWorkspace({
+        selection,
+        extensions: () => AcpExtensions.prepare(__dirname, grant.root),
+        browser: () =>
+          browserTools?.lease(contents, contents.mainFrame, () => {
+            if (
+              active?.chat !== chat ||
+              contents.isDestroyed() ||
+              contents.getURL() !== url
+            )
+              throw new Error("Inactive workspace");
+          }),
         root: grant.root,
         displayName: grant.root === scratch ? playgroundName : workspace.name,
         bundle: __dirname,
         file: path.join(history, key + ".json"),
-        check: async () => {
-          const next = await catalog.fileGrant(workspace.id).catch(() => {
-            throw new ClientError("Reopen the workspace before continuing.");
-          });
-          if (
-            active?.chat !== chat ||
-            contents.isDestroyed() ||
-            contents.getURL() !== url ||
-            next.root !== grant.root ||
-            next.identity.device !== grant.identity.device ||
-            next.identity.inode !== grant.identity.inode ||
-            next.identity.birthTimeNs !== grant.identity.birthTimeNs
-          )
-            throw new ClientError("Reopen the workspace before continuing.");
-        },
+        check,
         publish: (view) => {
-          if (
-            active?.chat === chat &&
-            !contents.isDestroyed() &&
-            contents.getURL() === url
-          )
-            contents.send("acp:view", view);
+          if (active?.chat === chat) active.windows.publish(view);
         },
       });
       location = directory;
-      active = { window, chat, url };
+      const windows = new AcpChatWindows(
+        { window, url },
+        chat,
+        () => {
+          const target =
+            BUNDLED_RENDERER_BASE_URL +
+            workspaceWindowPath({
+              workspace_id: workspace.id,
+              chat_window: true,
+            });
+          const popup = new BrowserWindow({
+            title: "Grida Chat",
+            width: 720,
+            height: 720,
+            minWidth: 320,
+            minHeight: 600,
+            maximizable: false,
+            fullscreenable: false,
+            show: false,
+            titleBarStyle: "hidden",
+            trafficLightPosition: { x: 14, y: 16 },
+            webPreferences: {
+              session,
+              preload: path.join(__dirname, "chat-preload.js"),
+              sandbox: true,
+              contextIsolation: true,
+              nodeIntegration: false,
+              webSecurity: true,
+              allowRunningInsecureContent: false,
+              webviewTag: false,
+            },
+          });
+          popup.center();
+          return { window: popup, url: target };
+        },
+        async (query, signal) => {
+          await check();
+          signal.throwIfAborted();
+          const matches = await workers.searchPaths(grant, query, signal);
+          await check();
+          return matches;
+        }
+      );
+      active = { window, chat, url, windows };
       await window.loadURL(url);
       window.show();
       window.focus();
@@ -255,6 +340,8 @@ async function start() {
   });
   contents.on("render-process-gone", () => void revoke());
   contents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument)
+      active?.chat.detachProject();
     // A reload of the same bundled workspace retains the current grant.
     // Leave it immediately on any other main-frame navigation.
     if (
@@ -279,6 +366,7 @@ app.on("before-quit", (event) => {
   if (stopping) return;
   stopping = true;
   event.preventDefault();
+  browserHost?.closeAll();
   workers.close();
   disposeAllWorkspaceWatches();
   void revoke().finally(() => app.quit());
@@ -286,8 +374,7 @@ app.on("before-quit", (event) => {
 if (!app.requestSingleInstanceLock()) app.exit(0);
 else {
   app.on("second-instance", () => {
-    active?.window.show();
-    active?.window.focus();
+    active?.windows.focus();
   });
   void start().catch((error) => {
     console.error("Grida ACP Dev failed to start", error);

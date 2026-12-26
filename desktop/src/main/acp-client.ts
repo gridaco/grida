@@ -1,8 +1,10 @@
 import {
   client,
   CursorAnchor,
+  McpOverAcpProvider,
   type AvailableCommand,
   type CursorUpdate,
+  type McpServer,
   type SessionUpdate,
   methods,
   ndJsonStream,
@@ -23,6 +25,9 @@ import type {
   AcpPermission,
   AcpTool,
 } from "../acp-contract";
+
+import { AcpMcp, type AcpMcpTools, type ToolRegistration } from "./acp-mcp";
+export type { AcpMcpTools } from "./acp-mcp";
 
 export type AcpClientEvent =
   | { type: "text"; text: string }
@@ -127,6 +132,10 @@ function picker(
 type UserTurn = { id: string; text: string };
 type ForkPoint = { before: string; cursorId: string };
 type Command = { name: string; description: string; hint?: string };
+
+function mcpServers(registration?: ToolRegistration): McpServer[] {
+  return registration ? [registration.declaration] : [];
+}
 
 function advertised(value: unknown): boolean {
   return value != null && typeof value === "object" && !Array.isArray(value);
@@ -343,6 +352,8 @@ class ForkPoints {
 /** A single already-launched agent. Its owner manages process lifetime and workspace access. */
 export class AcpClient {
   private readonly connection: ClientConnection;
+  private readonly mcpProvider = new McpOverAcpProvider();
+  private mcp?: AcpMcp;
   private readonly reviews = new Map<string, Review>();
   private readonly tools = new Map<string, AcpTool>();
   private pickers: Partial<Record<Picker, AcpModels>> = {};
@@ -363,7 +374,8 @@ export class AcpClient {
   constructor(
     child: ChildProcessWithoutNullStreams,
     private readonly agent: AcpAgent,
-    private readonly onEvent: (event: AcpClientEvent) => void
+    private readonly onEvent: (event: AcpClientEvent) => void,
+    private readonly claudeScratch?: string
   ) {
     const stream = ndJsonStream(
       Writable.toWeb(child.stdin),
@@ -378,6 +390,7 @@ export class AcpClient {
         methods.client.session.requestPermission,
         ({ params, signal }) => this.permission(params, signal)
       )
+      .onRequest(methods.client.mcp.message, this.mcpProvider.handleRequest)
       .connect(stream);
 
     // The SDK bounds each frame. Also bound aggregate incoming bytes while
@@ -408,7 +421,8 @@ export class AcpClient {
   async start(
     cwd: string,
     resumeId?: string,
-    userTurns?: readonly UserTurn[]
+    userTurns?: readonly UserTurn[],
+    tools?: AcpMcpTools
   ): Promise<string> {
     if (this.started || this.closed)
       throw new ClientError("Start a new connection.");
@@ -443,12 +457,25 @@ export class AcpClient {
           resumeId === undefined ? undefined : userTurns
         );
       }
+      if (
+        tools?.tools.length &&
+        agentCapabilities?.mcpCapabilities?.acp === true
+      ) {
+        this.mcp = new AcpMcp(
+          this.agent,
+          this.mcpProvider,
+          this.connection.agent,
+          tools,
+          this.claudeScratch
+        );
+        await this.mcp.open();
+      }
       let config: SessionConfigOption[] | null | undefined;
       let id: string;
       if (resumeId === undefined) {
         const result = await this.connection.agent.request(session.new, {
           cwd,
-          mcpServers: [],
+          mcpServers: mcpServers(this.mcp?.source),
         });
         id = result.sessionId;
         config = result.configOptions;
@@ -462,7 +489,7 @@ export class AcpClient {
         // Do not append the agent's history replay to Grida's retained transcript.
         const result = await this.connection.agent.request(session.load, {
           cwd,
-          mcpServers: [],
+          mcpServers: mcpServers(this.mcp?.source),
           sessionId: resumeId,
         });
         id = resumeId;
@@ -470,8 +497,14 @@ export class AcpClient {
       }
       if (!validId(id))
         throw new ClientError("The agent returned an invalid session ID.");
+      const source = this.mcp?.source;
+      if (source?.connected && !(await source.connected())) {
+        this.mcp?.dispose();
+        this.mcp = undefined;
+      }
       if (this.closed) throw this.closed;
       this.sessionId = id;
+      this.mcp?.attach(id);
       this.cursors?.loaded();
       const points = this.cursors?.points;
       if (points?.length) this.onEvent({ type: "forkPoints", points });
@@ -491,6 +524,15 @@ export class AcpClient {
       this.loadingId = undefined;
       clearTimeout(timer);
     }
+  }
+
+  get hasMcpTools(): boolean {
+    return (
+      !!this.mcp?.source &&
+      this.mcp.source.alive !== false &&
+      !!this.sessionId &&
+      !this.closed
+    );
   }
 
   get canFork(): boolean {
@@ -514,11 +556,14 @@ export class AcpClient {
         ),
       30_000
     );
+    let discovery: ToolRegistration | undefined;
     try {
+      discovery = await this.mcp?.fork();
+      if (this.closed) throw this.closed;
       const fork = await this.connection.agent.request(session.fork, {
         sessionId,
         cwd,
-        mcpServers: [],
+        mcpServers: mcpServers(discovery),
         ...(cursorId !== undefined && { cursorId }),
       });
       if (this.closed) throw this.closed;
@@ -528,6 +573,7 @@ export class AcpClient {
     } catch (error) {
       throw this.failure(error, "The local agent could not branch this chat.");
     } finally {
+      void discovery?.dispose();
       clearTimeout(timer);
       this.configuring = false;
     }
@@ -542,6 +588,7 @@ export class AcpClient {
       throw new ClientError("Send a nonempty message of up to 64 KiB.");
     }
     this.prompting = true;
+    this.mcp?.beginTurn();
     this.cursors?.begin(userId);
     this.outputBytes = 0;
     this.tools.clear();
@@ -588,6 +635,7 @@ export class AcpClient {
       clearTimeout(this.stopping);
       this.stopping = undefined;
       this.prompting = false;
+      this.mcp?.endTurn();
       this.cursors?.end();
       this.cancelReviews();
     }
@@ -603,6 +651,7 @@ export class AcpClient {
         ),
       5_000
     );
+    this.mcp?.endTurn();
     this.cancelReviews();
     try {
       await this.connection.agent.notify(session.cancel, {
@@ -707,6 +756,8 @@ export class AcpClient {
   private disconnect(message: string, notify = true): void {
     if (this.closed) return;
     this.closed = new ClientError(message);
+    this.mcp?.dispose();
+    this.mcp = undefined;
     clearTimeout(this.stopping);
     this.cancelReviews();
     this.connection.close(this.closed);

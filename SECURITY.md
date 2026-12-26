@@ -1097,6 +1097,14 @@ actions.
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-004 .` to enumerate.
 
+- The opt-in development harness binds the [active chat window](desktop/scripts/acp-chat-windows.ts),
+  [workspace and turn](desktop/src/main/acp-workspace.ts), [sandboxed local process](desktop/src/main/acp-process.ts),
+  [private tool registration](desktop/src/main/acp-mcp.ts), [single-use local stdio relay](desktop/src/main/acp-claude-mcp.ts),
+  [Desktop tool grants](desktop/src/main/acp-desktop-tools.ts) and
+  [current editor frame](desktop/src/main/acp-selection-host.ts). Only the project
+  can supply a selection. The detached chat can present and answer the live
+  request. The external CLI retains its own sign-in and network policy.
+  This entry point stays outside the packaged app.
 - The private [chat protocol](crates/grida-agent/src/acp/extensions/chats.rs)
   binds [workspace access](crates/grida-agent/src/host/chats.rs),
   [input schemas](crates/grida-agent/src/host/chats/schema.rs),
@@ -3310,6 +3318,9 @@ context.
 
 **Files bound by this id.**
 
+- [Local-agent command and skill projection](desktop/src/main/acp-extensions.ts)
+  serves only compiled guides for verified programs in this launch. Requests
+  select manifest names from a fixed map and never resolve filesystem paths.
 - [Compiled extension declarations](crates/grida-agent/build.rs),
   [command selection](desktop/src/main/desktop-commands.ts),
   [native catalog and capture](crates/grida-agent/src/skills.rs),
@@ -5369,6 +5380,10 @@ outside that tool surface. Users can open DevTools for an actual owned page.
 
 **Files bound by this id.**
 
+- [Development workbench](desktop/scripts/acp-electron.ts) and
+  [local-agent tools](desktop/src/main/acp-desktop-tools.ts) use the same Main
+  guest admission and exact project document lease. Browser action reviews
+  expire with the turn. The detached chat cannot own or mount a guest.
 - `desktop/src/main/browser-host.ts` — fixed guest preferences, profiles,
   admission, mount correlation, leases, navigation, downloads and teardown.
 - `desktop/src/main/browser-automation-window.ts`,

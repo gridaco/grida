@@ -5,7 +5,8 @@ import {
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AcpClient, type AcpClientEvent } from "./acp-client";
+import { withMcpRequestMeta } from "@agentclientprotocol/sdk/unstable";
+import { AcpClient, type AcpClientEvent, type AcpMcpTools } from "./acp-client";
 
 const sessionId = "local-session";
 const cwd = "/project";
@@ -128,7 +129,7 @@ function peer(agent: "claude" | "codex" = "codex") {
       },
     });
   }
-  async function handshake(loadSession = true, fork = false) {
+  async function handshake(loadSession = true, fork = false, mcp = false) {
     const initialize = await read();
     expect(initialize).toMatchObject({
       method: "initialize",
@@ -143,6 +144,7 @@ function peer(agent: "claude" | "codex" = "codex") {
         protocolVersion: 1,
         agentCapabilities: {
           loadSession,
+          mcpCapabilities: { http: true, acp: mcp },
           ...(fork && { sessionCapabilities: { fork: {} } }),
         },
       },
@@ -933,4 +935,299 @@ describe("AcpClient", () => {
       await expect(p.client.prompt("again")).rejects.toThrow("Connect");
     }
   );
+});
+
+const source = {
+  name: "inspect_canvas",
+  description: "Inspect this canvas",
+  inputSchema: { type: "object", properties: { id: { type: "string" } } },
+};
+const instructions = "Use Grida to inspect the current canvas.";
+
+function toolHost() {
+  const call = vi.fn<AcpMcpTools["call"]>().mockResolvedValue({
+    content: [
+      { type: "text", text: "Current canvas" },
+      { type: "image", mimeType: "image/png", data: "AQID" },
+    ],
+    structuredContent: { id: "canvas" },
+  });
+  return { tools: [source], instructions, call };
+}
+
+function declaration(params: unknown) {
+  const { mcpServers } = params as { mcpServers: { serverId: string }[] };
+  expect(mcpServers).toEqual([
+    { type: "acp", name: "grida", serverId: expect.any(String) },
+  ]);
+  return mcpServers[0].serverId;
+}
+
+function mcpRequest(
+  p: ReturnType<typeof peer>,
+  serverId: string,
+  id: number,
+  method = "tools/call",
+  session?: string,
+  params?: Record<string, unknown>
+) {
+  p.send({
+    id,
+    method: "mcp/message",
+    params: {
+      serverId,
+      requestId: "request-" + id,
+      method,
+      sessionId: session,
+      params: withMcpRequestMeta(
+        params ??
+          (method === "tools/call"
+            ? { name: source.name, arguments: { id: "canvas" } }
+            : {})
+      ),
+    },
+  });
+}
+
+async function withTools(agent: "codex" | "claude" = "codex", resume?: string) {
+  const p = peer(agent);
+  const host = toolHost();
+  const connecting = p.client.start(cwd, resume, [], host);
+  await p.handshake(true, true, true);
+  const setup = await p.read();
+  expect(setup.method).toBe(resume ? "session/load" : "session/new");
+  const serverId = declaration(setup.params);
+  p.send({ id: setup.id, result: resume ? {} : { sessionId } });
+  await connecting;
+  return { ...p, serverId, host };
+}
+
+describe("Grida MCP over ACP", () => {
+  it("declares no server when the peer only offers HTTP", async () => {
+    const p = peer();
+    const host = toolHost();
+    const started = p.client.start(cwd, undefined, [], host);
+    await p.handshake();
+    const setup = await p.read();
+    expect(setup.params).toEqual({ cwd, mcpServers: [] });
+    p.send({ id: setup.id, result: { sessionId } });
+    await started;
+    expect(p.client.hasMcpTools).toBe(false);
+    mcpRequest(p, "forged", 100);
+    expect(await p.read()).toMatchObject({ id: 100, error: { code: -33001 } });
+    expect(host.call).not.toHaveBeenCalled();
+  });
+
+  it("allows discovery during setup but requires a live turn to invoke the frozen catalog", async () => {
+    const p = peer();
+    const host = toolHost();
+    const started = p.client.start(cwd, undefined, [], host);
+    await p.handshake(true, true, true);
+    const setup = await p.read();
+    const serverId = declaration(setup.params);
+    host.tools.push({ ...source, name: "unrelated" });
+    mcpRequest(p, serverId, 101, "server/discover");
+    expect(await p.read()).toMatchObject({
+      id: 101,
+      result: {
+        result: {
+          resultType: "complete",
+          capabilities: { tools: {} },
+          supportedVersions: ["2026-07-28"],
+          instructions,
+          ttlMs: 0,
+          cacheScope: "private",
+        },
+      },
+    });
+    mcpRequest(p, serverId, 102, "tools/list");
+    expect(await p.read()).toMatchObject({
+      id: 102,
+      result: { result: { resultType: "complete", tools: [source] } },
+    });
+    mcpRequest(p, serverId, 103);
+    expect(await p.read()).toMatchObject({ id: 103, error: { code: -32602 } });
+    p.send({ id: setup.id, result: { sessionId } });
+    await started;
+    expect(p.client.hasMcpTools).toBe(true);
+    mcpRequest(p, serverId, 104);
+    expect(await p.read()).toMatchObject({ id: 104, error: { code: -32602 } });
+    expect(host.call).not.toHaveBeenCalled();
+  });
+
+  it.each(["codex", "claude"] as const)(
+    "binds %s requests to one connection, root, prompt and offered tool",
+    async (agent) => {
+      const p = await withTools(agent, sessionId);
+      const turn = p.client.prompt("inspect");
+      const prompt = await p.read();
+      mcpRequest(p, p.serverId, 100, "tools/call", "unrelated");
+      expect(await p.read()).toMatchObject({
+        id: 100,
+        error: { code: -32602 },
+      });
+      mcpRequest(p, "other-server", 101, "tools/call", sessionId);
+      expect(await p.read()).toMatchObject({
+        id: 101,
+        error: { code: -33001 },
+      });
+      mcpRequest(p, p.serverId, 102, "resources/read", sessionId);
+      expect(await p.read()).toMatchObject({
+        id: 102,
+        result: { error: { code: -32601 } },
+      });
+      for (const params of [
+        { name: "not_provisioned" },
+        { name: source.name, arguments: [] },
+        { name: source.name, workspace: "other" },
+        { name: source.name, arguments: { data: "x".repeat(1024 * 1024) } },
+      ]) {
+        mcpRequest(p, p.serverId, 103, "tools/call", sessionId, params);
+        expect(await p.read()).toMatchObject({
+          id: 103,
+          result: { error: { code: -32602 } },
+        });
+      }
+      expect(p.host.call).not.toHaveBeenCalled();
+      const session = agent === "codex" ? undefined : sessionId;
+      mcpRequest(p, p.serverId, 104, "tools/call", session);
+      expect(await p.read()).toMatchObject({
+        id: 104,
+        result: {
+          result: {
+            resultType: "complete",
+            content: [
+              { type: "text", text: "Current canvas" },
+              { type: "image", mimeType: "image/png", data: "AQID" },
+            ],
+            isError: false,
+            structuredContent: { id: "canvas" },
+          },
+        },
+      });
+      expect(p.host.call).toHaveBeenCalledWith(
+        source.name,
+        { id: "canvas" },
+        expect.any(AbortSignal)
+      );
+      mcpRequest(p, p.serverId, 104, "tools/call", session);
+      expect(await p.read()).toMatchObject({
+        id: 104,
+        result: { error: { code: -32602 } },
+      });
+      p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+      await turn;
+      mcpRequest(p, p.serverId, 105, "tools/call", session);
+      expect(await p.read()).toMatchObject({
+        id: 105,
+        error: { code: -32602 },
+      });
+      expect(p.host.call).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it("requires explicit session attribution for Claude", async () => {
+    const p = await withTools("claude");
+    const turn = p.client.prompt("inspect");
+    const prompt = await p.read();
+    mcpRequest(p, p.serverId, 100);
+    expect(await p.read()).toMatchObject({ id: 100, error: { code: -32602 } });
+    expect(p.host.call).not.toHaveBeenCalled();
+    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    await turn;
+  });
+
+  it("gives the fork a separate discovery-only server and retires it on receipt", async () => {
+    const p = await withTools();
+    const copying = p.client.fork();
+    const fork = await p.read();
+    const branch = declaration(fork.params);
+    expect(branch).not.toBe(p.serverId);
+    mcpRequest(p, branch, 100, "tools/list");
+    expect(await p.read()).toMatchObject({
+      id: 100,
+      result: { result: { tools: [source] } },
+    });
+    mcpRequest(p, branch, 101);
+    expect(await p.read()).toMatchObject({ id: 101, error: { code: -32602 } });
+    p.send({ id: fork.id, result: { sessionId: "branch" } });
+    await copying;
+    mcpRequest(p, branch, 102, "tools/list");
+    expect(await p.read()).toMatchObject({ id: 102, error: { code: -33001 } });
+    expect(p.host.call).not.toHaveBeenCalled();
+  });
+
+  it("never returns thrown host details or oversized results", async () => {
+    const p = await withTools();
+    p.host.call
+      .mockRejectedValueOnce(new Error("secret host diagnostics"))
+      .mockResolvedValueOnce({
+        content: [{ type: "text", text: "x".repeat(3 * 1024 * 1024) }],
+      });
+    const turn = p.client.prompt("inspect");
+    const prompt = await p.read();
+    for (const id of [100, 101]) {
+      mcpRequest(p, p.serverId, id);
+      const response = await p.read();
+      expect(response).toMatchObject({
+        id,
+        result: { error: { code: -32004 } },
+      });
+      expect(JSON.stringify(response)).not.toContain("secret");
+    }
+    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    await turn;
+  });
+
+  it("aborts a pending tool as soon as Stop is requested and drops late results", async () => {
+    const p = await withTools();
+    const pending =
+      Promise.withResolvers<Awaited<ReturnType<AcpMcpTools["call"]>>>();
+    p.host.call.mockReturnValueOnce(pending.promise);
+    const turn = p.client.prompt("inspect");
+    const prompt = await p.read();
+    mcpRequest(p, p.serverId, 100);
+    await vi.waitFor(() => expect(p.host.call).toHaveBeenCalledOnce());
+    const signal = p.host.call.mock.calls[0][2];
+    await p.client.cancel();
+    expect(signal.aborted).toBe(true);
+    pending.resolve({ content: [{ type: "text", text: "late" }] });
+    const replies = [await p.read(), await p.read()];
+    expect(replies).toContainEqual(
+      expect.objectContaining({ method: "session/cancel" })
+    );
+    expect(replies).toContainEqual(
+      expect.objectContaining({
+        id: 100,
+        error: expect.objectContaining({ code: -32800 }),
+      })
+    );
+    mcpRequest(p, p.serverId, 101);
+    expect(await p.read()).toMatchObject({ id: 101, error: { code: -32602 } });
+    p.send({ id: prompt.id, result: { stopReason: "cancelled" } });
+    expect(await turn).toBe("cancelled");
+    expect(p.host.call).toHaveBeenCalledOnce();
+  });
+
+  it("ends an unresponsive call at the deadline and revokes outstanding work on disposal", async () => {
+    const p = await withTools();
+    p.host.call.mockImplementation(() => new Promise(() => {}));
+    const turn = p.client.prompt("inspect");
+    await p.read();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    mcpRequest(p, p.serverId, 100);
+    await vi.waitFor(() => expect(p.host.call).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(await p.read()).toMatchObject({
+      id: 100,
+      result: { error: { code: -32004 } },
+    });
+    expect(p.host.call.mock.calls[0][2].aborted).toBe(true);
+    mcpRequest(p, p.serverId, 101);
+    await vi.waitFor(() => expect(p.host.call).toHaveBeenCalledTimes(2));
+    p.client.dispose();
+    expect(p.host.call.mock.calls[1][2].aborted).toBe(true);
+    expect(p.client.hasMcpTools).toBe(false);
+    await expect(turn).rejects.toThrow("disconnected");
+  });
 });

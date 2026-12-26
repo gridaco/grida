@@ -21,7 +21,10 @@ const messages: AcpView["messages"] = [
   { id: "answer", role: "assistant", text: "Done", tools: [] },
 ];
 
-async function setup(initial: Partial<AcpView> = {}) {
+async function setup(
+  initial: Partial<AcpView> = {},
+  extras: Pick<AcpBridge, "window" | "searchPaths"> = {}
+) {
   let view: AcpView = {
     workspace: "/project",
     agents: [{ agent: "codex", available: true }],
@@ -43,6 +46,7 @@ async function setup(initial: Partial<AcpView> = {}) {
   root.render(
     <AcpChatPane
       bridge={{
+        ...extras,
         read: async () => view,
         subscribe(listener) {
           publish = listener;
@@ -366,4 +370,125 @@ it("never changes Claude permissions or overwrites text typed while Plan is bein
   expect(dispatch.mock.calls.filter(([a]) => a.type === "plan")).toHaveLength(
     1
   );
+});
+
+const pathOptions = page.getByRole("listbox", { name: "Workspace paths" });
+type PathLookup = NonNullable<AcpBridge["searchPaths"]>;
+
+it.each(["workspace", "chat"] as const)(
+  "inserts a relative workspace path without sending from the %s window",
+  async (role) => {
+    const searchPaths = vi.fn<PathLookup>(async () => [
+      { path: "a/index.ts", kind: "file" },
+      { path: "docs old/index.ts", kind: "file" },
+    ]);
+    const { dispatch, container } = await setup(
+      { draft: "Restored @old" },
+      {
+        searchPaths,
+        window:
+          role === "workspace"
+            ? {
+                role,
+                popOut: async () => {},
+                poppedOut: async () => false,
+                onPoppedOut: () => () => {},
+              }
+            : { role, returnToMainWindow: async () => {} },
+      }
+    );
+    container.style.display = "flex";
+    container.style.flexDirection = "column";
+    await input.fill("Review @ind");
+    await expect.element(pathOptions).toBeVisible();
+    expect(searchPaths).toHaveBeenCalledExactlyOnceWith("current", "ind");
+    expect(pathOptions.getByRole("option").elements()).toHaveLength(2);
+    await expect.element(pathOptions.getByText("docs old")).toBeVisible();
+    await userEvent.keyboard("{ArrowDown}{Tab}");
+    await expect.element(input).toHaveValue('Review "./docs old/index.ts" ');
+    await expect.element(pathOptions).not.toBeInTheDocument();
+    expect(
+      dispatch.mock.calls.every(([action]) => action.type === "draft")
+    ).toBe(true);
+    await userEvent.keyboard("please{Enter}");
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "send",
+      chatId: "current",
+      text: 'Review "./docs old/index.ts" please',
+    });
+  }
+);
+
+it("completes only the workspace path at the caret with one undo step", async () => {
+  await setup(
+    { draft: "Check  tomorrow" },
+    {
+      searchPaths: async () => [
+        { path: "src", kind: "directory" },
+        { path: "../src", kind: "directory" },
+      ],
+    }
+  );
+  const field = input.element() as HTMLTextAreaElement;
+  field.setSelectionRange(6, 6);
+  await userEvent.keyboard("@src");
+  await pathOptions.getByRole("option").click();
+  await expect.element(input).toHaveValue("Check ./src/ tomorrow");
+  document.execCommand("undo");
+  await expect.element(input).toHaveValue("Check @src tomorrow");
+});
+
+it("discards stale workspace paths and dismisses before sending", async () => {
+  const first = Promise.withResolvers<Awaited<ReturnType<PathLookup>>>();
+  const searchPaths = vi.fn<PathLookup>(async () => [
+    { path: "new.ts", kind: "file" },
+  ]);
+  searchPaths.mockImplementationOnce(() => first.promise);
+  const { dispatch } = await setup({}, { searchPaths });
+  await input.fill("Review @old");
+  await expect.poll(() => searchPaths.mock.calls.length).toBe(1);
+  await userEvent.keyboard("{Enter}");
+  await input.fill("Review @new");
+  await expect.element(pathOptions.getByText("new.ts")).toBeVisible();
+  first.resolve([{ path: "old.ts", kind: "file" }]);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(pathOptions).not.toBeInTheDocument();
+  await expect.element(input).toHaveValue("Review @new");
+  expect(dispatch.mock.calls.every(([action]) => action.type === "draft")).toBe(
+    true
+  );
+  await userEvent.keyboard("{Enter}");
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "send",
+    chatId: "current",
+    text: "Review @new",
+  });
+});
+
+it("clears the current editor selection and keeps the saved selection on its message", async () => {
+  const { dispatch, update } = await setup({
+    draft: "Keep this",
+    selectionLabel: "Current layer",
+    messages: [
+      {
+        id: "q",
+        role: "user",
+        text: "Inspect",
+        selectionLabel: "Saved layer",
+        tools: [],
+      },
+    ],
+  });
+  const clear = page.getByRole("button", { name: "Clear selection" });
+  await expect.element(page.getByText("Current layer")).toBeVisible();
+  await clear.click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "clearSelection",
+    chatId: "current",
+  });
+  update({ selectionLabel: undefined });
+  await expect.element(clear).not.toBeInTheDocument();
+  await expect.element(page.getByText("Saved layer")).toBeVisible();
+  await expect.element(input).toHaveValue("Keep this");
+  await expect.element(input).toHaveFocus();
 });

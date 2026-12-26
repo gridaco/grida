@@ -20,6 +20,7 @@ export type AcpMessage = {
   role: "user" | "assistant";
   text: string;
   tools: AcpTool[];
+  selectionLabel?: string;
   createdAtMs?: number;
   completedAtMs?: number;
   stopped?: boolean;
@@ -42,6 +43,7 @@ export type AcpView = {
   messages: AcpMessage[];
   status: "idle" | "connecting" | "running" | "stopping" | "uncertain";
   error?: string;
+  selectionLabel?: string;
   permissions: AcpPermission[];
   models?: AcpModels;
   effort?: AcpModels;
@@ -64,6 +66,7 @@ export type AcpAction =
       text?: string;
       command?: boolean;
     }
+  | { type: "clearSelection"; chatId: string }
   | { type: "prepare"; chatId: string }
   | { type: "model" | "effort" | "speed" | "plan"; chatId: string; id: string }
   | { type: "rename"; id: string; title: string }
@@ -72,6 +75,20 @@ export type AcpAction =
   | { type: "answer"; id: string; option: string }
   | { type: "stop" | "refresh" };
 export type AcpBridge = {
+  /** Only the workspace can create a chat window. Its peer can only return. */
+  window?:
+    | {
+        role: "workspace";
+        popOut(chatId: string): Promise<void>;
+        poppedOut(): Promise<boolean>;
+        onPoppedOut(fn: (value: boolean) => void): () => void;
+      }
+    | { role: "chat"; returnToMainWindow(): Promise<void> };
+  /** Up to eight workspace-relative names. Never returns file contents. */
+  searchPaths?(
+    chatId: string,
+    query: string
+  ): Promise<import("@grida/desktop-bridge").WorkspacePathMatch[]>;
   read(): Promise<AcpView>;
   subscribe(fn: (view: AcpView) => void): () => void;
   dispatch(action: AcpAction): Promise<void>;

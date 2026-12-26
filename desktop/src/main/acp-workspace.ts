@@ -10,6 +10,10 @@ import { basename } from "node:path";
 import type { AcpAction, AcpAgent, AcpMessage, AcpView } from "../acp-contract";
 import { ClientError, LoginRequired, type AcpClientEvent } from "./acp-client";
 import { AcpProcess, type AcpInstall } from "./acp-process";
+import { AcpDesktopTools } from "./acp-desktop-tools";
+import type { AcpExtensions } from "./acp-extensions";
+import type { AcpSelectionHost } from "./acp-selection-host";
+import type { DesktopBrowserToolLease } from "./desktop-browser-tools";
 
 type Chat = {
   id: string;
@@ -31,6 +35,9 @@ type Host = {
   displayName?: string;
   bundle: string;
   file: string;
+  selection?: AcpSelectionHost;
+  browser?: () => DesktopBrowserToolLease | undefined;
+  extensions?: () => Promise<AcpExtensions.Grant | undefined>;
   check: () => Promise<void>;
   publish: (value: AcpView) => void;
 };
@@ -69,6 +76,8 @@ function validMessage(message: AcpMessage) {
     (message.role === "user" || message.role === "assistant") &&
     typeof message.id === "string" &&
     typeof message.text === "string" &&
+    (message.selectionLabel === undefined ||
+      typeof message.selectionLabel === "string") &&
     validTime(message.createdAtMs) &&
     validTime(message.completedAtMs) &&
     (message.stopped === undefined || typeof message.stopped === "boolean") &&
@@ -133,6 +142,9 @@ export class AcpWorkspace {
   private agents: AcpView["agents"];
   private readonly installations = new Map<AcpAgent, AcpInstall>();
   private connection?: ReturnType<typeof AcpProcess.launch>;
+  private desktop?: AcpDesktopTools;
+  private lifetime?: AbortController;
+  private readonly reviews = new Map<string, (allow: boolean) => void>();
   private retired = Promise.resolve(true);
   private generation = 0;
   private status: AcpView["status"] = "idle";
@@ -161,6 +173,47 @@ export class AcpWorkspace {
         blank(this.agents.find((a) => a.available)?.agent ?? "codex")
       );
     if (this.chat.outstanding) this.status = "uncertain";
+  }
+
+  get selection() {
+    return this.host.selection;
+  }
+  selectionChanged() {
+    this.publish(false);
+  }
+
+  detachProject() {
+    this.selection?.reset();
+    this.desktop?.detach();
+    this.lifetime?.abort();
+    this.selectionChanged();
+  }
+
+  private review(title: string, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted || this.status !== "running" || this.reviews.size >= 8)
+      return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const id = "grida-" + randomUUID();
+      const finish = (allow: boolean) => {
+        signal.removeEventListener("abort", cancel);
+        this.reviews.delete(id);
+        this.permissions = this.permissions.filter((p) => p.id !== id);
+        this.publish();
+        resolve(allow && !signal.aborted);
+      };
+      const cancel = () => finish(false);
+      this.reviews.set(id, finish);
+      this.permissions.push({
+        id,
+        title,
+        options: [
+          { id: "allow", label: "Allow once", kind: "allow_once" },
+          { id: "deny", label: "Decline", kind: "reject_once" },
+        ],
+      });
+      signal.addEventListener("abort", cancel, { once: true });
+      this.publish();
+    });
   }
 
   private get chat() {
@@ -212,6 +265,11 @@ export class AcpWorkspace {
       status: this.status,
       error: this.error,
       permissions: this.permissions,
+      selectionLabel:
+        this.plan?.selected === "plan" ||
+        this.connection?.client.hasMcpTools === false
+          ? undefined
+          : this.selection?.label,
       models: this.models,
       effort: this.effort,
       speed: this.speed,
@@ -284,7 +342,16 @@ export class AcpWorkspace {
     ]);
   }
 
+  private endTurn() {
+    this.desktop?.end();
+    this.lifetime?.abort();
+    this.lifetime = undefined;
+  }
   private disconnect() {
+    this.endTurn();
+    const desktop = this.desktop;
+    this.desktop = undefined;
+    desktop?.detach();
     const previous = this.connection;
     this.connection = undefined;
     this.permissions = [];
@@ -296,7 +363,12 @@ export class AcpWorkspace {
     this.commands = undefined;
     this.cursors.clear();
     this.sessionId = undefined;
-    if (previous) this.retired = previous.close().catch(() => false);
+    if (previous)
+      this.retired = previous
+        .close()
+        .catch(() => false)
+        .finally(() => desktop?.close());
+    else desktop?.close();
   }
   private receive(event: AcpClientEvent, revision: number) {
     if (this.closed || revision !== this.generation) return;
@@ -392,6 +464,11 @@ export class AcpWorkspace {
       void this.start(chat, this.generation, action.text);
       return;
     }
+    if (action.type === "clearSelection") {
+      if (action.chatId !== chat.id) throw new Error("Inactive chat");
+      this.selection?.clear();
+      return;
+    }
     if (action.type === "stop") {
       if (this.status === "connecting" || this.preparing) {
         this.generation++;
@@ -401,6 +478,7 @@ export class AcpWorkspace {
         this.publish();
       } else if (this.status === "running") {
         this.status = "stopping";
+        this.endTurn();
         this.publish();
         await this.connection?.client.cancel();
       }
@@ -418,7 +496,12 @@ export class AcpWorkspace {
         !this.permissions.some((p) => p.id === action.id)
       )
         throw new Error("Approval expired");
-      owner.client.answer(action.id, action.option);
+      const review = this.reviews.get(action.id);
+      if (review) {
+        if (action.option !== "allow" && action.option !== "deny")
+          throw new Error("Invalid choice");
+        review(action.option === "allow");
+      } else owner.client.answer(action.id, action.option);
       return;
     }
     if (
@@ -574,14 +657,34 @@ export class AcpWorkspace {
         throw new ClientError(
           "The agent is unavailable. Check the installation and refresh."
         );
-      const owner: ReturnType<typeof AcpProcess.launch> = AcpProcess.launch(
-        install,
-        this.host.bundle,
-        this.host.root,
-        (event) => {
-          if (this.connection === owner) this.receive(event, revision);
+      const extensions = await this.host.extensions?.();
+      let owner: ReturnType<typeof AcpProcess.launch>;
+      try {
+        if (this.host.extensions) await this.host.check();
+        if (!current()) {
+          extensions?.close();
+          return;
         }
-      );
+        this.desktop = new AcpDesktopTools(
+          this.host,
+          extensions,
+          (title, signal) => this.review(title, signal)
+        );
+        owner = AcpProcess.launch(
+          install,
+          this.host.bundle,
+          this.host.root,
+          (event) => {
+            if (this.connection === owner) this.receive(event, revision);
+          },
+          undefined,
+          extensions
+        );
+      } catch (error) {
+        extensions?.close();
+        if (current()) this.desktop = undefined;
+        throw error;
+      }
       this.connection = owner;
       chat.forkBefore = [];
       const history = chat.messages
@@ -590,7 +693,8 @@ export class AcpWorkspace {
       const session = await owner.client.start(
         this.host.root,
         chat.peer,
-        history
+        history,
+        ...(this.desktop.tools.length ? [this.desktop] : [])
       );
       if (!current() || this.connection !== owner) return;
       this.sessionId = session;
@@ -716,13 +820,37 @@ export class AcpWorkspace {
   // not be resumable until the provider has accepted its first turn.
   private async start(chat: Chat, revision: number, text?: string) {
     const current = () => !this.closed && revision === this.generation;
+    const lifetime = new AbortController();
+    this.lifetime = lifetime;
     try {
+      const withSelection = text !== undefined && this.view().selectionLabel;
+      const capture = withSelection
+        ? await this.selection?.capture(lifetime.signal)
+        : undefined;
+      if (!current()) return;
+      if (withSelection && !capture)
+        throw new ClientError(
+          "The selection changed. Check it before sending."
+        );
       await this.connect(chat, current);
       if (!current() || !this.connection) return;
       if (text === undefined) {
         this.models ??= { selected: "", options: [] };
         return;
       }
+      if (
+        capture &&
+        (!this.connection.client.hasMcpTools || lifetime.signal.aborted)
+      )
+        throw new ClientError(
+          "The selection is unavailable. Check it before sending."
+        );
+      if (this.connection.client.hasMcpTools)
+        this.desktop?.begin(
+          lifetime.signal,
+          this.plan?.selected === "plan",
+          capture
+        );
       const previousSession = chat.peer;
       chat.peer = this.sessionId;
       // Record the handoff before sending. An unfinished dispatch can only
@@ -735,7 +863,14 @@ export class AcpWorkspace {
       const userId = randomUUID();
       const createdAtMs = chat.updatedAtMs;
       chat.messages.push(
-        { id: userId, role: "user", text, tools: [], createdAtMs },
+        {
+          id: userId,
+          role: "user",
+          text,
+          tools: [],
+          createdAtMs,
+          ...(capture?.label && { selectionLabel: capture.label }),
+        },
         {
           id: randomUUID(),
           role: "assistant",
@@ -792,6 +927,7 @@ export class AcpWorkspace {
       }
     } finally {
       if (current()) {
+        this.endTurn();
         this.permissions = [];
         this.preparing = false;
         this.status = chat.outstanding ? "uncertain" : "idle";
@@ -804,6 +940,7 @@ export class AcpWorkspace {
   close() {
     if (!this.closed) {
       this.closed = true;
+      this.selection?.reset();
       this.generation++;
       clearTimeout(this.timer);
       this.disconnect();

@@ -11,7 +11,10 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function setup(initial: Partial<AcpView> = {}) {
+function setup(
+  initial: Partial<AcpView> = {},
+  placement?: AcpBridge["window"]
+) {
   const view: AcpView = {
     workspace: "/project",
     agents: [
@@ -30,6 +33,7 @@ function setup(initial: Partial<AcpView> = {}) {
   const dispatch = vi.fn<AcpBridge["dispatch"]>(async () => {});
   let update!: (view: AcpView) => void;
   const bridge: AcpBridge = {
+    window: placement,
     read: async () => view,
     subscribe(listener) {
       update = listener;
@@ -806,4 +810,127 @@ it("keeps the new chat heading stable while typing a command and respects an exp
   await expect
     .element(page.getByText("Review this branch", { exact: true }))
     .toBeVisible();
+});
+
+it("pops out an unsent or running local chat without resending or stopping it", async () => {
+  const popOut = vi.fn<(chatId: string) => Promise<void>>(async () => {});
+  const { dispatch, update } = setup(
+    {
+      draft: "Unsent",
+      chats: [{ id: "current", title: "Current", agent: "codex" }],
+    },
+    {
+      role: "workspace",
+      popOut,
+      poppedOut: async () => false,
+      onPoppedOut: () => () => {},
+    }
+  );
+  await button("Pop out chat").click();
+  expect(popOut).toHaveBeenCalledExactlyOnceWith("current");
+  await expect.element(input).toHaveValue("Unsent");
+  await button("Chat options").click();
+  await menu("Pop out chat").click();
+  expect(popOut).toHaveBeenCalledTimes(2);
+  update({
+    status: "running",
+    messages: [request, { ...response, completedAtMs: undefined }],
+    permissions: [
+      {
+        id: "pending",
+        title: "Check access?",
+        options: [{ id: "yes", kind: "allow_once", label: "Allow access" }],
+      },
+    ],
+  });
+  await expect.element(button("Allow access")).toBeVisible();
+  await button("Pop out chat").click();
+  expect(popOut).toHaveBeenCalledTimes(3);
+  expect(dispatch).not.toHaveBeenCalled();
+  update({ draft: "x".repeat(65_537) });
+  await expect.element(button("Pop out chat")).toBeDisabled();
+});
+
+it("keeps a failed pop-out in the workspace with its existing draft", async () => {
+  const popOut = vi.fn<(chatId: string) => Promise<void>>(async () => {
+    throw new Error("Failed to load");
+  });
+  const { dispatch } = setup(
+    { draft: "Keep this" },
+    {
+      role: "workspace",
+      popOut,
+      poppedOut: async () => false,
+      onPoppedOut: () => () => {},
+    }
+  );
+  await button("Pop out chat").click();
+  await expect.element(button("Pop out chat")).toBeEnabled();
+  await expect.element(input).toHaveValue("Keep this");
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("keeps streaming, approvals, history and drafts available in the detached chat until return", async () => {
+  const returnToMainWindow = vi.fn<() => Promise<void>>(async () => {});
+  const { container, dispatch, update } = setup(
+    {
+      workspace: "Project",
+      draft: "Next",
+      status: "running",
+      messages: [
+        request,
+        {
+          ...response,
+          text: "Working on the docs",
+          completedAtMs: undefined,
+          tools: [],
+        },
+      ],
+      permissions: [
+        {
+          id: "review",
+          title: "Check access?",
+          options: [{ id: "yes", kind: "allow_once", label: "Allow access" }],
+        },
+      ],
+    },
+    { role: "chat", returnToMainWindow }
+  );
+  container.style.display = "flex";
+  container.style.flexDirection = "column";
+  await expect.element(button("Return to main window")).toBeEnabled();
+  await expect
+    .element(page.getByRole("heading", { name: "Project" }))
+    .toBeVisible();
+  await expect.element(button("Pop out chat")).not.toBeInTheDocument();
+  await expect.element(input).toHaveValue("Next");
+  await button("Allow access").click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "answer",
+    id: "review",
+    option: "yes",
+  });
+  update({ status: "idle", messages: [request, response], permissions: [] });
+  await expect.element(page.getByText("Found it.")).toBeVisible();
+  await button("Open chat list").click();
+  await chatList.getByRole("option", { name: "Earlier project" }).click();
+  expect(dispatch).toHaveBeenLastCalledWith({ type: "open", id: "old" });
+  update({
+    status: "idle",
+    chatId: "old",
+    agent: "claude",
+    messages: [],
+    permissions: [],
+    draft: "Earlier draft",
+  });
+  await expect.element(input).toHaveValue("Earlier draft");
+  await input.fill("Revised");
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "draft",
+    chatId: "old",
+    text: "Revised",
+  });
+  await button("Return to main window").click();
+  expect(returnToMainWindow).toHaveBeenCalledOnce();
+  expect(dispatch).toHaveBeenCalledTimes(3);
 });

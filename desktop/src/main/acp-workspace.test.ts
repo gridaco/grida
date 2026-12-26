@@ -19,6 +19,9 @@ import {
   type AcpClientEvent,
 } from "./acp-client";
 import { AcpProcess } from "./acp-process";
+import type { AcpSelectionHost } from "./acp-selection-host";
+import type { AcpExtensions } from "./acp-extensions";
+import type { DesktopBrowserToolLease } from "./desktop-browser-tools";
 import { AcpWorkspace } from "./acp-workspace";
 
 vi.mock("./acp-process", () => ({
@@ -50,6 +53,7 @@ function agent() {
       },
     });
   const client = {
+    hasMcpTools: true,
     canFork: true,
     fork: vi.fn<AcpClient["fork"]>().mockResolvedValue("branch"),
     start: vi.fn<AcpClient["start"]>(async (_cwd, resume) => {
@@ -1157,4 +1161,102 @@ it("allows only a collaboration choice offered by the current agent and clears i
   await w.dispatch({ type: "select", agent: "claude" });
   expect(w.view().plan).toBeUndefined();
   expect(peer.prompt).not.toHaveBeenCalled();
+});
+
+describe("Workspace-owned desktop tools", () => {
+  it("shares active approvals between chat presentations and cancels them on Stop", async () => {
+    const { host } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    const invoke = vi.fn<DesktopBrowserToolLease["invoke"]>(async () => ({
+      disposition: "dispatched_verified",
+      data: { title: "test" },
+    }));
+    const lease = { ready: () => true, invoke, close: vi.fn<() => void>() };
+    const workspace = new AcpWorkspace({ ...host, browser: () => lease });
+    onTestFinished(async () => {
+      await workspace.close();
+    });
+    await send(workspace, "open the sample");
+    const tools = peer.start.mock.calls[0][3]!;
+    const show = () =>
+      tools.call(
+        "workbench_show",
+        { target: { kind: "url", url: "https://example.org/?query=private" } },
+        new AbortController().signal
+      );
+    const pending = show();
+    await setImmediate();
+    const first = workspace.view().permissions[0];
+    expect(first.title).toBe("Open https://example.org in Grida?");
+    expect(invoke).not.toHaveBeenCalled();
+    await expect(
+      workspace.dispatch({ type: "answer", id: first.id, option: "always" })
+    ).rejects.toThrow("Invalid choice");
+    await workspace.dispatch({ type: "answer", id: first.id, option: "allow" });
+    expect((await pending).isError).toBe(false);
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(peer.answer).not.toHaveBeenCalled();
+    const next = show();
+    await setImmediate();
+    const second = workspace.view().permissions[0];
+    expect(second.id).not.toEqual(first.id);
+    await workspace.dispatch({ type: "stop" });
+    expect(workspace.view().permissions).toHaveLength(0);
+    expect((await next).isError).toBe(true);
+    await expect(
+      workspace.dispatch({ type: "answer", id: second.id, option: "allow" })
+    ).rejects.toThrow("Approval expired");
+    expect(invoke).toHaveBeenCalledOnce();
+    turn.resolve("cancelled");
+    await setImmediate();
+    expect(lease.close).toHaveBeenCalledOnce();
+  });
+
+  it("does not launch a process with a late command grant after stop", async () => {
+    const { host, launch } = fixture();
+    const grant = Promise.withResolvers<AcpExtensions.Grant>();
+    const close = vi.fn<() => void>();
+    const workspace = new AcpWorkspace({
+      ...host,
+      extensions: () => grant.promise,
+    });
+    onTestFinished(async () => {
+      await workspace.close();
+    });
+    await send(workspace, "use a skill");
+    await workspace.dispatch({ type: "stop" });
+    grant.resolve({ tools: [], close });
+    await setImmediate();
+    expect(launch).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    expect(workspace.view()).toMatchObject({
+      draft: "use a skill",
+      status: "idle",
+    });
+  });
+
+  it("retains the draft and avoids a prompt when the attached selection disappears", async () => {
+    const { host, launch } = fixture();
+    const selection = {
+      label: "Rectangle",
+      capture: vi.fn<AcpSelectionHost["capture"]>(async () => undefined),
+      reset: vi.fn<() => void>(),
+    };
+    const workspace = new AcpWorkspace({
+      ...host,
+      selection: selection as unknown as AcpSelectionHost,
+    });
+    onTestFinished(async () => {
+      await workspace.close();
+    });
+    await send(workspace, "update this");
+    expect(launch).not.toHaveBeenCalled();
+    expect(workspace.view()).toMatchObject({
+      status: "idle",
+      draft: "update this",
+      messages: [],
+      error: expect.stringContaining("selection changed"),
+    });
+  });
 });

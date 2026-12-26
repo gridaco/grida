@@ -655,6 +655,29 @@ Stable loads `https://grida.co` and registers `grida://`. Insiders and both
 source launches load `http://localhost:3000` and register `grida-dev://`.
 A disposable launch inherits those settings from its build.
 
+### Local agent development app
+
+On Apple silicon Macs, run `pnpm --dir desktop dev:acp` from a source
+checkout. This standalone launch builds the bundled workbench, adapters and
+local extensions. Use `--build-only` to prepare the bundle or `--no-build`
+to reopen it. Quit the previous instance before testing a rebuild. No editor
+development server is required.
+
+Choose a locally installed, signed-in Claude or Codex in the composer.
+Use **File → Open Folder** to select a trusted project. Type `@` and part
+of a filename to insert a project path. Pop out the chat to keep working in
+the editor. The conversation follows the window, including its draft, tool
+requests and Stop button. An SVG selection captured on Send can receive
+undoable, unsaved edits. Fork and rewind affect conversations only.
+
+The project window owns editor and browser access. Main registers scoped
+MCP tools for the session. A local agent uses its own account, permission
+policy and command runner. Available bundled commands include FX, Film and
+Python. This profile has no Grida provider grant or shared Python installer.
+The launcher keeps its browser profile and plaintext chat history under
+`~/Library/Application Support/Grida ACP Dev`. Local agents can also retain
+their own history. Use the standard launches above for Grida's native agent.
+
 ## Testing
 
 ```bash

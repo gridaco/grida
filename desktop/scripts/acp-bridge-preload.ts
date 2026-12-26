@@ -1,0 +1,53 @@
+import { contextBridge, ipcRenderer } from "electron";
+import type { AcpBridge, AcpView } from "../src/acp-contract";
+import { isBundledRendererUrl } from "../src/main/bundled-renderer-origin";
+
+function listen<T>(channel: string, callback: (value: T) => void) {
+  const listener = (_: unknown, value: T) => callback(value);
+  ipcRenderer.on(channel, listener);
+  return () => {
+    ipcRenderer.removeListener(channel, listener);
+  };
+}
+
+/** Keep Electron objects and raw IPC out of both isolated worlds. */
+export function exposeChat(role: "workspace" | "chat") {
+  const url = new URL(location.href);
+  if (
+    !process.isMainFrame ||
+    !isBundledRendererUrl(url) ||
+    url.pathname !== "/desktop/workspace" ||
+    url.hash
+  )
+    return false;
+  const valid =
+    role === "workspace"
+      ? /^\?id=[0-9a-f]{16}$/.test(url.search)
+      : /^\?chat-window=1&launch=[0-9a-f-]{36}&id=[0-9a-f]{16}$/.test(
+          url.search
+        );
+  if (!valid) return false;
+
+  const bridge: AcpBridge = {
+    read: () => ipcRenderer.invoke("acp:read"),
+    searchPaths: (chatId, query) =>
+      ipcRenderer.invoke("acp:search-paths", chatId, query),
+    dispatch: (action) => ipcRenderer.invoke("acp:dispatch", action),
+    subscribe: (callback) => listen<AcpView>("acp:view", callback),
+    window:
+      role === "workspace"
+        ? {
+            role,
+            popOut: (chatId) => ipcRenderer.invoke("acp:pop-out", chatId),
+            poppedOut: () => ipcRenderer.invoke("acp:window-state"),
+            onPoppedOut: (callback) =>
+              listen<boolean>("acp:window-state", callback),
+          }
+        : {
+            role,
+            returnToMainWindow: () => ipcRenderer.invoke("acp:return"),
+          },
+  };
+  contextBridge.exposeInMainWorld("gridaAcpDev", bridge);
+  return true;
+}

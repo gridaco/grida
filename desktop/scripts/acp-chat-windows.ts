@@ -1,0 +1,206 @@
+import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
+import type { AcpAction, AcpView } from "../src/acp-contract";
+import type { WorkspacePathMatch } from "@grida/desktop-bridge";
+
+type Endpoint = { window: BrowserWindow; url: string };
+type ChatWindow = Endpoint & {
+  opening?: {
+    resolve(): void;
+    reject(reason: Error): void;
+    timer: ReturnType<typeof setTimeout>;
+  };
+};
+type Chat = {
+  view(): AcpView;
+  dispatch(action: AcpAction): Promise<void>;
+};
+
+function available({ window, url }: Endpoint) {
+  return (
+    !window.isDestroyed() &&
+    !window.webContents.isDestroyed() &&
+    window.webContents.getURL() === url &&
+    window.webContents.mainFrame.url === url
+  );
+}
+
+function from(event: IpcMainInvokeEvent, endpoint: Endpoint) {
+  return (
+    available(endpoint) &&
+    event.sender === endpoint.window.webContents &&
+    event.senderFrame !== null &&
+    event.senderFrame === event.sender.mainFrame &&
+    event.senderFrame.url === endpoint.url
+  );
+}
+
+function focus(window: BrowserWindow) {
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+/** A single AcpWorkspace outlives both renderers. Only its current presentation
+ * may write. Pop-out never reopens a session or replays a draft or approval. */
+export class AcpChatWindows {
+  private popup?: ChatWindow;
+  private disposed = false;
+  private lookup?: AbortController;
+
+  constructor(
+    private readonly workspace: Endpoint,
+    private readonly chat: Chat,
+    private readonly create: () => Endpoint,
+    private readonly search: (
+      query: string,
+      signal: AbortSignal
+    ) => Promise<WorkspacePathMatch[]>
+  ) {}
+
+  private check(event: IpcMainInvokeEvent, endpoint: Endpoint) {
+    if (this.disposed || !available(this.workspace) || !from(event, endpoint))
+      throw new Error("Inactive chat window");
+  }
+
+  poppedOut(event: IpcMainInvokeEvent) {
+    this.check(event, this.workspace);
+    return !!this.popup && !this.popup.opening;
+  }
+
+  read(event: IpcMainInvokeEvent) {
+    const popup = this.popup;
+    if (
+      !popup ||
+      (popup.opening && event.sender === this.workspace.window.webContents)
+    ) {
+      this.check(event, this.workspace);
+    } else {
+      this.check(event, popup);
+      // First read follows subscription in the new renderer. Delay the transfer
+      // until it has loaded, and abort it if the workspace is revoked first.
+      if (popup.opening) {
+        const opening = popup.opening;
+        popup.opening = undefined;
+        clearTimeout(opening.timer);
+        this.workspace.window.webContents.send("acp:window-state", true);
+        focus(popup.window);
+        opening.resolve();
+      }
+    }
+    return this.chat.view();
+  }
+
+  dispatch(event: IpcMainInvokeEvent, action: AcpAction) {
+    if (this.popup?.opening) throw new Error("Chat is moving");
+    this.check(event, this.popup ?? this.workspace);
+    return this.chat.dispatch(action);
+  }
+
+  /** Search only names inside the captured workspace. A late result cannot
+   * cross into a new window, chat or document, even on the same root. */
+  async searchPaths(event: IpcMainInvokeEvent, chatId: string, query: string) {
+    const verify = () => {
+      if (this.popup?.opening) throw new Error("Chat is moving");
+      this.check(event, this.popup ?? this.workspace);
+      if (this.chat.view().chatId !== chatId) throw new Error("Inactive chat");
+    };
+    verify();
+    if (
+      typeof query !== "string" ||
+      Buffer.byteLength(query) > 4096 ||
+      !query.trim() ||
+      /\p{Cc}/u.test(query)
+    )
+      throw new Error("Invalid search");
+    this.lookup?.abort();
+    const request = (this.lookup = new AbortController());
+    try {
+      const matches = await this.search(query, request.signal);
+      request.signal.throwIfAborted();
+      verify();
+      return matches;
+    } finally {
+      if (this.lookup === request) this.lookup = undefined;
+    }
+  }
+
+  publish(view: AcpView) {
+    if (this.disposed || !available(this.workspace)) return;
+    const owner =
+      this.popup && !this.popup.opening ? this.popup : this.workspace;
+    if (available(owner)) owner.window.webContents.send("acp:view", view);
+  }
+
+  async popOut(event: IpcMainInvokeEvent, chatId: string) {
+    this.check(event, this.workspace);
+    if (this.chat.view().chatId !== chatId) throw new Error("Inactive chat");
+    if (this.popup) {
+      if (!this.popup.opening && available(this.popup))
+        focus(this.popup.window);
+      return;
+    }
+    this.lookup?.abort();
+    const popup: ChatWindow = this.create();
+    this.popup = popup;
+    const { window, url } = popup;
+    const contents = window.webContents;
+    const close = () => this.release(popup);
+    const opened = new Promise<void>((resolve, reject) => {
+      popup.opening = { resolve, reject, timer: setTimeout(close, 15_000) };
+    });
+    // This renderer has a single immutable route. It cannot create a guest,
+    // navigate into a different Desktop surface or select a workspace.
+    contents.setWindowOpenHandler(() => ({ action: "deny" }));
+    contents.on("will-navigate", (event) => event.preventDefault());
+    contents.on("will-redirect", (event) => event.preventDefault());
+    contents.on("did-start-navigation", (details) => {
+      if (details.isMainFrame && details.url !== url) close();
+    });
+    contents.on("did-navigate-in-page", (_event, next, main) => {
+      if (main && next !== url) close();
+    });
+    contents.once("render-process-gone", close);
+    contents.on("did-fail-load", (_event, _code, _reason, _url, main) => {
+      if (main) close();
+    });
+    window.once("closed", close);
+    void window.loadURL(url).catch(close);
+    return opened;
+  }
+
+  returnToMain(event: IpcMainInvokeEvent) {
+    const popup = this.popup;
+    if (!popup || popup.opening) throw new Error("Inactive chat window");
+    this.check(event, popup);
+    this.release(popup);
+  }
+
+  private release(popup: ChatWindow) {
+    if (this.popup !== popup) return;
+    this.lookup?.abort();
+    this.popup = undefined;
+    if (popup.opening) {
+      clearTimeout(popup.opening.timer);
+      popup.opening.reject(new Error("Could not open the chat window."));
+    }
+    if (!popup.window.isDestroyed()) popup.window.destroy();
+    if (this.disposed || !available(this.workspace)) return;
+    // The latest draft may still be inside the host's publish debounce.
+    this.workspace.window.webContents.send("acp:window-state", false);
+    this.publish(this.chat.view());
+    focus(this.workspace.window);
+  }
+
+  focus() {
+    if (this.disposed) return;
+    const owner =
+      this.popup && !this.popup.opening ? this.popup : this.workspace;
+    if (available(owner)) focus(owner.window);
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.lookup?.abort();
+    if (this.popup) this.release(this.popup);
+  }
+}
