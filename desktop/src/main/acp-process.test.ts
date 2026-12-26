@@ -2,6 +2,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -10,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { AcpProcess } from "./acp-process";
 
 // Never invoke a CLI or rely on the developer's installed agents. Every lookup
@@ -158,3 +159,92 @@ it.runIf(process.platform !== "darwin")(
     expect(p.discover()).toBeUndefined();
   }
 );
+
+describe.runIf(process.platform === "darwin")("local agent launch", () => {
+  it.each(["claude", "codex"] as const)(
+    "isolates %s previews, then delegates live permissions without inheriting host overrides",
+    async (agent) => {
+      const p = fixture();
+      const ownPath = join(p.root, "personal-bin");
+      mkdirSync(ownPath);
+      const receipt = join(p.workspace, "report.json");
+      p.file(join(p.root, "sibling.txt"));
+      const adapter = agent === "codex" ? p.adapter : p.claudeAdapter;
+      writeFileSync(
+        adapter,
+        `
+        import fs from "node:fs";
+        import path from "node:path";
+        import { spawn } from "node:child_process";
+        // Like both stock adapters, launch the CLI in our process group.
+        const cli = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+        const e = process.env;
+        const { PATH, CODEX_PATH, CLAUDE_CODE_EXECUTABLE, INITIAL_AGENT_MODE,
+          CODEX_ACP_EXTERNAL_SANDBOX, CLAUDE_CODE_RESTRICTED, GRIDA_TEST_PRIVATE } = e;
+        const report = {
+          pid: cli.pid,
+          paths: PATH.split(path.delimiter),
+          sibling: (() => { try { return fs.readFileSync("../sibling.txt","utf8"); } catch { return null; } })(),
+          overrides: { INITIAL_AGENT_MODE, CODEX_ACP_EXTERNAL_SANDBOX,
+            CLAUDE_CODE_RESTRICTED, GRIDA_TEST_PRIVATE },
+          cli: CODEX_PATH || CLAUDE_CODE_EXECUTABLE
+        };
+        fs.writeFileSync("report.json", JSON.stringify(report));
+        process.stdin.resume();
+      `
+      );
+      vi.stubEnv(
+        "PATH",
+        [p.workspace, ".", ownPath, p.bin, process.env.PATH].join(delimiter)
+      );
+      vi.stubEnv("CODEX_PATH", p.codex);
+      vi.stubEnv("CLAUDE_CODE_EXECUTABLE", p.claude);
+      for (const name of [
+        "INITIAL_AGENT_MODE",
+        "CODEX_ACP_EXTERNAL_SANDBOX",
+        "CLAUDE_CODE_RESTRICTED",
+        "GRIDA_TEST_PRIVATE",
+      ]) {
+        vi.stubEnv(name, "host-only");
+      }
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const install = AcpProcess.discover(agent, p.bundle, p.workspace)!;
+      for (const kind of ["preview", "session"] as const) {
+        const owner = AcpProcess.launch(
+          install,
+          p.bundle,
+          p.workspace,
+          () => {},
+          { kind }
+        );
+        let pid: number | undefined;
+        try {
+          const data = await vi.waitFor(
+            () => JSON.parse(readFileSync(receipt, "utf8")),
+            { timeout: 4000 }
+          );
+          expect(data.pid).toBeGreaterThan(0);
+          pid = data.pid;
+          expect(() => process.kill(data.pid, 0)).not.toThrow();
+          expect(data.cli).toEqual(p[agent]);
+          expect(data.overrides).toEqual({});
+          expect(data.sibling).toBe(
+            kind === "session" ? "inert test fixture" : null
+          );
+          expect(data.paths.includes(ownPath)).toBe(kind === "session");
+          expect(data.paths).not.toContain(p.workspace);
+          expect(data.paths).not.toContain(".");
+          rmSync(receipt);
+        } finally {
+          expect(await owner.close()).toBe(true);
+        }
+        expect(() => process.kill(pid!, 0)).toThrow(
+          expect.objectContaining({ code: "ESRCH" })
+        );
+      }
+    },
+    12000
+  );
+});

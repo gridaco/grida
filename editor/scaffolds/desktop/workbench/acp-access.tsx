@@ -47,14 +47,14 @@ function displayMode(option: Mode): Display {
         kind: "full_access",
         label: "Full access",
         description:
-          "Codex skips its approval prompts and sandbox. Grida’s project limits still apply.",
+          "Codex can work outside this project without a sandbox or approval prompts.",
       };
     case "bypassPermissions":
       return {
         kind: "full_access",
         label: "Full access",
         description:
-          "Claude bypasses its permission prompts. Grida’s project limits still apply.",
+          "Claude can work outside this project without asking first.",
       };
     case "read-only":
       return {
@@ -168,8 +168,8 @@ export function useAcpAccess(
           ? review.choice.description ||
             "Use this Codex permission profile for subsequent messages."
           : agent === "claude"
-            ? "Claude can edit files and run commands without asking you first."
-            : "Codex can edit files, run commands and use the network without its own sandbox or approval prompts.",
+            ? "Claude can read and edit files outside this project and run commands without asking first."
+            : "Codex can read and edit files outside this project, run commands and use the network without a sandbox or approval prompts.",
       }}
       onAnswer={(confirmed) => {
         setReview(undefined);

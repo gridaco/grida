@@ -375,7 +375,8 @@ export class AcpWorkspace {
         (event) => {
           if (this.probe === probe && event.type === "quota")
             quota = event.quota;
-        }
+        },
+        { kind: "preview" }
       );
       probe.owner = owner;
       const choices = await owner.client
@@ -955,9 +956,7 @@ export class AcpWorkspace {
           (event) => {
             if (this.connection === owner) this.receive(event, revision);
           },
-          undefined,
-          extensions,
-          { resumeId: chat.peer }
+          { kind: "session", extensions }
         );
       } catch (error) {
         extensions?.close();

@@ -93,7 +93,7 @@ export function AgentPermissionConfirmation({
               {sessionMode.description}
             </p>
             <p className="text-xs text-muted-foreground">
-              Grida’s project limits and tool approvals still apply.
+              Approval rules for Grida tools stay the same.
             </p>
           </>
         ) : (

@@ -15,12 +15,18 @@ async function smoke() {
   if (!install)
     throw new Error("Install the requested agent and build its adapter.");
   let output = "";
-  const handle = AcpProcess.launch(install, __dirname, folder, (event) => {
-    if (event.type === "text") output += event.text;
-    if (event.type === "permission") void handle.client.cancel();
-    if (event.type === "models")
-      console.info(agent, "model choices", event.models.options.length);
-  });
+  const handle = AcpProcess.launch(
+    install,
+    __dirname,
+    folder,
+    (event) => {
+      if (event.type === "text") output += event.text;
+      if (event.type === "permission") void handle.client.cancel();
+      if (event.type === "models")
+        console.info(agent, "model choices", event.models.options.length);
+    },
+    { kind: "session" }
+  );
   const deadline = setTimeout(() => void handle.close(), 90_000);
   try {
     await handle.client.start(folder);

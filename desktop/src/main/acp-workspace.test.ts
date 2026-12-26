@@ -1185,6 +1185,11 @@ describe("local model picker", () => {
       loadingModels: false,
       models: { selected: "a" },
     });
+    expect(launch.mock.calls.map((call) => call[4].kind)).toEqual([
+      "preview",
+      "preview",
+      "session",
+    ]);
     expect(launch.mock.calls.map(([i]) => i.agent)).toEqual([
       "codex",
       "claude",

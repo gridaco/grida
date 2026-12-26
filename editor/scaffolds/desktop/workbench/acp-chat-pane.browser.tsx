@@ -522,15 +522,25 @@ it.each(["codex", "claude"] as const)(
     const { dispatch, update } = setup({ agent, mode, draft: "Keep me" });
     const chooseFull = async () => {
       await button("Access: Auto").click();
-      await page.getByRole("button", { name: /^Full access/ }).click();
+      const full = page.getByRole("button", { name: /^Full access/ });
+      await expect.element(full).toHaveTextContent("outside this project");
+      await full.click();
       await expect
         .element(page.getByRole("alertdialog", { name: "Enable Full access?" }))
         .toBeVisible();
     };
     await chooseFull();
+    const dialog = page.getByRole("alertdialog");
     await expect
-      .element(page.getByText(/project limits and tool approvals/))
-      .toBeVisible();
+      .element(dialog)
+      .toHaveTextContent(
+        agent === "claude"
+          ? "Claude can read and edit files outside this project"
+          : "Codex can read and edit files outside this project"
+      );
+    await expect
+      .element(dialog)
+      .toHaveTextContent("Approval rules for Grida tools stay the same.");
     await button("Cancel").click();
     await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
     expect(dispatch).not.toHaveBeenCalled();

@@ -682,18 +682,18 @@ A gauge appears when only account data is available. Codex can report usage
 before the first message. Claude needs a live session with access to account
 usage. Grida hides unavailable readings and keeps them out of chat history.
 
-Both agents use their existing local sign-in. On macOS, use the signed
-native Claude CLI. Grida verifies the executable and starts it in
-[restricted mode](https://code.claude.com/docs/en/cli-reference#cli-flags)
-for the active session. Claude handles Keychain access itself. Grida
-doesn't read or pass tokens. If sign-in fails on the first message, the
-draft stays in the composer.
+Both agents use their existing local sign-in. Use the signed native Claude
+CLI on macOS. Grida verifies it before starting a session. Claude handles
+Keychain access itself. If sign-in fails on the first message, your draft
+stays in the composer.
 
-Claude can read and edit project files and use the Grida tools supplied
-to the session. The signed process runs separately from the adapter's
-project sandbox. It ignores local settings and external MCP configurations.
-Shell commands, WebFetch and Full access are unavailable in this mode.
-Previews and temporary branch checks stay inside the project sandbox.
+Work in a trusted folder. Automatic model discovery runs in a separate
+sandbox. Once you start or resume a session, each agent uses its own shell,
+settings and permissions through its adapter. Its commands, hooks and
+configured tools may have access outside the project. Grida keeps its own
+tool approvals and does not supply account tokens or select Full access.
+The development launcher uses the default agent configuration directories.
+It does not forward shell overrides for `CODEX_HOME` or `CLAUDE_CONFIG_DIR`.
 
 Use **File → Open Folder** to select a trusted project. Choose **+ → Files**
 to append up to eight project file references to a draft, or type `@` and
@@ -703,8 +703,8 @@ read the referenced paths in the project when you send the message.
 Use the access button next to **+** to change permissions for the current
 session. Each agent supplies its own choices. For example, **Ask for approval**
 lets Codex edit project files while Claude asks before making changes.
-When offered, **Full access** requires confirmation. Grida’s project limits and tool
-approvals still apply. Use **+ → Plan mode** or `/plan` to plan before
+When offered, **Full access** requires confirmation in the picker.
+Use **+ → Plan mode** or `/plan` to plan before
 making changes. Codex keeps its access setting while planning. For Claude,
 removing Plan restores the previous standard mode when available. Otherwise
 it returns to **Ask for approval**. It never restores Full access automatically.
@@ -716,8 +716,12 @@ rewind affect conversations only.
 
 The project window owns editor and browser access. Main registers scoped
 MCP tools for the session. A local agent uses its own account, permission
-policy and supported tools. Codex can run bundled FX, Film and Python
-commands. This profile has no Grida provider grant or shared Python installer.
+policy and supported tools. Both agents can run the bundled
+`grida-python`, `grida-fx` and `nothing` commands with their usual permissions.
+For example, ask for an animated film using local FX to resize a layer,
+Python to author the timeline and Nothing to check and export an MP4.
+This runs in the project folder. The development launcher has no connected
+Videos editor, Grida media provider grant or shared Python installer.
 The launcher keeps its browser profile and plaintext chat history under
 `~/Library/Application Support/Grida ACP Dev`. Local agents can also retain
 their own history. Use the standard launches above for Grida's native agent.

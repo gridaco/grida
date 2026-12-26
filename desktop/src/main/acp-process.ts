@@ -1,6 +1,5 @@
 // GRIDA-SEC-004 — Bind local launches to verified installations and a project.
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import type { Duplex } from "node:stream";
+import { spawn } from "node:child_process";
 import { ClaudeSession } from "./acp-claude-session";
 import {
   accessSync,
@@ -137,40 +136,16 @@ export namespace AcpProcess {
     }
   }
 
-  // The dev app has no provider service. The selected CLI uses its own
-  // configuration, credentials and OS networking. No Grida provider grants,
-  // renderer authority or host shell are delegated to the adapter.
-  export function launch(
-    install: AcpInstall,
-    bundle: string,
-    workspace: string,
-    onEvent: (event: AcpClientEvent) => void,
-    executable = process.execPath,
-    extensions?: AcpExtensions.Grant,
-    session?: { resumeId?: string }
+  // Automatic options discovery can start a CLI before the first send.
+  // Keep this short-lived process tree separate from a real agent session.
+  function previewArgs(
+    { agent, cli, adapter }: AcpInstall,
+    root: string,
+    runtime: string,
+    scratch: string
   ) {
-    const root = realpathSync.native(workspace);
-    const current = discover(install.agent, bundle, root);
-    if (!current || current.identity !== install.identity)
-      throw new ClientError(
-        "The installation changed before the agent started."
-      );
-    const { agent, cli, adapter } = current;
-    const signed =
-      agent === "claude" && session
-        ? lstatSync(root, { bigint: true })
-        : undefined;
-    const verification = signed ? new AbortController() : undefined;
-    let verifiedSession = false;
-    const programs =
-      extensions &&
-      AcpExtensions.programs(extensions, realpathSync.native(bundle), root);
     const home = realpathSync.native(homedir());
     const state = path.join(home, agents[agent].state);
-    const scratch = mkdtempSync(
-      path.join(realpathSync(tmpdir()), "grida-acp-")
-    );
-    const runtime = realpathSync(executable);
     const app = runtime.includes(".app/Contents/")
       ? runtime.slice(0, runtime.lastIndexOf(".app/Contents/") + 4)
       : runtime;
@@ -183,8 +158,6 @@ export namespace AcpProcess {
       ADAPTER: adapter,
       CONFIG: state + ".json",
     };
-    // Seatbelt covers the adapter and all descendants, including CLI probes.
-    // Live Claude queries use the separately verified restricted session below.
     const policy = [
       "(version 1)",
       "(allow default)",
@@ -201,18 +174,6 @@ export namespace AcpProcess {
       '(allow file-write* (require-all (subpath (param "ROOT")) (require-not (literal (param "ROOT")))))',
       '(deny file-write* (subpath (param "APP")) (literal (param "ADAPTER")) (literal (param "CLI")))',
     ];
-    // Only the private, pinned program projection is visible. The agent
-    // retains its existing shell, approvals and workspace restrictions.
-    const search =
-      "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin";
-    for (const [index, directory] of (programs?.runtimePaths ?? []).entries()) {
-      const key = "PROGRAMS" + index;
-      params[key] = directory;
-      policy.push(
-        '(allow file-read-data file-read* (subpath (param "' + key + '")))',
-        '(deny file-write* (subpath (param "' + key + '")))'
-      );
-    }
     // Keep session and sign-in writes available, but protect installed agent
     // extensions, other worktrees and the selected project's own metadata.
     const readOnly = [
@@ -240,24 +201,87 @@ export namespace AcpProcess {
       "-D",
       key + "=" + value,
     ]);
+    return [...args, "-p", policy.join("\n"), runtime, adapter];
+  }
+
+  const systemPath =
+    "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin";
+
+  // Preserve installed tool locations but never search the project, pnpm's
+  // dependency shims, or a relative directory for a command.
+  function sessionPath(root: string, bin?: string) {
+    const paths = new Set<string>();
+    if (bin) paths.add(bin);
+    for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+      if (!path.isAbsolute(dir) || dependency(dir) || inWorkspace(root, dir))
+        continue;
+      try {
+        const resolved = realpathSync.native(dir);
+        if (!dependency(resolved) && !inWorkspace(root, resolved))
+          paths.add(dir);
+      } catch {
+        // Ignore stale login PATH entries.
+      }
+    }
+    for (const dir of systemPath.split(path.delimiter)) paths.add(dir);
+    return [...paths].join(path.delimiter);
+  }
+
+  export function launch(
+    install: AcpInstall,
+    bundle: string,
+    workspace: string,
+    onEvent: (event: AcpClientEvent) => void,
+    options:
+      | { kind: "preview" }
+      | { kind: "session"; extensions?: AcpExtensions.Grant },
+    executable = process.execPath
+  ) {
+    const root = realpathSync.native(workspace);
+    const { agent } = install;
+    const current = discover(agent, bundle, root);
+    if (!current || current.identity !== install.identity)
+      throw new ClientError(
+        "The installation changed before the agent started."
+      );
+    const { cli, adapter } = current;
+    const live = options.kind === "session";
+    const signed =
+      live && agent === "claude"
+        ? lstatSync(root, { bigint: true })
+        : undefined;
+    const verification = signed ? new AbortController() : undefined;
+    const programs =
+      live && options.extensions
+        ? AcpExtensions.programs(
+            options.extensions,
+            realpathSync.native(bundle),
+            root
+          )
+        : undefined;
+    const runtime = realpathSync.native(executable);
+    const home = realpathSync.native(homedir());
+    const scratch = mkdtempSync(
+      path.join(realpathSync(tmpdir()), "grida-acp-")
+    );
+    // The stock adapter launches the installed CLI with its own policy.
+    // No host account grants, inherited credentials or permission overrides.
     const child = spawn(
-      "/usr/bin/sandbox-exec",
-      [...args, "-p", policy.join("\n"), runtime, adapter],
+      live ? runtime : "/usr/bin/sandbox-exec",
+      live ? [adapter] : previewArgs(current, root, runtime, scratch),
       {
-        stdio: signed
-          ? ["pipe", "pipe", "pipe", "pipe"]
-          : ["pipe", "pipe", "pipe"],
+        stdio: "pipe",
         cwd: root,
         detached: true,
         env: {
           HOME: home,
           USER: process.env.USER,
           LOGNAME: process.env.LOGNAME,
-          PATH: programs ? programs.bin + path.delimiter + search : search,
+          ...(live && { SHELL: process.env.SHELL }),
+          PATH: live ? sessionPath(root, programs?.bin) : systemPath,
           ...(programs && { GRIDA_FX_NETWORK: "off" }),
-          LANG: "en_US.UTF-8",
+          LANG: process.env.LANG,
           TMPDIR: scratch + "/",
-          // The Claude SDK otherwise opens the user's shared /tmp/claude-<uid>.
           ...(agent === "claude" && { CLAUDE_CODE_TMPDIR: scratch }),
           ELECTRON_RUN_AS_NODE: "1",
           [agents[agent].override]: cli,
@@ -265,38 +289,29 @@ export namespace AcpProcess {
         },
       }
     );
-    const stopClaude = signed
-      ? ClaudeSession.bind(child.stdio[3] as Duplex, {
-          cli,
-          root,
-          scratch,
-          resumeId: session?.resumeId,
-          current: () => {
-            if (!verifiedSession) return false;
-            const now = lstatSync(root, { bigint: true });
-            return (
-              now.dev === signed.dev &&
-              now.ino === signed.ino &&
-              realpathSync.native(root) === root &&
-              discover(agent, bundle, root)?.identity === current.identity
-            );
-          },
-        })
-      : undefined;
-    child.once("exit", () => stopClaude?.("SIGTERM"));
     const client = new AcpClient(
-      child as ChildProcessWithoutNullStreams,
+      child,
       agent,
       onEvent,
-      verification
+      signed && verification
         ? async () => {
             await ClaudeSession.verify(cli, verification.signal);
-            verifiedSession = !verification.signal.aborted;
+            const now = lstatSync(root, { bigint: true });
+            if (
+              now.dev !== signed.dev ||
+              now.ino !== signed.ino ||
+              realpathSync.native(root) !== root ||
+              discover(agent, bundle, root)?.identity !== current.identity
+            ) {
+              throw new ClientError(
+                "The project or Claude installation changed during startup."
+              );
+            }
           }
         : undefined
     );
     let closing: Promise<boolean> | undefined;
-    const signalAdapter = (name: NodeJS.Signals | 0) => {
+    const signal = (name: NodeJS.Signals | 0) => {
       if (!child.pid) return false;
       try {
         process.kill(-child.pid, name);
@@ -304,10 +319,6 @@ export namespace AcpProcess {
       } catch (e) {
         return (e as NodeJS.ErrnoException).code !== "ESRCH";
       }
-    };
-    const signal = (name: NodeJS.Signals | 0) => {
-      const live = stopClaude?.(name);
-      return signalAdapter(name) || !!live;
     };
     async function drain() {
       verification?.abort();

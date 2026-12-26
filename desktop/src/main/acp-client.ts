@@ -774,27 +774,6 @@ export class AcpClient {
     }
   }
 
-  // Match the signed CLI's restricted session in previews and live mode lists.
-  private sessionPolicy(copy = false) {
-    if (this.agent === "claude")
-      return {
-        _meta: {
-          claudeCode: {
-            options: {
-              // The adapter already copied the transcript. Its temporary query
-              // only confirms the new ID and must not start a second writer.
-              ...(copy && { persistSession: false }),
-              allowDangerouslySkipPermissions: false,
-              strictMcpConfig: true,
-              settingSources: [],
-              extraArgs: { restricted: null },
-            },
-          },
-        },
-      };
-    return {};
-  }
-
   /** A one-shot options request never opens a session or registers tools. */
   async preview(cwd: string, sessionId?: string) {
     if (this.started || this.closed)
@@ -814,7 +793,6 @@ export class AcpClient {
       )
         return;
       const result = await this.connection.agent.request(session.options, {
-        ...this.sessionPolicy(),
         cwd,
         ...(sessionId !== undefined && { sessionId }),
       });
@@ -872,7 +850,6 @@ export class AcpClient {
       let id: string;
       if (resumeId === undefined) {
         const result = await this.connection.agent.request(session.new, {
-          ...this.sessionPolicy(),
           cwd,
           mcpServers: mcpServers(this.mcp?.source),
         });
@@ -887,7 +864,6 @@ export class AcpClient {
         this.loadingId = resumeId;
         // Do not append the agent's history replay to Grida's retained transcript.
         const result = await this.connection.agent.request(session.load, {
-          ...this.sessionPolicy(),
           cwd,
           mcpServers: mcpServers(this.mcp?.source),
           sessionId: resumeId,
@@ -959,7 +935,11 @@ export class AcpClient {
       discovery = await this.mcp?.fork();
       if (this.closed) throw this.closed;
       const fork = await this.connection.agent.request(session.fork, {
-        ...this.sessionPolicy(true),
+        // Claude already copied the transcript. Its temporary query only
+        // confirms the new ID and must not start a second writer.
+        ...(this.agent === "claude" && {
+          _meta: { claudeCode: { options: { persistSession: false } } },
+        }),
         sessionId,
         cwd,
         mcpServers: mcpServers(discovery),

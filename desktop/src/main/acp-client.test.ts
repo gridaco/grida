@@ -193,10 +193,8 @@ function peer(
     const connecting = client.start(cwd);
     await handshake(true, fork);
     const create = await read();
-    expect(create).toMatchObject({
-      method: "session/new",
-      params: { cwd, mcpServers: [] },
-    });
+    expect(create.method).toBe("session/new");
+    expect(create.params).toEqual({ cwd, mcpServers: [] });
     send({ id: create.id, result: { sessionId, configOptions } });
     expect(await connecting).toBe(sessionId);
   }
@@ -328,6 +326,13 @@ describe("AcpClient", () => {
       await p.handshake(true, false, false, false, true);
       const create = await p.read();
       expect(create.method).toBe(resume ? "session/load" : "session/new");
+      // Neither new nor restored sessions override the agent's permission
+      // mode, available tools, configuration sources or normal MCP settings.
+      expect(create.params).toEqual({
+        cwd,
+        mcpServers: [],
+        ...(resume && { sessionId: resume }),
+      });
       p.send({ id: create.id, result: resume ? {} : { sessionId } });
       expect(await starting).toBe(sessionId);
       const quota = await p.read();
@@ -405,22 +410,7 @@ describe("AcpClient", () => {
       const request = await p.read();
       expect(request.method).toBe("session/options");
       expect(request.params).toEqual(
-        name === "claude"
-          ? {
-              cwd,
-              sessionId,
-              _meta: {
-                claudeCode: {
-                  options: {
-                    allowDangerouslySkipPermissions: false,
-                    strictMcpConfig: true,
-                    settingSources: [],
-                    extraArgs: { restricted: null },
-                  },
-                },
-              },
-            }
-          : { cwd }
+        name === "claude" ? { cwd, sessionId } : { cwd }
       );
       p.send({
         id: request.id,
@@ -1344,10 +1334,6 @@ describe("AcpClient", () => {
               _meta: {
                 claudeCode: {
                   options: {
-                    allowDangerouslySkipPermissions: false,
-                    strictMcpConfig: true,
-                    settingSources: [],
-                    extraArgs: { restricted: null },
                     persistSession: false,
                   },
                 },

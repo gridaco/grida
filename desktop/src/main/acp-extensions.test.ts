@@ -76,7 +76,6 @@ describe.runIf(process.platform === "darwin")("Desktop command grants", () => {
       expect(await read(args)).toMatchObject({ result: { isError: true } });
     const programs = AcpExtensions.programs(grant, bundle, workspace);
     expect(await fs.readdir(programs.bin)).toEqual(["grida-fx"]);
-    expect(programs.runtimePaths).toEqual([programs.bin]);
     expect(() => AcpExtensions.programs(grant, bundle, root)).toThrow(
       /Extension grant/
     );
@@ -112,7 +111,7 @@ describe.runIf(process.platform === "darwin")("Desktop command grants", () => {
 // Electron, the adapter, and the CLI. No agent or service is started.
 const staged = process.env.GRIDA_DESKTOP_TEST_ACP_RESOURCES;
 it.runIf(staged && process.platform === "darwin" && process.arch === "arm64")(
-  "runs the packaged tools in the agent sandbox with no shared store or writable runtime",
+  "runs the packaged tools with the session PATH and no shared store or inherited secrets",
   async () => {
     const { root, workspace } = await directory();
     const bundle = await fs.realpath(staged!);
@@ -158,11 +157,12 @@ it.runIf(staged && process.platform === "darwin" && process.arch === "arm64")(
         "command -v grida-fx",
         "command -v grida-python",
         "command -v nothing",
-        'if touch "$(dirname "$(command -v grida-fx)")/write-attempt" 2>/dev/null; then exit 2; fi',
         "grida-fx --version",
         "grida-python make_video.py cut",
         "nothing check cut",
         "nothing inspect cut",
+        "nothing export cut --out result.mp4",
+        "test -s result.mp4",
         "echo verified",
       ].join("\n"),
       { mode: 0o700 }
@@ -172,8 +172,8 @@ it.runIf(staged && process.platform === "darwin" && process.arch === "arm64")(
       bundle,
       workspace,
       () => {},
-      probe,
-      grant
+      { kind: "session", extensions: grant },
+      probe
     );
     try {
       await expect
@@ -193,6 +193,8 @@ it.runIf(staged && process.platform === "darwin" && process.arch === "arm64")(
       for (const name of ["grida-fx", "grida-python", "nothing"])
         expect(receipt).toContain(path.join(bin, name));
       expect(receipt).toContain("verified");
+      const movie = await fs.readFile(path.join(workspace, "result.mp4"));
+      expect(movie.toString("ascii", 4, 8)).toBe("ftyp");
       expect(
         await fs.readFile(
           path.join(workspace, "cut", "composition.timeline"),

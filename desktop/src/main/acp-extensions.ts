@@ -41,7 +41,6 @@ type Programs = {
   bundle: string;
   workspace: string;
   bin: string;
-  runtimePaths: readonly string[];
 };
 
 const bindings = new WeakMap<AcpExtensions.Grant, Programs>();
@@ -214,7 +213,7 @@ export namespace AcpExtensions {
           },
         ],
         // Main retains and re-verifies its private program copies across
-        // launches. The owner terminates the sandboxed process on release.
+        // launches. The owner terminates the session process group on release.
         close() {
           bindings.delete(grant);
         },
@@ -225,7 +224,6 @@ export namespace AcpExtensions {
           bundle: installation,
           workspace: root,
           bin: programs.bin,
-          runtimePaths: Object.freeze([...programs.runtimePaths]),
         })
       );
       return grant;
