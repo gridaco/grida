@@ -96,6 +96,15 @@ const disconnected = "The local agent disconnected. Reconnect to continue.";
 export class ClientError extends Error {}
 export class LoginRequired extends ClientError {}
 
+function validatePromptText(text: string) {
+  // Main caps the user draft at 64 KiB separately from the editor context.
+  if (!text.trim() || Buffer.byteLength(text) > 96 * 1024) {
+    throw new ClientError(
+      "The message and its editor context must fit in 96 KiB."
+    );
+  }
+}
+
 function validId(value: unknown): value is string {
   return (
     typeof value === "string" &&
@@ -724,6 +733,11 @@ export class AcpClient {
   private readonly tools = new Map<string, ToolState>();
   private pickers: Partial<Record<Picker, AcpModels>> = {};
   private quotaSupported = false;
+  private steeringSupported = false;
+  private steering = false;
+  get supportsSteering(): boolean {
+    return this.steeringSupported && !this.closed;
+  }
   private acceptsImages = false;
   get supportsImages() {
     return this.acceptsImages;
@@ -736,7 +750,7 @@ export class AcpClient {
   private started = false;
   private configuring = false;
   private readonly questions = new AcpQuestions();
-  private prompting = false;
+  private activePrompt?: { userId?: string };
   private stopping?: NodeJS.Timeout;
   private closed?: ClientError;
   private outputBytes = 0;
@@ -771,7 +785,7 @@ export class AcpClient {
         if (
           this.closed ||
           this.stopping ||
-          !this.prompting ||
+          !this.activePrompt ||
           !this.sessionId ||
           !("sessionId" in params) ||
           typeof params.sessionId !== "string"
@@ -817,7 +831,7 @@ export class AcpClient {
   }
 
   private async initialize() {
-    const { protocolVersion, agentCapabilities } =
+    const { protocolVersion, agentCapabilities, _meta } =
       await this.connection.agent.request(methods.agent.initialize, {
         protocolVersion: PROTOCOL_VERSION,
         clientCapabilities: {
@@ -844,6 +858,13 @@ export class AcpClient {
         "This version of the agent is incompatible. Update the agent and try again."
       );
     }
+    // Both v1 adapters advertise the extension on the initialize result itself.
+    const steering = _meta?.steering;
+    this.steeringSupported =
+      !!steering &&
+      typeof steering === "object" &&
+      "supported" in steering &&
+      steering.supported === true;
     this.quotaSupported = advertised(agentCapabilities?.quota);
     this.acceptsImages = agentCapabilities?.promptCapabilities?.image === true;
     return agentCapabilities;
@@ -1076,15 +1097,10 @@ export class AcpClient {
     const sessionId = this.idleSession();
     if (frame && !this.supportsImages)
       throw new ClientError("This agent cannot receive video frames.");
-    // Main caps the user draft at 64 KiB separately from the editor context.
-    if (!text.trim() || Buffer.byteLength(text) > 96 * 1024) {
-      throw new ClientError(
-        "The message and its editor context must fit in 96 KiB."
-      );
-    }
+    validatePromptText(text);
     this.turnEvents.reset();
     this.childActivity.beginTurn();
-    this.prompting = true;
+    this.activePrompt = { userId };
     this.mcp?.beginTurn();
     this.cursors?.begin(userId, text);
     this.outputBytes = 0;
@@ -1135,7 +1151,7 @@ export class AcpClient {
       clearTimeout(timer);
       clearTimeout(this.stopping);
       this.stopping = undefined;
-      this.prompting = false;
+      this.activePrompt = undefined;
       this.tools.clear();
       this.mcp?.endTurn();
       this.cursors?.end();
@@ -1143,8 +1159,59 @@ export class AcpClient {
     }
   }
 
+  /** Only the workspace can decide whether to queue a missed correction.
+   * No second prompt may start until the adapter answers for this session. */
+  async steer(
+    text: string,
+    activeUserId: string
+  ): Promise<"injected" | "promptRequired"> {
+    const sessionId = this.sessionId;
+    if (
+      !this.supportsSteering ||
+      !sessionId ||
+      !validId(activeUserId) ||
+      this.activePrompt?.userId !== activeUserId ||
+      this.steering ||
+      this.stopping
+    ) {
+      throw new ClientError("Cannot steer this turn.");
+    }
+    validatePromptText(text);
+
+    const uncertain =
+      "Could not confirm steering. Check the chat before retrying.";
+    this.steering = true;
+    const timer = setTimeout(() => this.disconnect(uncertain), 10_000);
+    try {
+      const receipt = await this.connection.agent.request("_session/steering", {
+        sessionId,
+        prompt: [{ type: "text", text }],
+        // Without this option, an idle adapter can start an untracked turn.
+        _meta: { steering: { idleBehavior: "promptRequired" } },
+      });
+      if (this.closed) throw this.closed;
+      if (receipt && typeof receipt === "object" && "outcome" in receipt) {
+        if (receipt.outcome === "injected") return "injected";
+        if (
+          receipt.outcome === "promptRequired" &&
+          "reason" in receipt &&
+          receipt.reason === "noRunningTurn"
+        )
+          return "promptRequired";
+      }
+      // A legacy fallback could have left an untracked turn running.
+      this.disconnect(uncertain);
+      throw new ClientError(uncertain);
+    } catch (error) {
+      throw this.failure(error, uncertain);
+    } finally {
+      clearTimeout(timer);
+      this.steering = false;
+    }
+  }
+
   async cancel(): Promise<void> {
-    if (!this.prompting || !this.sessionId || this.stopping || this.closed)
+    if (!this.activePrompt || !this.sessionId || this.stopping || this.closed)
       return;
     this.stopping = setTimeout(
       () =>
@@ -1251,7 +1318,7 @@ export class AcpClient {
   private idleSession(): string {
     if (this.closed || !this.sessionId)
       throw new ClientError("Connect to the local agent first.");
-    if (this.prompting || this.configuring)
+    if (this.activePrompt || this.steering || this.configuring)
       throw new ClientError("The local agent is busy.");
     return this.sessionId;
   }
@@ -1288,11 +1355,15 @@ export class AcpClient {
   private update({ sessionId, update }: SessionNotification): void {
     if (this.closed) return;
     const root = this.sessionId ?? this.loadingId;
-    if (root && !this.prompting && update.sessionUpdate === "subagent_update") {
+    if (
+      root &&
+      !this.activePrompt &&
+      update.sessionUpdate === "subagent_update"
+    ) {
       this.childActivity.route(root, { sessionId, update });
       return;
     }
-    if (this.sessionId && this.prompting) {
+    if (this.sessionId && this.activePrompt) {
       if (
         (sessionId === this.sessionId || this.childActivity.owner(sessionId)) &&
         this.questions.observe(sessionId, update)
@@ -1359,7 +1430,7 @@ export class AcpClient {
       this.models(update.configOptions);
       return;
     }
-    if (!this.prompting) return;
+    if (!this.activePrompt) return;
     if (this.turnEvents.consume(update, this.workspaceRoot!, this.onEvent)) {
       if (update.sessionUpdate !== "token_usage") this.toolSinceText = true;
       return;
@@ -1463,7 +1534,7 @@ export class AcpClient {
       this.closed ||
       signal.aborted ||
       this.stopping ||
-      !this.prompting ||
+      !this.activePrompt ||
       (request.sessionId !== this.sessionId &&
         !this.childActivity.owner(request.sessionId)) ||
       this.reviews.size >= 16

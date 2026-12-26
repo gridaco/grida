@@ -102,7 +102,8 @@ function collaboration(currentValue: string) {
 // a CLI installation or using the user's account.
 function peer(
   agent: "claude" | "codex" = "codex",
-  beforeSession?: () => Promise<void>
+  beforeSession?: () => Promise<void>,
+  initializeMeta?: Record<string, unknown>
 ) {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
@@ -180,6 +181,7 @@ function peer(
       id: initialize.id,
       result: {
         protocolVersion: 1,
+        _meta: initializeMeta,
         agentCapabilities: {
           loadSession,
           promptCapabilities: { image },
@@ -231,6 +233,148 @@ function text(value: string) {
     content: { type: "text", text: value },
   };
 }
+
+describe("ACP steering", () => {
+  const supported = { steering: { supported: true } };
+
+  it.each(["claude", "codex"] as const)(
+    "injects one correction into the observed %s turn and ignores the echoed user message",
+    async (agent) => {
+      const p = peer(agent, undefined, supported);
+      expect(p.client.supportsSteering).toBe(false);
+      await p.start();
+      expect(p.client.supportsSteering).toBe(true);
+      await expect(p.client.steer("idle", "u1")).rejects.toThrow(
+        "Cannot steer"
+      );
+      const turn = p.client.prompt("edit", "u1");
+      const first = await p.read();
+      expect(first.method).toBe("session/prompt");
+      await expect(p.client.steer("stale", "u0")).rejects.toThrow(
+        "Cannot steer"
+      );
+      await expect(p.client.steer(" ", "u1")).rejects.toThrow("96 KiB");
+      await expect(p.client.steer("é".repeat(49_153), "u1")).rejects.toThrow(
+        "96 KiB"
+      );
+
+      const steer = p.client.steer("Keep the title", "u1");
+      const correction = await p.read();
+      expect(correction).toMatchObject({
+        method: "_session/steering",
+        params: {
+          sessionId,
+          prompt: [{ type: "text", text: "Keep the title" }],
+          _meta: { steering: { idleBehavior: "promptRequired" } },
+        },
+      });
+      await expect(p.client.steer("duplicate", "u1")).rejects.toThrow(
+        "Cannot steer"
+      );
+      p.update({
+        sessionUpdate: "user_message_chunk",
+        messageId: "echo",
+        content: { type: "text", text: "Keep the title" },
+      });
+      p.send({ id: correction.id, result: { outcome: "injected" } });
+      expect(await steer).toBe("injected");
+      p.update(text("Done"));
+      p.send({ id: first.id, result: { stopReason: "end_turn" } });
+      expect(await turn).toBe("completed");
+      expect(p.events.filter((event) => event.type === "text")).toEqual([
+        { type: "text", text: "Done" },
+      ]);
+      await expect(p.client.steer("late", "u1")).rejects.toThrow(
+        "Cannot steer"
+      );
+    }
+  );
+
+  it.each([undefined, false, "true"])(
+    "requires explicit steering support, got %s",
+    async (flag) => {
+      const p = peer(
+        "claude",
+        undefined,
+        flag === undefined ? undefined : { steering: { supported: flag } }
+      );
+      await p.start();
+      const turn = p.client.prompt("edit", "u1");
+      const first = await p.read();
+      expect(p.client.supportsSteering).toBe(false);
+      await expect(p.client.steer("unsupported", "u1")).rejects.toThrow(
+        "Cannot steer"
+      );
+      p.send({ id: first.id, result: { stopReason: "end_turn" } });
+      await turn;
+    }
+  );
+
+  it("leaves a missed correction to the caller and guards the next prompt against a delayed receipt", async () => {
+    const p = peer("codex", undefined, supported);
+    await p.start();
+    const turn = p.client.prompt("edit", "u1");
+    const first = await p.read();
+    const steer = p.client.steer("blue", "u1");
+    const correction = await p.read();
+    p.send({ id: first.id, result: { stopReason: "end_turn" } });
+    await turn;
+    await expect(p.client.prompt("next", "u2")).rejects.toThrow("busy");
+    p.send({
+      id: correction.id,
+      result: { outcome: "promptRequired", reason: "noRunningTurn" },
+    });
+    expect(await steer).toBe("promptRequired");
+    const next = p.client.prompt("next", "u2");
+    const request = await p.read();
+    expect(request).toMatchObject({
+      method: "session/prompt",
+      params: { prompt: [{ type: "text", text: "next" }] },
+    });
+    await p.client.cancel();
+    await expect(p.client.steer("late", "u2")).rejects.toThrow("Cannot steer");
+    p.send({ id: request.id, result: { stopReason: "cancelled" } });
+    expect(await next).toBe("cancelled");
+  });
+
+  it.each(["failed", "startedNewTurn", "promptRequired"])(
+    "never replays uncertain delivery on %s",
+    async (outcome) => {
+      const p = peer("codex", undefined, supported);
+      await p.start();
+      const turn = p.client.prompt("edit", "u1");
+      await p.read();
+      const steer = p.client.steer("blue", "u1");
+      const correction = await p.read();
+      p.send({
+        id: correction.id,
+        result: { outcome, detail: "sensitive details" },
+      });
+      await Promise.all([
+        expect(steer).rejects.toThrow("Could not confirm steering"),
+        expect(turn).rejects.toThrow("Could not confirm steering"),
+      ]);
+      expect(p.client.supportsSteering).toBe(false);
+      expect(JSON.stringify(p.events)).not.toContain("sensitive details");
+    }
+  );
+
+  it("closes the session on a missing receipt before another turn can start", async () => {
+    const p = peer("claude", undefined, supported);
+    await p.start();
+    const turn = p.client.prompt("edit", "u1");
+    await p.read();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const steer = p.client.steer("blue", "u1");
+    await p.read();
+    await Promise.all([
+      expect(steer).rejects.toThrow("Could not confirm steering"),
+      expect(turn).rejects.toThrow("Could not confirm steering"),
+      vi.advanceTimersByTimeAsync(10_000),
+    ]);
+    expect(p.events.at(-1)).toMatchObject({ type: "disconnected" });
+  });
+});
 
 describe("AcpClient", () => {
   it("sends a submitted frame as a separate image block only after negotiation", async () => {
