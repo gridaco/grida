@@ -11,6 +11,7 @@ type ChatWindow = Endpoint & {
   };
 };
 type Chat = {
+  present(): AcpView;
   view(): AcpView;
   dispatch(action: AcpAction): Promise<void>;
 };
@@ -88,7 +89,7 @@ export class AcpChatWindows {
         opening.resolve();
       }
     }
-    return this.chat.view();
+    return this.chat.present();
   }
 
   dispatch(event: IpcMainInvokeEvent, action: AcpAction) {

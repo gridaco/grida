@@ -324,6 +324,7 @@ function picker(
 
   // Responses, unlike notifications, can arrive without SDK schema validation.
   const choices = new Map<string, string>();
+  let target: string | undefined;
   for (const item of option.options) {
     if (!item || typeof item !== "object") return;
     const group = "group" in item ? item.options : [item];
@@ -342,12 +343,29 @@ function picker(
           choice.value !== "plan")
       )
         return;
-      choices.set(choice.value, choice.name);
+      if (category === "model" && choice.value === "default") {
+        // A peer can describe its dynamic default with another option's exact
+        // name. Never infer a model from prose, version prefixes or ordering.
+        if (validId(choice.description)) target = choice.description;
+        choices.set(
+          choice.value,
+          choice.name.replace(/\s*\(recommended\)$/i, "").trim() || "Default"
+        );
+      } else choices.set(choice.value, choice.name);
     }
   }
   if (!choices.has(option.currentValue)) return;
+  const matchesTarget = target
+    ? Array.from(choices).filter(
+        ([value, name]) =>
+          value !== "default" && (value === target || name === target)
+      )
+    : [];
   return {
     selected: option.currentValue,
+    ...(matchesTarget.length === 1 && {
+      resolvedDefaultId: matchesTarget[0][0],
+    }),
     options: Array.from(choices, ([id, name]) => ({ id, name })),
   };
 }
@@ -662,6 +680,53 @@ export class AcpClient {
     void this.connection.closed.then(lost);
   }
 
+  private async initialize() {
+    const { protocolVersion, agentCapabilities } =
+      await this.connection.agent.request(methods.agent.initialize, {
+        protocolVersion: PROTOCOL_VERSION,
+        clientCapabilities: { session: { cursors: {} } },
+        clientInfo: {
+          name: "grida-desktop",
+          title: "Grida Desktop",
+          version: "0.0.0",
+        },
+      });
+    if (protocolVersion !== PROTOCOL_VERSION) {
+      throw new ClientError(
+        "This version of the agent is incompatible. Update the agent and try again."
+      );
+    }
+    return agentCapabilities;
+  }
+
+  /** A one-shot options request never opens a session or registers tools. */
+  async preview(cwd: string, sessionId?: string) {
+    if (this.started || this.closed)
+      throw new ClientError("Start a new connection.");
+    this.started = true;
+    const timer = setTimeout(
+      () => this.disconnect("Model discovery timed out."),
+      15000
+    );
+    try {
+      const agent = await this.initialize();
+      if (!advertised(agent?.sessionCapabilities?.options)) return;
+      if (
+        sessionId !== undefined &&
+        (!validId(sessionId) || agent?.loadSession !== true)
+      )
+        return;
+      const result = await this.connection.agent.request(session.options, {
+        cwd,
+        ...(sessionId !== undefined && { sessionId }),
+      });
+      if (this.closed) throw this.closed;
+      return this.choices(result?.configOptions);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async start(
     cwd: string,
     resumeId?: string,
@@ -676,21 +741,7 @@ export class AcpClient {
       30_000
     );
     try {
-      const { protocolVersion, agentCapabilities } =
-        await this.connection.agent.request(methods.agent.initialize, {
-          protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: { session: { cursors: {} } },
-          clientInfo: {
-            name: "grida-desktop",
-            title: "Grida Desktop",
-            version: "0.0.0",
-          },
-        });
-      if (protocolVersion !== PROTOCOL_VERSION) {
-        throw new ClientError(
-          "This version of the agent is incompatible. Update the agent and try again."
-        );
-      }
+      const agentCapabilities = await this.initialize();
       // A separate local chat must be reopenable with session/load.
       if (
         agentCapabilities?.loadSession === true &&
@@ -1076,7 +1127,7 @@ export class AcpClient {
     }
   }
 
-  private models(options?: SessionConfigOption[] | null): void {
+  private choices(options?: SessionConfigOption[] | null) {
     // Every ACP config snapshot replaces all choices. A model switch can
     // change the effort range or remove fast mode entirely.
     const config =
@@ -1089,28 +1140,33 @@ export class AcpClient {
       ids.ultracode && picker(config, ids.ultracode, "model_config");
     // Codex collaboration is independent of the agent's permission mode.
     const plan = ids.plan && picker(config, ids.plan, "collaboration_mode");
+    return {
+      models: model ?? { selected: "", options: [] },
+      ...(effort && { effort }),
+      ...(speed && { speed }),
+      ...(ultracode && { ultracode }),
+      ...(plan && { plan }),
+    };
+  }
+
+  private models(options?: SessionConfigOption[] | null): void {
+    const choices = this.choices(options);
+    const { models: model, effort, speed, ultracode, plan } = choices;
     const previous = this.pickers;
     this.pickers = { model, effort, speed, ultracode, plan };
     if (
-      model ||
+      model.options.length ||
       effort ||
       speed ||
       ultracode ||
       plan ||
-      previous.model ||
+      previous.model?.options.length ||
       previous.effort ||
       previous.speed ||
       previous.ultracode ||
       previous.plan
     ) {
-      this.onEvent({
-        type: "models",
-        models: model ?? { selected: "", options: [] },
-        ...(effort && { effort }),
-        ...(speed && { speed }),
-        ...(ultracode && { ultracode }),
-        ...(plan && { plan }),
-      });
+      this.onEvent({ type: "models", ...choices });
     }
   }
 

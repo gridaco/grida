@@ -27,6 +27,8 @@ export type AcpPermission = {
 };
 export type AcpModels = {
   selected: string;
+  /** Display alias only. The peer's selected value still owns the session. */
+  resolvedDefaultId?: string;
   options: { id: string; name: string }[];
 };
 export type AcpMessage = {
@@ -65,6 +67,7 @@ export type AcpView = {
   ultracode?: AcpModels;
   plan?: AcpModels;
   preparing?: boolean;
+  loadingModels?: boolean;
   canFork?: boolean;
   forkBefore?: string[];
   parentChatId?: string;

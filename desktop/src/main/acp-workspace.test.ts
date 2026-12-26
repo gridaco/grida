@@ -1,5 +1,6 @@
 import {
   copyFileSync,
+  existsSync,
   mkdtempSync,
   mkdirSync,
   renameSync,
@@ -54,6 +55,15 @@ function agent() {
     });
   const client = {
     hasMcpTools: true,
+    preview: vi.fn<AcpClient["preview"]>().mockResolvedValue({
+      models: {
+        selected: "a",
+        options: [
+          { id: "a", name: "Alpha" },
+          { id: "b", name: "Beta" },
+        ],
+      },
+    }),
     canFork: true,
     fork: vi.fn<AcpClient["fork"]>().mockResolvedValue("branch"),
     start: vi.fn<AcpClient["start"]>(async (_cwd, resume) => {
@@ -131,7 +141,7 @@ async function send(w: AcpWorkspace, text: string) {
 
 describe("AcpWorkspace", () => {
   it.each(["codex", "claude"] as const)(
-    "starts %s directly on Send and never on selection or typing",
+    "opens a %s session only on Send when no chat window has been presented",
     async (name) => {
       const { w, launch } = fixture();
       const peer = agent();
@@ -816,6 +826,170 @@ describe("AcpWorkspace local chat list", () => {
 });
 
 describe("local model picker", () => {
+  it("previews once per presented chat, with no session or history write, and validates live settings before a change", async () => {
+    const { w, host, launch } = fixture();
+    const probe = agent();
+    expect(w.present()).toMatchObject({
+      status: "idle",
+      loadingModels: true,
+      preparing: false,
+    });
+    const { chatId } = w.present();
+    await setImmediate();
+    expect(probe.preview).toHaveBeenCalledExactlyOnceWith(host.root, undefined);
+    expect(probe.start).not.toHaveBeenCalled();
+    expect(probe.prompt).not.toHaveBeenCalled();
+    expect(probe.close).toHaveBeenCalledOnce();
+    expect(w.present()).toMatchObject({
+      loadingModels: false,
+      models: { selected: "a" },
+      messages: [],
+    });
+    expect(existsSync(host.file)).toBe(false);
+    expect(launch).toHaveBeenCalledOnce();
+    const live = agent();
+    await draft(w, "pending");
+    await w.dispatch({ type: "model", id: "b", chatId });
+    expect(live.start).toHaveBeenCalledOnce();
+    expect(live.setModel).toHaveBeenCalledExactlyOnceWith("b");
+    expect(live.prompt).not.toHaveBeenCalled();
+    expect(w.view()).toMatchObject({
+      models: { selected: "b" },
+      draft: "pending",
+    });
+    await send(w, "pending");
+    expect(live.prompt).toHaveBeenCalledOnce();
+    expect(launch).toHaveBeenCalledTimes(2);
+    expect(live.start).toHaveBeenCalledOnce();
+  });
+
+  it("rejects obsolete preview choices when the live session no longer advertises them", async () => {
+    const { w } = fixture();
+    const preview = agent();
+    preview.preview.mockResolvedValueOnce({
+      models: {
+        selected: "a",
+        options: [
+          { id: "a", name: "A" },
+          { id: "gone", name: "Removed" },
+        ],
+      },
+    });
+    const { chatId } = w.present();
+    await setImmediate();
+    const live = agent();
+    await w.dispatch({ type: "model", chatId, id: "gone" });
+    expect(live.setModel).not.toHaveBeenCalled();
+    expect(live.prompt).not.toHaveBeenCalled();
+    expect(w.view()).toMatchObject({
+      models: { selected: "a" },
+      error: "That choice is no longer available.",
+    });
+  });
+
+  it("lets typing, switching agents and Send overtake background probes and ignores late replies", async () => {
+    const { w, launch } = fixture();
+    const pending =
+      Promise.withResolvers<Awaited<ReturnType<AcpClient["preview"]>>>();
+    const first = agent();
+    first.preview.mockReturnValueOnce(pending.promise);
+    const { chatId } = w.present();
+    await setImmediate();
+    await draft(w, "keep this");
+    const second = agent();
+    second.preview.mockReturnValueOnce(pending.promise);
+    await w.dispatch({ type: "select", agent: "claude" });
+    await setImmediate();
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(second.preview).toHaveBeenCalledOnce();
+    expect(w.view()).toMatchObject({
+      chatId,
+      agent: "claude",
+      status: "idle",
+      loadingModels: true,
+      draft: "keep this",
+    });
+    const live = agent();
+    await send(w, "keep this");
+    expect(second.close).toHaveBeenCalledOnce();
+    expect(live.prompt).toHaveBeenCalledExactlyOnceWith(
+      "keep this",
+      expect.any(String)
+    );
+    pending.resolve({ models: { selected: "old", options: [] } });
+    await setImmediate();
+    expect(w.present()).toMatchObject({
+      agent: "claude",
+      loadingModels: false,
+      models: { selected: "a" },
+    });
+    expect(launch.mock.calls.map(([i]) => i.agent)).toEqual([
+      "codex",
+      "claude",
+      "claude",
+    ]);
+  });
+
+  it("does not open sessions or retry failed discovery on window handoff, and retries after refresh", async () => {
+    const { w, launch } = fixture();
+    const first = agent();
+    first.preview.mockRejectedValueOnce(new Error("private error"));
+    w.present();
+    await setImmediate();
+    expect(w.present().error).toBeUndefined();
+    expect(w.present().loadingModels).toBe(false);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(first.close).toHaveBeenCalledOnce();
+    const next = agent();
+    await w.dispatch({ type: "refresh" });
+    await setImmediate();
+    expect(next.preview).toHaveBeenCalledOnce();
+    expect(w.present().models?.selected).toBe("a");
+  });
+
+  it("previews a saved session by ID, skips archived conversations and cancels on close", async () => {
+    const { w, open, host } = fixture();
+    agent();
+    await send(w, "a real turn");
+    const id = w.view().chatId;
+    await w.dispatch({ type: "archive", id });
+    await w.close();
+    const restored = open();
+    const pending =
+      Promise.withResolvers<Awaited<ReturnType<AcpClient["preview"]>>>();
+    const probe = agent();
+    probe.preview.mockReturnValueOnce(pending.promise);
+    expect(restored.present().loadingModels).toBe(false);
+    await restored.dispatch({ type: "restore", id });
+    await setImmediate();
+    expect(probe.preview).toHaveBeenCalledExactlyOnceWith(host.root, "session");
+    expect(probe.start).not.toHaveBeenCalled();
+    await restored.close();
+    expect(probe.close).toHaveBeenCalledOnce();
+    pending.resolve({ models: { selected: "stale", options: [] } });
+    await setImmediate();
+    expect(restored.view().models).toBeUndefined();
+  });
+
+  it("does not preview an unverified workspace or an uncertain turn", async () => {
+    const { w, open, host, launch } = fixture();
+    host.check.mockRejectedValueOnce(new Error("Root changed"));
+    w.present();
+    await setImmediate();
+    expect(launch).not.toHaveBeenCalled();
+    const peer = agent();
+    peer.prompt.mockRejectedValueOnce(new Error("Lost delivery"));
+    await send(w, "inspect");
+    await w.close();
+    const restored = open();
+    expect(restored.present()).toMatchObject({
+      status: "uncertain",
+      loadingModels: false,
+    });
+    await setImmediate();
+    expect(launch).toHaveBeenCalledOnce();
+  });
+
   it("opens with no prompt, configures the session and reuses it for the first Send", async () => {
     const { w, host, launch } = fixture();
     const peer = agent();

@@ -243,7 +243,64 @@ it("refreshes an unavailable CLI and sends model changes only when offered", asy
   await expect.element(button("Send")).toBeEnabled();
 });
 
-it("loads local options only on demand and keeps the picker open through recovery", async () => {
+it("shows the concrete default before a click, lists it once and preserves an explicit choice", async () => {
+  const { dispatch, update } = setup({
+    agent: "claude",
+    loadingModels: true,
+    draft: "Keep writing",
+  });
+  const trigger = button("Choose model");
+  await expect.element(trigger).toHaveAttribute("aria-busy", "true");
+  await expect.element(button("Choose agent")).toBeEnabled();
+  await expect.element(button("Send")).toBeEnabled();
+  await expect.element(button("Stop")).not.toBeInTheDocument();
+  const models = {
+    selected: "default",
+    resolvedDefaultId: "g",
+    options: [
+      { id: "default", name: "Default" },
+      { id: "g", name: "Gamma 9" },
+      { id: "b", name: "Beta 1" },
+    ],
+  };
+  update({ loadingModels: false, models });
+  await expect.element(trigger).toHaveTextContent("Gamma 9");
+  await expect.element(trigger).toHaveAttribute("aria-busy", "false");
+  expect(dispatch).not.toHaveBeenCalled();
+  await trigger.click();
+  const resolved = page.getByRole("option", { name: "Gamma 9" });
+  await expect.element(resolved).toBeVisible();
+  expect(page.getByRole("option").all()).toHaveLength(2);
+  await expect
+    .element(page.getByText("Default", { exact: true }))
+    .not.toBeInTheDocument();
+  await resolved.click();
+  expect(dispatch).not.toHaveBeenCalled();
+  update({ loadingModels: false, models: { ...models, selected: "b" } });
+  await expect.element(trigger).toHaveTextContent("Beta 1");
+  await trigger.click();
+  await resolved.click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "model",
+    id: "g",
+    chatId: "current",
+  });
+  await expect.element(input).toHaveTextContent("Keep writing");
+});
+
+it("can open during discovery and display the incoming choices without a second request", async () => {
+  const { dispatch, update } = setup({ loadingModels: true });
+  await button("Choose model").click();
+  await expect.element(page.getByText("Loading models…")).toBeVisible();
+  update({
+    loadingModels: false,
+    models: { selected: "one", options: [{ id: "one", name: "One" }] },
+  });
+  await expect.element(page.getByRole("option", { name: "One" })).toBeVisible();
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("can explicitly recover when the background preview is unavailable", async () => {
   const { dispatch, update } = setup({ draft: "Still writing" });
   await expect.element(button("Choose model")).toBeEnabled();
   expect(dispatch).not.toHaveBeenCalled();

@@ -67,9 +67,10 @@ function setup(search: Lookup = async () => []) {
     check: vi.fn<() => Promise<void>>(async () => {}),
     copy: vi.fn<() => void>(),
   };
+  const present = vi.fn<() => AcpView>(() => data);
   const windows = new AcpChatWindows(
     main,
-    { view: () => data, dispatch },
+    { present, view: () => data, dispatch },
     () => {
       const child = endpoint(
         base + "chat-window=1&launch=" + popups.length + "&" + id
@@ -91,10 +92,29 @@ function setup(search: Lookup = async () => []) {
     await opened;
     return child;
   };
-  return { main, popups, windows, dispatch, publish, detach, directory };
+  return {
+    main,
+    popups,
+    windows,
+    dispatch,
+    publish,
+    detach,
+    directory,
+    present,
+  };
 }
 
 afterEach(() => vi.useRealTimers());
+
+it("only presents the chat to an admitted main frame", () => {
+  const { windows, main, present } = setup();
+  expect(() => windows.read(endpoint(main.url).event())).toThrow(
+    "Inactive chat window"
+  );
+  expect(present).not.toHaveBeenCalled();
+  windows.read(main.event());
+  expect(present).toHaveBeenCalledOnce();
+});
 
 it("copies the current directory only for the active chat, frame and workspace grant", async () => {
   const { windows, main, detach, directory, publish } = setup();

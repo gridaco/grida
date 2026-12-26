@@ -189,8 +189,8 @@ export function AcpComposer({
     return { commands, mentions: [], searchMentions: mentions };
   }, [view.commands, plan, offerFork, mentions]);
 
-  // A fresh chat discovers the collaboration setting only on an explicit
-  // gesture. Never send the typed command or consume a superseding edit.
+  // The Plan command can arrive before the preview. Never submit a typed
+  // command or consume a superseding edit while waiting for confirmation.
   useEffect(() => {
     const request = requestedPlan.current;
     if (!request || state.pending || view.preparing) return;
@@ -232,7 +232,7 @@ export function AcpComposer({
         if (
           event.key === "/" &&
           !draft &&
-          unprepared &&
+          !view.commands &&
           !event.repeat &&
           !event.metaKey &&
           !event.ctrlKey &&

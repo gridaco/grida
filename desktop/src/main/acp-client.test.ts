@@ -137,7 +137,12 @@ function peer(agent: "claude" | "codex" = "codex") {
       },
     });
   }
-  async function handshake(loadSession = true, fork = false, mcp = false) {
+  async function handshake(
+    loadSession = true,
+    fork = false,
+    mcp = false,
+    options = false
+  ) {
     const initialize = await read();
     expect(initialize).toMatchObject({
       method: "initialize",
@@ -153,7 +158,12 @@ function peer(agent: "claude" | "codex" = "codex") {
         agentCapabilities: {
           loadSession,
           mcpCapabilities: { http: true, acp: mcp },
-          ...(fork && { sessionCapabilities: { fork: {} } }),
+          ...((fork || options) && {
+            sessionCapabilities: {
+              ...(fork && { fork: {} }),
+              ...(options && { options: {} }),
+            },
+          }),
         },
       },
     });
@@ -198,6 +208,102 @@ function text(value: string) {
 }
 
 describe("AcpClient", () => {
+  it.each(["claude", "codex"] as const)(
+    "previews %s options with no session, tools, prompt or configuration change",
+    async (name) => {
+      const p = peer(name);
+      const pending = p.client.preview(
+        cwd,
+        name === "claude" ? sessionId : undefined
+      );
+      await p.handshake(true, false, false, true);
+      const request = await p.read();
+      expect(request.method).toBe("session/options");
+      expect(request.params).toEqual(
+        name === "claude" ? { cwd, sessionId } : { cwd }
+      );
+      p.send({
+        id: request.id,
+        result: {
+          configOptions: [
+            ...models("b"),
+            effort(name === "claude" ? "effort" : "reasoning_effort", "high"),
+          ],
+        },
+      });
+      expect(await pending).toMatchObject({
+        models: { selected: "b" },
+        effort: { selected: "high" },
+      });
+      expect(p.events).toEqual([]);
+      await expect(p.client.setModel("a")).rejects.toThrow("Connect");
+      await expect(p.client.prompt("not connected")).rejects.toThrow("Connect");
+      expect(p.child.stdin.readableLength).toBe(0);
+    }
+  );
+
+  it("never opens a chat to preview settings when the peer lacks options or load support", async () => {
+    for (const load of [true, false]) {
+      const p = peer();
+      const pending = p.client.preview(cwd, sessionId);
+      await p.handshake(load, false, false, !load);
+      expect(await pending).toBeUndefined();
+      expect(p.child.stdin.readableLength).toBe(0);
+    }
+  });
+
+  it.each([
+    ["Gamma 9", "g"],
+    ["g", "g"],
+    ["Gamma", undefined],
+    ["Best for Gamma 9", undefined],
+    ["Other", undefined],
+    [undefined, undefined],
+  ])(
+    "resolves only a unique exact model target for %s without changing its wire ID",
+    async (description, id) => {
+      const p = peer("claude");
+      const options = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          type: "select",
+          currentValue: "default",
+          options: [
+            { value: "default", name: "Default (recommended)", description },
+            { value: "g", name: "Gamma 9" },
+            { value: "o1", name: "Other" },
+            { value: "o2", name: "Other" },
+          ],
+        },
+      ];
+      await p.start(options);
+      const update = p.events[0];
+      if (update?.type !== "models") throw new Error("Missing picker");
+      expect(update.models.selected).toBe("default");
+      expect(update.models.resolvedDefaultId).toBe(id);
+      expect(update.models.options[0]).toEqual({
+        id: "default",
+        name: "Default",
+      });
+      // Selecting a different model sends exactly that provider's id.
+      const changing = p.client.setModel("o1");
+      const request = await p.read();
+      expect(request.params).toEqual({
+        sessionId,
+        configId: "model",
+        value: "o1",
+      });
+      p.send({
+        id: request.id,
+        result: { configOptions: [{ ...options[0], currentValue: "o1" }] },
+      });
+      await changing;
+      expect(p.events.at(-1)).toMatchObject({ models: { selected: "o1" } });
+    }
+  );
+
   it("keeps one session for consecutive prompts, projects only current text and merges partial tool updates", async () => {
     const p = peer();
     await p.start();

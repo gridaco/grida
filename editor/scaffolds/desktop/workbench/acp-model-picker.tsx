@@ -53,8 +53,7 @@ const effortLabels = new Map([
   ["ultra", "Ultra"],
 ]);
 
-/** All choices are scoped to the agent session. Opening the picker is the
- * first point where a new chat needs to start its agent to discover them. */
+/** The active session supersedes the initial read-only preview. */
 export function AcpModelPicker({
   controller,
   state,
@@ -89,11 +88,21 @@ export function AcpModelPicker({
   if (!view.agents.some((entry) => entry.agent === agent && entry.available))
     return null;
   const Logo = agent === "claude" ? ClaudeLogo : CodexLogo;
-  const preparing = view.preparing || state.pending === "prepare";
+  const preparing =
+    view.loadingModels || view.preparing || state.pending === "prepare";
   const busy = view.status !== "idle";
   const disabled = busy || !!state.pending || !!preparing;
-  const error = state.error ?? view.error;
-  const model = models?.options.find(({ id }) => id === models.selected);
+  const error =
+    state.error ??
+    view.error ??
+    (open && !preparing && !models ? "Couldn’t load models." : undefined);
+  const defaultId = models?.resolvedDefaultId;
+  const selected =
+    models?.selected === "default" && defaultId ? defaultId : models?.selected;
+  const choices = models?.options.filter(
+    ({ id }) => !defaultId || id !== "default"
+  );
+  const model = choices?.find(({ id }) => id === selected);
   const label = model?.name || "Model";
   const stops = effort?.options ?? [];
   // The slider needs the latest local position during a drag, including when
@@ -149,6 +158,7 @@ export function AcpModelPicker({
             variant="ghost"
             size="xs"
             aria-label="Choose model"
+            aria-busy={!!preparing}
             aria-description={[
               label,
               hasEffort && labels[index],
@@ -168,12 +178,12 @@ export function AcpModelPicker({
             <span className="truncate">
               {open && editing && hasEffort ? "Select effort" : label}
             </span>
-            {hasEffort && !(open && editing) && (
+            {hasEffort && current !== "default" && !(open && editing) && (
               <span className="max-w-[55%] shrink-0 truncate text-muted-foreground">
                 {labels[index]}
               </span>
             )}
-            {(!hasEffort || (open && !editing)) && (
+            {(!hasEffort || current === "default" || (open && !editing)) && (
               <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
             )}
           </Button>
@@ -277,7 +287,7 @@ export function AcpModelPicker({
                             ? "Standard"
                             : "Model"}
                     </span>
-                    {!!models?.options.length && (
+                    {!!choices?.length && (
                       <button
                         type="button"
                         className="flex max-w-full items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
@@ -335,7 +345,7 @@ export function AcpModelPicker({
                   </label>
                 )}
               </div>
-            ) : models?.options.length ? (
+            ) : choices?.length ? (
               <Command>
                 <div className="flex h-12 items-center gap-1 border-b px-3">
                   {settings && (
@@ -355,14 +365,14 @@ export function AcpModelPicker({
                 <CommandList className="max-h-[min(45vh,20rem)]">
                   <CommandEmpty>No models match your search.</CommandEmpty>
                   <CommandGroup>
-                    {models.options.map(({ id, name }) => (
+                    {choices.map(({ id, name }) => (
                       <CommandItem
                         key={id}
                         value={id}
                         keywords={[name]}
                         disabled={disabled}
                         onSelect={() => {
-                          if (id !== models.selected)
+                          if (id !== selected)
                             void controller.dispatch({
                               type: "model",
                               id,
@@ -374,9 +384,7 @@ export function AcpModelPicker({
                       >
                         <Logo aria-hidden className="size-3.5" />
                         <span className="min-w-0 flex-1 truncate">{name}</span>
-                        {id === models.selected && (
-                          <CheckIcon className="size-3.5" />
-                        )}
+                        {id === selected && <CheckIcon className="size-3.5" />}
                       </CommandItem>
                     ))}
                   </CommandGroup>

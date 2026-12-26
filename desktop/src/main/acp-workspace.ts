@@ -165,6 +165,12 @@ export class AcpWorkspace {
   private speed?: AcpView["speed"];
   private plan?: AcpView["plan"];
   private preparing = false;
+  private presented = false;
+  private preview?: Pick<
+    AcpView,
+    "models" | "effort" | "speed" | "ultracode" | "plan"
+  >;
+  private probe?: { owner?: ReturnType<typeof AcpProcess.launch> };
   private commands?: AcpView["commands"];
   private usage?: AcpView["usage"];
   // Only local message IDs cross the bridge. Cursor authority is live and session-scoped.
@@ -251,6 +257,65 @@ export class AcpWorkspace {
       };
     });
   }
+  /** Called after admitting the chat frame. A reload or a window handoff
+   * shares the active snapshot, including a pending or failed lookup. */
+  present() {
+    if (!this.presented) {
+      this.presented = true;
+      void this.previewModels();
+    }
+    return this.view();
+  }
+
+  private stopPreview() {
+    const owner = this.probe?.owner;
+    this.probe = undefined;
+    if (owner) this.retired = owner.close().catch(() => false);
+  }
+
+  private async previewModels() {
+    const { agent, peer, archived } = this.chat;
+    const install = this.installations.get(agent);
+    if (
+      !this.presented ||
+      this.closed ||
+      archived ||
+      !install ||
+      this.status !== "idle" ||
+      this.preparing ||
+      this.connection ||
+      this.probe
+    )
+      return;
+    const probe: { owner?: ReturnType<typeof AcpProcess.launch> } = {};
+    this.probe = probe;
+    try {
+      if (!(await this.retired) || this.probe !== probe) return;
+      await this.host.check();
+      if (this.probe !== probe) return;
+      // No tool source, session, prompt, credentials or extension grants.
+      const owner = AcpProcess.launch(
+        install,
+        this.host.bundle,
+        this.host.root,
+        () => {}
+      );
+      probe.owner = owner;
+      const choices = await owner.client.preview(this.host.root, peer);
+      if (this.probe !== probe) return;
+      await this.host.check();
+      if (this.probe === probe) this.preview = choices;
+    } catch {
+      // An optional lookup must not block the draft or surface startup errors
+      // before the user asks to connect. An explicit action can still retry.
+    } finally {
+      if (this.probe === probe) {
+        this.stopPreview();
+        this.publish();
+      }
+    }
+  }
+
   view(): AcpView {
     const { id: chatId, agent, draft, messages } = this.chat;
     return {
@@ -277,11 +342,14 @@ export class AcpWorkspace {
         this.connection?.client.hasMcpTools === false
           ? undefined
           : this.selection?.label,
-      models: this.models,
-      effort: this.effort,
-      ultracode: this.ultracode,
-      speed: this.speed,
-      plan: this.plan,
+      loadingModels: !!this.probe,
+      ...(this.preview ?? {
+        models: this.models,
+        effort: this.effort,
+        ultracode: this.ultracode,
+        speed: this.speed,
+        plan: this.plan,
+      }),
       preparing: this.preparing,
       commands: this.commands,
       usage: this.usage,
@@ -339,6 +407,12 @@ export class AcpWorkspace {
       this.disconnect();
       this.status = this.chat.outstanding ? "uncertain" : "idle";
       this.error = undefined;
+      void this.previewModels();
+    } else if (previous.archived !== this.chat.archived) {
+      if (this.chat.archived) {
+        this.stopPreview();
+        this.preview = undefined;
+      } else void this.previewModels();
     }
     this.publish();
   }
@@ -356,6 +430,8 @@ export class AcpWorkspace {
     this.lifetime = undefined;
   }
   private disconnect() {
+    this.stopPreview();
+    this.preview = undefined;
     this.endTurn();
     const desktop = this.desktop;
     this.desktop = undefined;
@@ -396,6 +472,7 @@ export class AcpWorkspace {
         this.chat.forkBefore = [...this.cursors.keys()];
         break;
       case "models":
+        this.preview = undefined;
         if (this.models && this.models.selected !== event.models.selected)
           this.usage = undefined;
         this.models = event.models;
@@ -549,20 +626,27 @@ export class AcpWorkspace {
     ) {
       if (
         action.chatId !== chat.id ||
-        !this.connection ||
-        this.status !== "idle"
+        (!this.connection && !this.preview) ||
+        this.status !== "idle" ||
+        chat.archived
       )
         throw new Error("Connect first");
-      const owner = this.connection;
-      const options = action.type === "model" ? this.models : this[action.type];
+      const field = action.type === "model" ? "models" : action.type;
+      const options = this.preview ? this.preview[field] : this[field];
       if (!options?.options.some((option) => option.id === action.id))
         throw new Error("Unavailable choice");
       this.configuring = true;
       this.error = undefined;
+      const revision = this.generation;
+      const current = () => !this.closed && this.generation === revision;
       try {
-        await this.host.check();
-        if (this.closed || this.connection !== owner)
-          throw new Error("Session changed");
+        // The setup reply is authoritative. A preview can be out of date by
+        // the time the user chooses a different model or effort.
+        await this.connect(chat, current);
+        const owner = this.connection;
+        if (!current() || !owner || !this.sessionId) return;
+        if (!this[field]?.options.some((option) => option.id === action.id))
+          throw new ClientError("That choice is no longer available.");
         switch (action.type) {
           case "model":
             await owner.client.setModel(action.id);
@@ -581,7 +665,8 @@ export class AcpWorkspace {
             break;
         }
       } catch (error) {
-        if (!this.closed && this.connection === owner) {
+        if (current()) {
+          if (!this.sessionId) this.disconnect();
           this.error =
             error instanceof ClientError
               ? error.message
@@ -596,7 +681,12 @@ export class AcpWorkspace {
     switch (action.type) {
       case "refresh":
         this.agents = this.scan();
-        if (this.status === "idle") this.error = undefined;
+        if (this.status === "idle") {
+          this.error = undefined;
+          this.stopPreview();
+          this.preview = undefined;
+          void this.previewModels();
+        }
         this.publish();
         return;
       case "select":
@@ -663,6 +753,7 @@ export class AcpWorkspace {
   }
 
   private async connect(chat: Chat, current: () => boolean) {
+    this.stopPreview();
     const revision = this.generation;
     if (!(await this.retired))
       throw new ClientError(
@@ -719,6 +810,8 @@ export class AcpWorkspace {
       );
       if (!current() || this.connection !== owner) return;
       this.sessionId = session;
+      this.preview = undefined;
+      this.models ??= { selected: "", options: [] };
       chat.canFork = owner.client.canFork;
     }
     await this.host.check();
@@ -831,7 +924,7 @@ export class AcpWorkspace {
     }
   }
 
-  // Opening the picker negotiates a session without committing a prompt.
+  // Explicit configuration and slash commands can open a real session.
   // Only Send binds its ID to saved history. An empty agent session may
   // not be resumable until the provider has accepted its first turn.
   private async start(chat: Chat, revision: number, text?: string) {
@@ -850,10 +943,7 @@ export class AcpWorkspace {
         );
       await this.connect(chat, current);
       if (!current() || !this.connection) return;
-      if (text === undefined) {
-        this.models ??= { selected: "", options: [] };
-        return;
-      }
+      if (text === undefined) return;
       if (
         capture &&
         (!this.connection.client.hasMcpTools || lifetime.signal.aborted)
