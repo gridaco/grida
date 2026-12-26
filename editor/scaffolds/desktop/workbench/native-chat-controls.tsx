@@ -1,19 +1,8 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ComponentProps,
-} from "react";
-import { Command as CommandPrimitive } from "cmdk";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { startOfToday, subDays } from "date-fns";
-import {
-  Dialog as DialogPrimitive,
-  DropdownMenu as DropdownMenuPrimitive,
-} from "radix-ui";
+import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import { toast } from "sonner";
 import { app, useDesktopBridge } from "@/lib/desktop/bridge";
 import { lifecycleFailures } from "../shared/chat-lifecycle-outcome";
@@ -40,10 +29,8 @@ import {
   FolderIcon,
   GitForkIcon,
   HashIcon,
-  ListIcon,
   PanelLeftOpenIcon,
   PencilIcon,
-  PlusIcon,
   SearchIcon,
   SparklesIcon,
   SettingsIcon,
@@ -73,7 +60,6 @@ import {
 } from "@app/ui/components/popover";
 import {
   Command,
-  CommandDialog,
   CommandInput,
   CommandList,
   CommandEmpty,
@@ -81,17 +67,10 @@ import {
   CommandItem,
 } from "@app/ui/components/command";
 import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuTrigger,
-} from "@app/ui/components/context-menu";
-import {
   Dialog,
   DialogContent,
   DialogFooter,
   DialogTitle,
-  DialogTrigger,
 } from "@app/ui/components/dialog";
 import { Input } from "@app/ui/components/input";
 import {
@@ -111,160 +90,10 @@ import {
   type NativeChatController,
   type NativeChatView,
 } from "@/lib/agent-chat/native-chat-controller";
-import { bindChatListDismissal } from "./chat-list-dismissal";
-import { bindChatListOpening } from "./chat-list-opening";
-import layout from "./native-chat-layout.module.css";
+import { ChatListHeader, ChatTitleInput, selectAll } from "./chat-list-header";
 import { useNativeChatWindowState } from "./use-native-chat-window-state";
 import { ChatGptRecoveryNotice } from "../shared/chatgpt-recovery-notice";
 import { ChatGptSubscriptionRecovery } from "@/lib/agent-chat/chatgpt-subscription-recovery";
-
-function ChatListButton({ className, ...props }: ComponentProps<"button">) {
-  return (
-    <button
-      type="button"
-      className={cn(
-        "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md whitespace-nowrap outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
-        className
-      )}
-      {...props}
-    />
-  );
-}
-
-function ChatListNewChatButton(props: ComponentProps<"button">) {
-  return (
-    <ChatListButton
-      className="mx-3 mt-3 h-8 justify-start px-2.5 text-sm"
-      {...props}
-    >
-      <PlusIcon aria-hidden className="size-4 text-muted-foreground" />
-      New chat
-    </ChatListButton>
-  );
-}
-
-function ChatListDivider() {
-  return (
-    <div
-      aria-hidden
-      data-slot="separator"
-      className="my-1 h-px shrink-0 bg-linear-to-r from-foreground/12 to-transparent rtl:bg-linear-to-l"
-    />
-  );
-}
-
-function ChatListBackdrop() {
-  return (
-    <div aria-hidden className={layout.chatListBackdrop}>
-      <span />
-      <span />
-      <span />
-    </div>
-  );
-}
-
-const chatListPanelClassName = `relative z-10 flex h-full flex-col font-normal text-foreground ${layout.chatListPanel}`;
-const chatListRowClassName =
-  "flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50";
-
-function ChatListRowContents({
-  title,
-  unread,
-  activity,
-}: {
-  title: string;
-  unread?: boolean;
-  activity: ReturnType<typeof chatActivity>;
-}) {
-  return (
-    <>
-      <span className={`min-w-0 flex-1 ${layout.chatListTitle}`}>
-        <span>{title}</span>
-      </span>
-      {unread && (
-        <span
-          role="img"
-          aria-label="Unread"
-          className="size-2 shrink-0 rounded-full bg-primary"
-        />
-      )}
-      <ChatActivityIndicators {...activity} appearance="tinted" />
-    </>
-  );
-}
-
-/** The gesture preview is visual only. Mounting cmdk would scroll its selected
- *  row into view and move the very scroll surface driving the gesture. */
-function ChatListSwipePreview({
-  controller,
-  state,
-}: {
-  controller: NativeChatController;
-  state: NativeChatView;
-}) {
-  return (
-    <div aria-hidden inert data-swipe-preview="" className={layout.chatList}>
-      <div className={`@container ${layout.chatListViewport}`}>
-        <ChatListBackdrop />
-        <div className={chatListPanelClassName}>
-          <div className="flex min-h-0 flex-1 flex-col">
-            <ChatListNewChatButton />
-            <ChatListDivider />
-            <div className="min-h-0 flex-1 overflow-clip px-2">
-              {state.sessions.length === 0 && (
-                <p className="py-6 text-center text-sm">
-                  {state.catalogLoading ? "Loading chats…" : "No chats found."}
-                </p>
-              )}
-              {chatsByDate(state.sessions, controller).map(([heading, ids]) => (
-                <div key={heading} className="overflow-hidden p-1">
-                  <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                    {heading}
-                  </div>
-                  {ids.map((id) => (
-                    <div
-                      key={id}
-                      className={cn(
-                        chatListRowClassName,
-                        state.selected === id && "bg-foreground/8"
-                      )}
-                    >
-                      <ChatListRowContents
-                        title={controller.chatTitle(id)}
-                        unread={controller.chatReadState(id)?.unread}
-                        activity={chatActivity(state, id)}
-                      />
-                    </div>
-                  ))}
-                </div>
-              ))}
-            </div>
-          </div>
-          {state.catalogError && (
-            <p className="px-5 py-2 text-xs text-destructive">
-              {state.catalogError}
-            </p>
-          )}
-          <div className="flex shrink-0 flex-wrap items-center gap-1 px-3 pt-1 pb-3">
-            <ChatListButton className="size-6">
-              <SearchIcon aria-hidden className="size-3" />
-            </ChatListButton>
-            {(state.catalogCursor || state.catalogError) && (
-              <ChatListButton className="h-6 px-2 text-xs">
-                Newest chats
-              </ChatListButton>
-            )}
-            {state.nextCatalogCursor && (
-              <ChatListButton className="h-6 px-2 text-xs">
-                Older chats
-              </ChatListButton>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 export function ReturnChatToMainWindowButton() {
   const returnToMainWindow = useDesktopBridge()?.nativeChat?.returnToMainWindow;
@@ -322,11 +151,6 @@ export function NativeChatHeader({
   onOpenDraftWindow?: () => Promise<void>;
 }) {
   const catalog = useDesktopBridge()?.chatCatalog;
-  const [presentation, setPresentation] = useState<
-    "closed" | "preview" | "open" | "swipe"
-  >("closed");
-  const open = presentation === "open" || presentation === "swipe";
-  const previewing = presentation === "preview";
   const [optionsMenu, setOptionsMenu] = useState<{ scope: number } | null>(
     null
   );
@@ -337,13 +161,6 @@ export function NativeChatHeader({
   } | null>(null);
   const chatListTrigger = useRef<HTMLButtonElement>(null);
   const pickerOpen = useRef(false);
-  const pickerPreview = useRef(false);
-  const returnFocusToTrigger = useRef(true);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const chatListPanel = useRef<HTMLDivElement>(null);
-  const chatListGutter = useRef<HTMLDivElement>(null);
-  const selecting = useRef(false);
-  const listRename = useRef<string | null>(null);
   const renaming = useRef(false);
   const openingFind = useRef(false);
   const titleInput = useRef<HTMLInputElement>(null);
@@ -387,80 +204,6 @@ export function NativeChatHeader({
       release();
     };
   }, [catalog, controller, disabled, workspaceId]);
-  const closeChatList = useCallback(() => {
-    pickerOpen.current = false;
-    pickerPreview.current = false;
-    setSearchOpen(false);
-    setPresentation("closed");
-  }, []);
-  const openChatList = useCallback(
-    (presentation: "open" | "swipe") => {
-      pickerOpen.current = true;
-      pickerPreview.current = false;
-      returnFocusToTrigger.current = presentation === "open";
-      setPresentation(presentation);
-      selecting.current = false;
-      listRename.current = null;
-      void controller.listChats(null, false);
-    },
-    [controller]
-  );
-
-  const bindOpening = useCallback(
-    (header: HTMLElement | null) => {
-      const surface = header?.closest<HTMLDivElement>(
-        "[data-chat-list-swipe-surface]"
-      );
-      const spacer = surface?.querySelector<HTMLElement>(
-        `:scope > .${layout.chatListSwipeSpacer}`
-      );
-      if (!surface || !spacer || disabled) return;
-      return bindChatListOpening(
-        surface,
-        spacer,
-        () => !pickerOpen.current && !header?.closest("[inert]"),
-        () => {
-          pickerPreview.current = true;
-          setPresentation("preview");
-        },
-        (opened) => {
-          if (!pickerPreview.current) return;
-          if (opened) openChatList("swipe");
-          else closeChatList();
-        }
-      );
-    },
-    [closeChatList, disabled, openChatList]
-  );
-
-  const bindChatList = useCallback(
-    (backdrop: HTMLButtonElement | null) => {
-      // Own the gesture for the lifetime of this DOM node. Radix can recompose
-      // its Content ref during the same open dialog and interrupt a live swipe.
-      const dialog = backdrop?.closest<HTMLDivElement>('[role="dialog"]');
-      const panel = chatListPanel.current;
-      const gutter = chatListGutter.current;
-      if (dialog && panel && backdrop && gutter)
-        return bindChatListDismissal(
-          dialog,
-          panel,
-          backdrop,
-          gutter,
-          (source) => {
-            if (source === "gesture") returnFocusToTrigger.current = false;
-            closeChatList();
-          }
-        );
-    },
-    [closeChatList]
-  );
-
-  function selectChatFromList(sessionId: string | null) {
-    selecting.current = true;
-    void controller.select(sessionId);
-    closeChatList();
-  }
-
   async function openChatWindow() {
     const { scope, selected, loading } = controller.read();
     const attachmentId = controller.presentedAttachmentId;
@@ -571,14 +314,40 @@ export function NativeChatHeader({
     else onChatSelected?.();
   }
   return (
-    <header
-      ref={bindOpening}
-      data-testid="native-chat-header"
-      className={`flex h-10 shrink-0 items-center gap-2 text-xs font-medium ${layout.contentInset}`}
-    >
-      {previewing && (
-        <ChatListSwipePreview controller={controller} state={state} />
+    <ChatListHeader
+      testId="native-chat-header"
+      controller={controller}
+      state={state}
+      activityFor={(id) => chatActivity(state, id)}
+      openRef={pickerOpen}
+      chatListTrigger={chatListTrigger}
+      disabled={disabled}
+      onChatSelected={onChatSelected}
+      renderOptions={(id, afterClose) => (
+        <ChatMenuItems
+          controller={controller}
+          state={state}
+          sessionId={id}
+          listed
+          workingDirectory={workingDirectory}
+          onRename={
+            (id === state.selected ? !!entry : controller.canOrganizeChats)
+              ? () =>
+                  afterClose(
+                    () =>
+                      void renameFromList(id).catch(() => {
+                        toast.error("Couldn't load this chat to rename it.");
+                        onChatSelected?.();
+                      })
+                  )
+              : undefined
+          }
+          onArchive={archiveChat}
+          onRestore={restoreChat}
+          onDelete={deleteChat}
+        />
       )}
+    >
       {renameTarget && renameTarget.scope === state.scope && (
         <RenameSavedChatDialog
           controller={controller}
@@ -587,292 +356,6 @@ export function NativeChatHeader({
           restoreFocus={() => chatListTrigger.current?.focus()}
         />
       )}
-      <Dialog
-        modal={false}
-        open={open}
-        onOpenChange={(next) => {
-          if (next) openChatList("open");
-          else closeChatList();
-        }}
-      >
-        <DialogTrigger asChild>
-          <Button
-            ref={chatListTrigger}
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            disabled={disabled}
-            className="relative"
-            aria-label="Open chat list"
-            aria-description={state.hasUnreadChats ? "Unread chats" : undefined}
-            title="Open chat list"
-          >
-            <ListIcon className="size-3.5" />
-            {state.hasUnreadChats && (
-              <span
-                aria-hidden
-                className="pointer-events-none absolute end-0.5 top-0.5 size-1.5 rounded-full bg-primary"
-              />
-            )}
-          </Button>
-        </DialogTrigger>
-        <DialogPrimitive.Content
-          aria-describedby={undefined}
-          inert={!open}
-          data-swipe-opened={presentation === "swipe" ? "" : undefined}
-          className={layout.chatList}
-          onOpenAutoFocus={(event) => {
-            if (presentation === "swipe") event.preventDefault();
-          }}
-          onCloseAutoFocus={(event) => {
-            if (!returnFocusToTrigger.current) event.preventDefault();
-            const rename = listRename.current;
-            listRename.current = null;
-            if (rename) {
-              event.preventDefault();
-              void renameFromList(rename).catch(() => {
-                toast.error("Couldn't load this chat to rename it.");
-                onChatSelected?.();
-              });
-              return;
-            }
-            // Selecting a chat hands focus to its composer.
-            if (selecting.current) {
-              event.preventDefault();
-              onChatSelected?.();
-            }
-            selecting.current = false;
-          }}
-        >
-          <div className={`@container ${layout.chatListViewport}`}>
-            <DialogTitle className="sr-only">Chat list</DialogTitle>
-            <ChatListBackdrop />
-            <div ref={chatListPanel} className={chatListPanelClassName}>
-              <CommandPrimitive
-                tabIndex={0}
-                className="flex min-h-0 flex-1 flex-col rounded-md outline-none"
-                label="Chats"
-                shouldFilter={false}
-                disablePointerSelection
-                defaultValue={
-                  !state.profileBusy &&
-                  state.selected &&
-                  state.sessions.includes(state.selected)
-                    ? state.selected
-                    : undefined
-                }
-              >
-                <ChatListNewChatButton
-                  disabled={disabled || state.profileBusy}
-                  onKeyDown={(event) => event.stopPropagation()}
-                  onClick={() => selectChatFromList(null)}
-                />
-                <ChatListDivider />
-                <CommandPrimitive.List
-                  label="Chats"
-                  className="min-h-0 flex-1 scroll-py-1 overflow-x-hidden overflow-y-auto outline-none [inline-size:100cqi] [scrollbar-width:none] [&>[cmdk-list-sizer]]:relative [&>[cmdk-list-sizer]]:min-h-full"
-                >
-                  <div className="[inline-size:var(--chat-list-panel-width)] px-2">
-                    <CommandEmpty>
-                      {state.catalogLoading
-                        ? "Loading chats…"
-                        : "No chats found."}
-                    </CommandEmpty>
-                    {chatsByDate(state.sessions, controller).map(
-                      ([heading, ids]) => (
-                        <CommandPrimitive.Group
-                          key={heading}
-                          value={heading}
-                          heading={heading}
-                          className="overflow-hidden p-1 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:text-muted-foreground"
-                        >
-                          {ids.map((id) => {
-                            const chatTitle = controller.chatTitle(id);
-                            const readState = controller.chatReadState(id);
-                            const activeRow = state.selected === id;
-                            const canRename = activeRow
-                              ? !!entry
-                              : controller.canOrganizeChats;
-                            const row = (
-                              <CommandPrimitive.Item
-                                value={id}
-                                disabled={state.profileBusy}
-                                aria-current={activeRow ? "true" : undefined}
-                                className={cn(
-                                  chatListRowClassName,
-                                  activeRow
-                                    ? "bg-foreground/8"
-                                    : "group-hover/chat-row:bg-foreground/5 data-[selected=true]:bg-foreground/5"
-                                )}
-                                onSelect={() => selectChatFromList(id)}
-                              >
-                                <ChatListRowContents
-                                  title={chatTitle}
-                                  unread={readState?.unread}
-                                  activity={chatActivity(state, id)}
-                                />
-                              </CommandPrimitive.Item>
-                            );
-                            return (
-                              <div
-                                key={id}
-                                className={`group/chat-row ${layout.chatListRow}`}
-                              >
-                                {readState ? (
-                                  <ContextMenu>
-                                    <ContextMenuTrigger asChild>
-                                      {row}
-                                    </ContextMenuTrigger>
-                                    <ContextMenuContent>
-                                      <ContextMenuItem
-                                        onSelect={() =>
-                                          void controller.markChatUnread(id)
-                                        }
-                                      >
-                                        <EyeOffIcon aria-hidden />
-                                        Mark as unread
-                                      </ContextMenuItem>
-                                    </ContextMenuContent>
-                                  </ContextMenu>
-                                ) : (
-                                  row
-                                )}
-                                <DropdownMenu modal={false}>
-                                  <DropdownMenuTrigger asChild>
-                                    <ChatListButton
-                                      aria-label={`Options for ${chatTitle}`}
-                                      disabled={state.profileBusy}
-                                      className={`absolute top-1/2 size-6 -translate-y-1/2 ${layout.chatListRowMenu}`}
-                                      onKeyDown={(event) =>
-                                        event.stopPropagation()
-                                      }
-                                    >
-                                      <EllipsisVerticalIcon className="size-3.5" />
-                                    </ChatListButton>
-                                  </DropdownMenuTrigger>
-                                  <DropdownMenuContent
-                                    side="right"
-                                    align="start"
-                                    className="w-52"
-                                    onKeyDown={(event) =>
-                                      event.stopPropagation()
-                                    }
-                                  >
-                                    <ChatMenuItems
-                                      controller={controller}
-                                      state={state}
-                                      sessionId={id}
-                                      listed
-                                      workingDirectory={workingDirectory}
-                                      onRename={
-                                        canRename
-                                          ? () => {
-                                              listRename.current = id;
-                                              closeChatList();
-                                            }
-                                          : undefined
-                                      }
-                                      onArchive={archiveChat}
-                                      onRestore={restoreChat}
-                                      onDelete={deleteChat}
-                                    />
-                                  </DropdownMenuContent>
-                                </DropdownMenu>
-                              </div>
-                            );
-                          })}
-                        </CommandPrimitive.Group>
-                      )
-                    )}
-                  </div>
-                  <div
-                    ref={chatListGutter}
-                    aria-hidden
-                    className="absolute inset-y-0 end-0 start-(--chat-list-panel-width) [touch-action:pan-y_pinch-zoom]"
-                  />
-                </CommandPrimitive.List>
-              </CommandPrimitive>
-              {state.catalogError && (
-                <p role="alert" className="px-5 py-2 text-xs text-destructive">
-                  {state.catalogError}
-                </p>
-              )}
-              <div className="flex shrink-0 flex-wrap items-center gap-1 px-3 pt-1 pb-3">
-                <CommandDialog
-                  open={searchOpen}
-                  onOpenChange={setSearchOpen}
-                  title="Search chats"
-                  description="Search the current page of saved chats"
-                  onCloseAutoFocus={(event) => {
-                    if (!pickerOpen.current) event.preventDefault();
-                  }}
-                  trigger={
-                    <ChatListButton
-                      aria-label="Search chats"
-                      className="size-6"
-                    >
-                      <SearchIcon aria-hidden className="size-3" />
-                    </ChatListButton>
-                  }
-                >
-                  <CommandInput placeholder="Search chats…" className="pe-10" />
-                  <CommandList label="Chat search results">
-                    <CommandEmpty>
-                      {state.catalogLoading
-                        ? "Loading chats…"
-                        : "No matches on this page."}
-                    </CommandEmpty>
-                    {state.sessions.map((id) => {
-                      const title = controller.chatTitle(id);
-                      return (
-                        <CommandItem
-                          key={id}
-                          value={`${id} ${title}`}
-                          disabled={state.profileBusy}
-                          onSelect={() => selectChatFromList(id)}
-                        >
-                          <span className="min-w-0 flex-1 truncate">
-                            {title}
-                          </span>
-                          <ChatActivityIndicators
-                            {...chatActivity(state, id)}
-                          />
-                        </CommandItem>
-                      );
-                    })}
-                  </CommandList>
-                </CommandDialog>
-                {(state.catalogCursor || state.catalogError) && (
-                  <ChatListButton
-                    className="h-6 px-2 text-xs"
-                    disabled={state.catalogLoading}
-                    onClick={() => void controller.listChats()}
-                  >
-                    Newest chats
-                  </ChatListButton>
-                )}
-                {state.nextCatalogCursor && (
-                  <ChatListButton
-                    className="h-6 px-2 text-xs"
-                    disabled={state.catalogLoading}
-                    onClick={() =>
-                      void controller.listChats(state.nextCatalogCursor)
-                    }
-                  >
-                    Older chats
-                  </ChatListButton>
-                )}
-              </div>
-            </div>
-            <button
-              ref={bindChatList}
-              type="button"
-              aria-label="Close chat list"
-              className="absolute inset-0 cursor-default [touch-action:pan-y_pinch-zoom] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-            />
-          </div>
-        </DialogPrimitive.Content>
-      </Dialog>
       {state.catalogDraft ? (
         <ChatTitleInput
           inputRef={titleInput}
@@ -989,7 +472,7 @@ export function NativeChatHeader({
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-    </header>
+    </ChatListHeader>
   );
 }
 
@@ -1240,25 +723,6 @@ async function copyChatValue(value: string, confirmation: string) {
   } catch {
     toast.error("Couldn't copy to the clipboard.");
   }
-}
-
-function chatsByDate(ids: readonly string[], controller: NativeChatController) {
-  const today = startOfToday().getTime();
-  const yesterday = subDays(today, 1).getTime();
-  const groups: Record<string, string[]> = {
-    Today: [],
-    Yesterday: [],
-    Earlier: [],
-    Undated: [],
-  };
-  for (const id of ids) {
-    const atMs = controller.chatLastActivityAtMs(id);
-    if (atMs === undefined) groups.Undated.push(id);
-    else if (atMs >= today) groups.Today.push(id);
-    else if (atMs >= yesterday) groups.Yesterday.push(id);
-    else groups.Earlier.push(id);
-  }
-  return Object.entries(groups).filter(([, ids]) => ids.length > 0);
 }
 
 /** Effort stops from least to most, as shown on the slider. */
@@ -2007,64 +1471,6 @@ function ConnectionIcon({ connection }: { connection?: string }) {
  * Renames the chat in place: the title itself becomes editable, selected and
  * in the same type. Enter or leaving the field saves; Escape cancels.
  */
-function ChatTitleInput({
-  inputRef,
-  focusOnMount,
-  value,
-  disabled,
-  onChange,
-  onCommit,
-  onCancel,
-}: {
-  inputRef: React.RefObject<HTMLInputElement | null>;
-  /** False when a closing menu hands focus over instead. */
-  focusOnMount: boolean;
-  value: string;
-  disabled: boolean;
-  onChange: (text: string) => void;
-  onCommit: () => void;
-  onCancel: () => void;
-}) {
-  const cancelled = useRef(false);
-  const focus = useRef(focusOnMount);
-  useEffect(() => {
-    if (focus.current) selectAll(inputRef.current);
-  }, [inputRef]);
-  return (
-    <input
-      ref={inputRef}
-      aria-label="Chat title"
-      maxLength={256}
-      value={value}
-      disabled={disabled}
-      placeholder={NEW_CHAT_TITLE}
-      onChange={(e) => onChange(e.target.value)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-          e.preventDefault();
-          e.currentTarget.blur();
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          cancelled.current = true;
-          onCancel();
-        }
-      }}
-      onBlur={() => {
-        if (!cancelled.current) onCommit();
-      }}
-      // Outlined so editing reads differently from selected text; the
-      // negative margin keeps the text where the title was.
-      className="-mx-1 min-w-0 flex-1 truncate rounded-sm border-0 bg-transparent px-1 py-0.5 text-xs font-medium text-foreground outline-none ring-1 ring-ring"
-    />
-  );
-}
-
-function selectAll(input: HTMLInputElement | null) {
-  if (!input) return;
-  input.focus();
-  input.select();
-}
-
 /** How long a newly arrived title takes to type in. */
 const TITLE_REVEAL_MS = 600;
 
