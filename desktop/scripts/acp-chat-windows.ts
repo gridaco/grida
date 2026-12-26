@@ -54,7 +54,8 @@ export class AcpChatWindows {
     private readonly search: (
       query: string,
       signal: AbortSignal
-    ) => Promise<WorkspacePathMatch[]>
+    ) => Promise<WorkspacePathMatch[]>,
+    private readonly directory: { check(): Promise<void>; copy(): void }
   ) {}
 
   private check(event: IpcMainInvokeEvent, endpoint: Endpoint) {
@@ -96,15 +97,23 @@ export class AcpChatWindows {
     return this.chat.dispatch(action);
   }
 
+  private checkChat(event: IpcMainInvokeEvent, chatId: string) {
+    if (this.popup?.opening) throw new Error("Chat is moving");
+    this.check(event, this.popup ?? this.workspace);
+    if (this.chat.view().chatId !== chatId) throw new Error("Inactive chat");
+  }
+
+  async copyWorkingDirectory(event: IpcMainInvokeEvent, chatId: string) {
+    this.checkChat(event, chatId);
+    await this.directory.check();
+    this.checkChat(event, chatId);
+    this.directory.copy();
+  }
+
   /** Search only names inside the captured workspace. A late result cannot
    * cross into a new window, chat or document, even on the same root. */
   async searchPaths(event: IpcMainInvokeEvent, chatId: string, query: string) {
-    const verify = () => {
-      if (this.popup?.opening) throw new Error("Chat is moving");
-      this.check(event, this.popup ?? this.workspace);
-      if (this.chat.view().chatId !== chatId) throw new Error("Inactive chat");
-    };
-    verify();
+    this.checkChat(event, chatId);
     if (
       typeof query !== "string" ||
       Buffer.byteLength(query) > 4096 ||
@@ -117,7 +126,7 @@ export class AcpChatWindows {
     try {
       const matches = await this.search(query, request.signal);
       request.signal.throwIfAborted();
-      verify();
+      this.checkChat(event, chatId);
       return matches;
     } finally {
       if (this.lookup === request) this.lookup = undefined;

@@ -5,8 +5,16 @@ import {
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withMcpRequestMeta } from "@agentclientprotocol/sdk/unstable";
-import { AcpClient, type AcpClientEvent, type AcpMcpTools } from "./acp-client";
+import {
+  McpBindingErrorCode,
+  withMcpRequestMeta,
+} from "@agentclientprotocol/sdk/unstable";
+import {
+  AcpClient,
+  validTool,
+  type AcpClientEvent,
+  type AcpMcpTools,
+} from "./acp-client";
 
 const sessionId = "local-session";
 const cwd = "/project";
@@ -221,11 +229,19 @@ describe("AcpClient", () => {
       { type: "text", text: "one" },
       {
         type: "tool",
-        tool: { id: "tool", title: "Read file", status: "in_progress" },
+        tool: {
+          id: expect.any(String),
+          title: "Read file",
+          status: "in_progress",
+        },
       },
       {
         type: "tool",
-        tool: { id: "tool", title: "Read file", status: "completed" },
+        tool: {
+          id: expect.any(String),
+          title: "Read file",
+          status: "completed",
+        },
       },
     ]);
     const second = p.client.prompt("next");
@@ -236,6 +252,176 @@ describe("AcpClient", () => {
     });
     p.send({ id: next.id, result: { stopReason: "end_turn" } });
     expect(await second).toBe("completed");
+  });
+
+  it("merges independent file and diff snapshots without retaining tool data or peer ids", async () => {
+    const p = peer();
+    await p.start();
+    const turn = p.client.prompt("edit");
+    const prompt = await p.read();
+    const toolCallId = "sensitive-wire-id";
+    p.update({
+      sessionUpdate: "tool_call",
+      toolCallId,
+      title: "Write /project/sensitive-file",
+      kind: "edit",
+      locations: [
+        {
+          path: "/project/src/demo.ts",
+          line: 9,
+          _meta: { private: "sensitive-meta" },
+        },
+        { path: "/project/src/demo.ts", line: 9 },
+      ],
+      rawInput: { source: "sensitive-input" },
+      rawOutput: "sensitive-output",
+      content: [
+        {
+          type: "diff",
+          path: "/project/src/demo.ts",
+          oldText: "sensitive-before\n",
+          newText: "sensitive-after\r\ntwo\n",
+        },
+        { type: "diff", path: "/project/src/new.ts", newText: "new" },
+        {
+          type: "content",
+          content: { type: "text", text: "sensitive-output" },
+        },
+        {
+          type: "content",
+          content: {
+            type: "image",
+            data: "c2Vuc2l0aXZl",
+            mimeType: "image/png",
+          },
+        },
+      ],
+    });
+    const update = { sessionUpdate: "tool_call_update", toolCallId };
+    p.update({
+      ...update,
+      status: "in_progress",
+      locations: null,
+      content: null,
+    });
+    p.update({ ...update, locations: [{ path: "/project/README.md" }] });
+    p.update({ ...update, content: [] });
+    p.update({ ...update, locations: [], status: "completed" });
+    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    await turn;
+    const tools = p.events.filter((e) => e.type === "tool").map((e) => e.tool);
+    expect(JSON.stringify(tools)).not.toMatch(
+      /sensitive|c2Vuc2l0aXZl|\/project\//
+    );
+    const base = { id: tools[0].id, title: "Edit file", kind: "edit" };
+    const detail = "2 diffs · 1 → 3 lines";
+    const paths = [{ path: "src/demo.ts" }, { path: "src/new.ts" }];
+    const locations = [{ ...paths[0], line: 9 }, paths[1]];
+    const readme = { path: "README.md" };
+    expect(tools).toEqual([
+      { ...base, status: "pending", locations, detail },
+      { ...base, status: "in_progress", locations, detail },
+      { ...base, status: "in_progress", locations: [readme, ...paths], detail },
+      { ...base, status: "in_progress", locations: [readme] },
+      { ...base, status: "completed" },
+    ]);
+    expect(tools.every(validTool)).toBe(true);
+  });
+
+  it("limits display paths to bounded workspace labels and drops command lines, credentials and URLs", async () => {
+    const p = peer();
+    await p.start();
+    const turn = p.client.prompt("check");
+    const prompt = await p.read();
+    const allowed = Array.from({ length: 10 }, (_, index) => ({
+      path: "docs/Section " + index + ".md",
+      line: index + 1,
+    }));
+    p.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "cmd",
+      kind: "execute",
+      title: "curl -u user:password https://private.invalid/",
+      locations: [
+        ...[
+          "/project-other/cert",
+          "../outside",
+          "/project/foo/../escape",
+          "/project/.env",
+          "/project/.ssh/id_rsa",
+          "/project/credentials.json",
+          "/project/secret.pem",
+          "/project/private-key.p12",
+          "/project/Bearer abc",
+          "/project/a?query",
+          "/project/a\nb",
+          "/project/a\u202Eb",
+          "https://private.invalid",
+          "x".repeat(257),
+        ].map((path) => ({ path })),
+        ...allowed,
+      ],
+    });
+    p.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "fetch",
+      kind: "fetch",
+      title: "https://private.invalid/secret",
+    });
+    p.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "custom",
+      title: "sensitive",
+    });
+    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    await turn;
+    const tools = p.events.filter((e) => e.type === "tool").map((e) => e.tool);
+    expect(tools).toEqual([
+      {
+        id: expect.any(String),
+        title: "Run command",
+        kind: "execute",
+        locations: allowed.slice(0, 8),
+        status: "pending",
+      },
+      {
+        id: expect.any(String),
+        title: "Fetch",
+        kind: "fetch",
+        status: "pending",
+      },
+      { id: expect.any(String), title: "Tool", status: "pending" },
+    ]);
+  });
+
+  it("restores legacy rows but rejects arbitrary tool data, unsafe paths and invalid kinds in local history", () => {
+    const row = {
+      id: "tool",
+      title: "Read README.md",
+      status: "completed" as const,
+    };
+    expect(validTool(row)).toBe(true);
+    expect(
+      validTool({
+        ...row,
+        kind: "read",
+        locations: [{ path: "README.md", line: 1 }],
+      })
+    ).toBe(true);
+    for (const invalid of [
+      { kind: "constructor" },
+      { detail: "raw result" },
+      { rawInput: "private" },
+      { locations: [{ path: "../escape" }] },
+      { locations: [{ path: "/outside" }] },
+      { locations: [{ path: "secret.pem" }] },
+      { locations: [{ path: "a", line: 0 }] },
+      { locations: [{ path: "a", rawOutput: "private" }] },
+      { locations: Array(9).fill({ path: "a" }) },
+    ])
+      expect(
+        validTool({ ...row, ...invalid } as Parameters<typeof validTool>[0])
+      ).toBe(false);
   });
 
   it("separates progress from answers without splitting streamed text within one message", async () => {
@@ -346,6 +532,35 @@ describe("AcpClient", () => {
       });
     }
   );
+
+  it("changes only Claude's advertised Ultracode option and forgets it on withdrawal", async () => {
+    const setting = (value: string) => ({
+      ...speed("ultracode", value),
+      category: "model_config",
+    });
+    const p = peer("claude");
+    await p.start([setting("off")]);
+    expect(p.events[0]).toMatchObject({ ultracode: { selected: "off" } });
+    await expect(p.client.setUltracode("auto")).rejects.toThrow("unavailable");
+    const enable = p.client.setUltracode("on");
+    const request = await p.read();
+    expect(request).toMatchObject({
+      method: "session/set_config_option",
+      params: { sessionId, configId: "ultracode", value: "on" },
+    });
+    p.send({ id: request.id, result: { configOptions: [setting("on")] } });
+    await enable;
+    expect(p.events.at(-1)).toMatchObject({ ultracode: { selected: "on" } });
+    const disable = p.client.setUltracode("off");
+    p.send({ id: (await p.read()).id, result: { configOptions: [] } });
+    await expect(disable).rejects.toThrow("confirm");
+    await expect(p.client.setUltracode("on")).rejects.toThrow("unavailable");
+    const codex = peer();
+    await codex.start([setting("off")]);
+    await expect(codex.client.setUltracode("on")).rejects.toThrow(
+      "unavailable"
+    );
+  });
 
   it("changes only Codex collaboration mode and follows confirmation or withdrawal", async () => {
     const p = peer();
@@ -637,8 +852,63 @@ describe("AcpClient", () => {
     }
   );
 
-  async function replay(history: "matching" | "mismatched" | "incomplete") {
-    const p = peer();
+  it("binds Claude's reused root anchor to each prompt without treating child or end cursors as cuts", async () => {
+    const p = peer("claude");
+    await p.start([], true);
+    const child = { claudeCode: { parentToolUseId: "subagent" } };
+    const cursor = (cursorId: string, messageId = "root") => ({
+      sessionUpdate: "cursor_update",
+      cursorId,
+      anchor: { type: "agent_message", messageId, position: "after" },
+      capabilities: { fork: {} },
+    });
+    const initial = p.client.prompt("first", "one");
+    const request = await p.read();
+    p.update({ ...text("answer"), messageId: "root" });
+    p.update({ ...text("side"), messageId: "side", _meta: child });
+    p.send({ id: request.id, result: { stopReason: "end_turn" } });
+    await initial;
+
+    const cancelled = p.client.prompt("second", "two");
+    const next = await p.read();
+    p.update(cursor("child-only", "side"));
+    p.update({ ...cursor("child-patch"), _meta: child });
+    p.update(cursor("before-two"));
+    p.update(cursor("end-two"));
+    p.send({ id: next.id, result: { stopReason: "cancelled" } });
+    await cancelled;
+
+    const command = p.client.prompt("/context", "command");
+    const slash = await p.read();
+    p.update(cursor("command-end"));
+    p.send({ id: slash.id, result: { stopReason: "end_turn" } });
+    await command;
+    const final = p.client.prompt("third", "three");
+    const last = await p.read();
+    p.update(cursor("before-three"));
+    p.send({ id: last.id, result: { stopReason: "end_turn" } });
+    await final;
+
+    expect(p.events.filter((e) => e.type === "forkPoints").at(-1)).toEqual({
+      type: "forkPoints",
+      points: [
+        { before: "two", cursorId: "before-two" },
+        { before: "three", cursorId: "before-three" },
+      ],
+    });
+    for (const id of ["child-only", "child-patch", "end-two", "command-end"])
+      await expect(p.client.fork(id)).rejects.toThrow("unavailable");
+    const copy = p.client.fork("before-three");
+    const fork = await p.read();
+    expect(fork.params).toMatchObject({ sessionId, cursorId: "before-three" });
+    p.send({ id: fork.id, result: { sessionId: "branch" } });
+    expect(await copy).toBe("branch");
+  });
+
+  async function replay(
+    history: "matching" | "mismatched" | "incomplete" | "child"
+  ) {
+    const p = peer(history === "child" ? "claude" : "codex");
     const loading = p.client.start(cwd, sessionId, [
       { id: "local-one", text: "first" },
       { id: "local-two", text: "second" },
@@ -653,6 +923,13 @@ describe("AcpClient", () => {
       });
     user("u1", history === "mismatched" ? "another" : "first");
     p.update({ ...text("replayed private answer"), messageId: "a1" });
+    if (history === "child")
+      p.update({
+        ...text("child prompt"),
+        messageId: "child",
+        sessionUpdate: "user_message_chunk",
+        _meta: { claudeCode: { parentToolUseId: "tool" } },
+      });
     user("u2", "sec");
     if (history !== "incomplete") user("u2", "ond");
     p.update({
@@ -666,25 +943,28 @@ describe("AcpClient", () => {
     return p;
   }
 
-  it("matches a replayed point to the confirmed user turn without copying replay text", async () => {
-    const p = await replay("matching");
-    expect(p.events).toEqual([
-      {
-        type: "forkPoints",
-        points: [{ before: "local-two", cursorId: "cursor" }],
-      },
-    ]);
-    const fork = p.client.fork("cursor");
-    const branch = await p.read();
-    expect(branch.params).toMatchObject({ sessionId, cursorId: "cursor" });
-    p.send({
-      id: branch.id,
-      error: { code: -32602, message: "untrusted details" },
-    });
-    await expect(fork).rejects.toThrow(
-      "The local agent could not branch this chat."
-    );
-  });
+  it.each(["matching", "child"] as const)(
+    "matches the replayed root turn without copying history (%s)",
+    async (history) => {
+      const p = await replay(history);
+      expect(p.events).toEqual([
+        {
+          type: "forkPoints",
+          points: [{ before: "local-two", cursorId: "cursor" }],
+        },
+      ]);
+      const fork = p.client.fork("cursor");
+      const branch = await p.read();
+      expect(branch.params).toMatchObject({ sessionId, cursorId: "cursor" });
+      p.send({
+        id: branch.id,
+        error: { code: -32602, message: "untrusted details" },
+      });
+      await expect(fork).rejects.toThrow(
+        "The local agent could not branch this chat."
+      );
+    }
+  );
   it.each(["mismatched", "incomplete"] as const)(
     "ignores cursor updates for a %s replay",
     async (history) => {
@@ -816,6 +1096,40 @@ describe("AcpClient", () => {
     });
     p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
     expect(await turn).toBe("completed");
+  });
+
+  it("keeps the specific consent request separate from the retained action label", async () => {
+    const p = peer();
+    await p.start();
+    const turn = p.client.prompt("run");
+    const prompt = await p.read();
+    p.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "cmd",
+      kind: "execute",
+      title: "Run pnpm test?",
+    });
+    p.send({
+      id: 55,
+      method: "session/request_permission",
+      params: {
+        sessionId,
+        toolCall: { toolCallId: "cmd" },
+        options: [{ optionId: "no", name: "Reject", kind: "reject_once" }],
+      },
+    });
+    const review = await p.permission();
+    expect(review.title).toBe("Run pnpm test?");
+    expect(p.events.find((e) => e.type === "tool")?.tool.title).toBe(
+      "Run command"
+    );
+    p.client.answer(review.id, "no");
+    expect(await p.read()).toMatchObject({
+      id: 55,
+      result: { outcome: { outcome: "selected", optionId: "no" } },
+    });
+    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    await turn;
   });
 
   it("cancels pending permission requests and awaits the stop reason", async () => {
@@ -1003,6 +1317,43 @@ async function withTools(agent: "codex" | "claude" = "codex", resume?: string) {
 }
 
 describe("Grida MCP over ACP", () => {
+  it("keeps only local advertised MCP names in safe card titles", async () => {
+    const p = await withTools();
+    const turn = p.client.prompt("inspect");
+    const prompt = await p.read();
+    p.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "a",
+      title: "mcp.grida.inspect_canvas",
+    });
+    p.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "b",
+      name: "mcp__grida__inspect_canvas",
+      title: "Inspect sensitive canvas",
+    });
+    p.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "b",
+      status: "completed",
+    });
+    p.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "c",
+      title: "mcp.grida.unadvertised",
+    });
+    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    await turn;
+    expect(
+      p.events.filter((e) => e.type === "tool").map((e) => e.tool.title)
+    ).toEqual([
+      "mcp.grida.inspect_canvas",
+      "mcp__grida__inspect_canvas",
+      "mcp__grida__inspect_canvas",
+      "Tool",
+    ]);
+  });
+
   it("declares no server when the peer only offers HTTP", async () => {
     const p = peer();
     const host = toolHost();
@@ -1014,7 +1365,10 @@ describe("Grida MCP over ACP", () => {
     await started;
     expect(p.client.hasMcpTools).toBe(false);
     mcpRequest(p, "forged", 100);
-    expect(await p.read()).toMatchObject({ id: 100, error: { code: -33001 } });
+    expect(await p.read()).toMatchObject({
+      id: 100,
+      error: { code: McpBindingErrorCode.resourceNotFound },
+    });
     expect(host.call).not.toHaveBeenCalled();
   });
 
@@ -1069,7 +1423,7 @@ describe("Grida MCP over ACP", () => {
       mcpRequest(p, "other-server", 101, "tools/call", sessionId);
       expect(await p.read()).toMatchObject({
         id: 101,
-        error: { code: -33001 },
+        error: { code: McpBindingErrorCode.resourceNotFound },
       });
       mcpRequest(p, p.serverId, 102, "resources/read", sessionId);
       expect(await p.read()).toMatchObject({
@@ -1126,6 +1480,58 @@ describe("Grida MCP over ACP", () => {
     }
   );
 
+  it.each(["codex", "claude"] as const)(
+    "routes %s tool calls for the session/new root over MCP-over-ACP only during a prompt",
+    async (agent) => {
+      const p = await withTools(agent);
+      mcpRequest(p, p.serverId, 99, "tools/list", sessionId);
+      expect(await p.read()).toMatchObject({
+        id: 99,
+        result: { result: { tools: [source] } },
+      });
+      expect(p.client.hasMcpTools).toBe(true);
+      const turn = p.client.prompt("inspect");
+      const prompt = await p.read();
+      mcpRequest(p, p.serverId, 100, "tools/call", "other");
+      expect(await p.read()).toMatchObject({
+        id: 100,
+        error: { code: McpBindingErrorCode.invalidParams },
+      });
+      expect(p.host.call).not.toHaveBeenCalled();
+      mcpRequest(p, p.serverId, 101, "tools/call", sessionId);
+      expect(await p.read()).toMatchObject({
+        id: 101,
+        result: { result: { structuredContent: { id: "canvas" } } },
+      });
+      p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+      await turn;
+      mcpRequest(p, p.serverId, 102, "tools/call", sessionId);
+      expect(await p.read()).toMatchObject({
+        id: 102,
+        error: { code: McpBindingErrorCode.invalidParams },
+      });
+      expect(p.host.call).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it("only advertises Claude's catalog after tools/list on its own root registration", async () => {
+    const p = await withTools("claude");
+    expect(p.client.hasMcpTools).toBe(false);
+    mcpRequest(p, p.serverId, 100, "tools/list", "foreign");
+    expect(await p.read()).toMatchObject({
+      id: 100,
+      error: { code: McpBindingErrorCode.invalidParams },
+    });
+    expect(p.client.hasMcpTools).toBe(false);
+    mcpRequest(p, p.serverId, 101, "tools/list", sessionId);
+    expect(await p.read()).toMatchObject({
+      id: 101,
+      result: { result: { tools: [source] } },
+    });
+    expect(p.client.hasMcpTools).toBe(true);
+    expect(p.host.call).not.toHaveBeenCalled();
+  });
+
   it("requires explicit session attribution for Claude", async () => {
     const p = await withTools("claude");
     const turn = p.client.prompt("inspect");
@@ -1153,7 +1559,10 @@ describe("Grida MCP over ACP", () => {
     p.send({ id: fork.id, result: { sessionId: "branch" } });
     await copying;
     mcpRequest(p, branch, 102, "tools/list");
-    expect(await p.read()).toMatchObject({ id: 102, error: { code: -33001 } });
+    expect(await p.read()).toMatchObject({
+      id: 102,
+      error: { code: McpBindingErrorCode.resourceNotFound },
+    });
     expect(p.host.call).not.toHaveBeenCalled();
   });
 

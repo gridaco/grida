@@ -1,5 +1,5 @@
 // Opt-in development app. No account session, provider service, or production preload capability.
-import { app, dialog, ipcMain, Menu, BrowserWindow } from "electron";
+import { app, clipboard, dialog, ipcMain, Menu, BrowserWindow } from "electron";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -152,6 +152,9 @@ async function start() {
     return active.windows;
   }
   ipcMain.handle("acp:read", (event) => windows().read(event));
+  ipcMain.handle("acp:copy-directory", (event, chatId) =>
+    windows().copyWorkingDirectory(event, chatId)
+  );
   ipcMain.handle("acp:search-paths", (event, chatId, query) =>
     windows().searchPaths(event, chatId, query)
   );
@@ -283,7 +286,8 @@ async function start() {
           const matches = await workers.searchPaths(grant, query, signal);
           await check();
           return matches;
-        }
+        },
+        { check, copy: () => clipboard.writeText(grant.root) }
       );
       active = { window, chat, url, windows };
       await window.loadURL(url);

@@ -18,6 +18,7 @@ import {
 } from "@agentclientprotocol/sdk/unstable";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
 import { Readable, Writable } from "node:stream";
 import type {
   AcpAgent,
@@ -39,6 +40,7 @@ export type AcpClientEvent =
       models: AcpModels;
       effort?: AcpModels;
       speed?: AcpModels;
+      ultracode?: AcpModels;
       plan?: AcpModels;
     }
   | { type: "usage"; used: number; size: number }
@@ -53,9 +55,16 @@ const configIds = {
     model: "model",
     effort: "reasoning_effort",
     speed: "fast-mode",
+    ultracode: undefined,
     plan: "collaboration_mode",
   },
-  claude: { model: "model", effort: "effort", speed: "fast", plan: undefined },
+  claude: {
+    model: "model",
+    effort: "effort",
+    speed: "fast",
+    ultracode: "ultracode",
+    plan: undefined,
+  },
 } as const;
 type Picker = keyof (typeof configIds)[AcpAgent];
 
@@ -81,10 +90,224 @@ function validId(value: unknown): value is string {
   );
 }
 
+type ToolUpdate = Extract<
+  SessionUpdate,
+  { sessionUpdate: "tool_call" | "tool_call_update" }
+>;
+type ToolLocations = NonNullable<AcpTool["locations"]>;
+type ToolState = {
+  tool: AcpTool;
+  locations: ToolLocations;
+  diff?: { locations: ToolLocations; detail: string };
+  // Specific consent text stays in Main for the current turn only.
+  reviewTitle?: string;
+  name?: string;
+};
+
+const toolTitles: Record<NonNullable<AcpTool["kind"]>, string> = {
+  read: "Read file",
+  edit: "Edit file",
+  delete: "Delete file",
+  move: "Move file",
+  search: "Search",
+  execute: "Run command",
+  think: "Thinking",
+  fetch: "Fetch",
+  switch_mode: "Switch mode",
+  other: "Tool",
+};
+
+const staticTitles = new Set([
+  ...Object.values(toolTitles),
+  "Read",
+  "Edit",
+  "Write",
+  "Write file",
+  "Create file",
+  "List files",
+  "Bash",
+  "Grep",
+  "Glob",
+  "WebFetch",
+  "WebSearch",
+  "Web search",
+  "Apply patch",
+]);
+
+// Display paths are lexical workspace-relative labels, never file references.
+// Exclude hidden/configuration files, URLs, traversal and credential-like names.
+function displayPath(path: string) {
+  return (
+    typeof path === "string" &&
+    path.length > 0 &&
+    path.length <= 256 &&
+    path
+      .split("/")
+      .every((part) =>
+        /^[\p{L}\p{N}_@()[\]+-][\p{L}\p{N}\p{M}_@()[\]+. -]*$/u.test(part)
+      ) &&
+    !/(?:credentials?|secret|password|passwd|token|bearer|(?:api|private)[-_]?key|id_(?:rsa|ecdsa|ed25519)|\.(?:pem|key|p12|pfx)\b)/i.test(
+      path
+    ) &&
+    !/(?:\bsk-|gh[pousr]_|github_pat_|(?:AKIA|ASIA)[A-Z0-9]{16}|[a-z0-9]{40})/i.test(
+      path
+    )
+  );
+}
+
+function locationLabels(
+  cwd: string,
+  entries: { path: string; line?: number | null }[]
+) {
+  const result: ToolLocations = [];
+  if (!posix.isAbsolute(cwd)) return result;
+  for (const { path, line } of entries.slice(0, 64)) {
+    if (!path || path.length > 4096 || path.split("/").includes("..")) continue;
+    const relative = posix.relative(cwd, posix.resolve(cwd, path));
+    if (!displayPath(relative)) continue;
+    const numbered = line != null && Number.isSafeInteger(line) && line > 0;
+    if (
+      !result.some(
+        (entry) =>
+          entry.path === relative &&
+          entry.line === (numbered ? line : undefined)
+      )
+    )
+      result.push({ path: relative, ...(numbered && { line }) });
+    if (result.length === 8) break;
+  }
+  return result;
+}
+
+function lineCount(text: string) {
+  let lines = text && !text.endsWith("\n") ? 1 : 0;
+  for (let i = 0; i < text.length; i++) if (text[i] === "\n") lines++;
+  return lines;
+}
+
+function diffSummary(cwd: string, content: NonNullable<ToolUpdate["content"]>) {
+  if (content.length > 64) return;
+  const diffs = content.filter((entry) => entry.type === "diff");
+  if (!diffs.length) return;
+  let before = 0,
+    after = 0;
+  for (const diff of diffs) {
+    before += lineCount(diff.oldText ?? "");
+    after += lineCount(diff.newText);
+  }
+  // Counts describe only the supplied diff blocks, not lines added or removed.
+  return {
+    locations: locationLabels(cwd, diffs),
+    detail:
+      (diffs.length > 1 ? diffs.length + " diffs · " : "") +
+      before +
+      " → " +
+      after +
+      (after === 1 ? " line" : " lines"),
+  };
+}
+
+function gridaToolName(mcp: AcpMcp | undefined, name?: string | null) {
+  if (!mcp || !name || name.length > 150) return;
+  const match = /^(?:mcp\.grida\.|mcp__grida__)(\w+)$/.exec(name);
+  return match && mcp.hasTool(match[1]) ? name : undefined;
+}
+
+/** Keep ACP's two independently replaceable collections apart. A null or
+ * omitted field preserves it, an empty array explicitly withdraws it. */
+function toolState(
+  cwd: string,
+  update: ToolUpdate,
+  previous: ToolState | undefined,
+  mcp?: AcpMcp
+): ToolState {
+  const kind = update.kind ?? previous?.tool.kind;
+  const locations =
+    update.locations == null
+      ? (previous?.locations ?? [])
+      : locationLabels(cwd, update.locations);
+  const diff =
+    update.content == null ? previous?.diff : diffSummary(cwd, update.content);
+  const visible = [...locations];
+  for (const location of diff?.locations ?? []) {
+    if (visible.length === 8) break;
+    if (!visible.some((entry) => entry.path === location.path))
+      visible.push(location);
+  }
+  // Some peers put a full command, search query or URL in the title. Keep
+  // only known labels and names corresponding to locally advertised tools.
+  const reviewTitle = update.title ?? previous?.reviewTitle;
+  let title = toolTitles[kind ?? "other"];
+  if (reviewTitle && staticTitles.has(reviewTitle)) title = reviewTitle;
+  const name = gridaToolName(mcp, update.name ?? previous?.name);
+  const tool: AcpTool = {
+    id: previous?.tool.id ?? randomUUID(),
+    title: name ?? gridaToolName(mcp, reviewTitle) ?? title,
+    status: update.status ?? previous?.tool.status ?? "pending",
+    ...(kind && { kind }),
+    ...(visible.length && { locations: visible }),
+    ...(diff && { detail: diff.detail }),
+  };
+  return {
+    tool,
+    locations,
+    diff,
+    name,
+    reviewTitle:
+      reviewTitle && reviewTitle.length <= 4096 ? reviewTitle : undefined,
+  };
+}
+
+/** Validate the retained projection, including chats predating tool detail. */
+export function validTool(tool: AcpTool) {
+  return (
+    !!tool &&
+    validId(tool.id) &&
+    typeof tool.title === "string" &&
+    tool.title.length <= 512 &&
+    ["pending", "in_progress", "completed", "failed"].includes(tool.status) &&
+    (tool.kind === undefined ||
+      (typeof tool.kind === "string" &&
+        Object.hasOwn(toolTitles, tool.kind))) &&
+    (tool.detail === undefined ||
+      (typeof tool.detail === "string" &&
+        /^(?:\d{1,2} diffs · )?\d{1,8} → \d{1,8} lines?$/.test(tool.detail))) &&
+    (tool.locations === undefined ||
+      (Array.isArray(tool.locations) &&
+        tool.locations.length <= 8 &&
+        tool.locations.every(
+          (location) =>
+            !!location &&
+            displayPath(location.path) &&
+            Object.keys(location).every(
+              (key) => key === "path" || key === "line"
+            ) &&
+            (location.line === undefined ||
+              (Number.isSafeInteger(location.line) && location.line > 0))
+        ))) &&
+    Object.keys(tool).every((key) =>
+      [
+        "id",
+        "title",
+        "status",
+        "textOffset",
+        "kind",
+        "locations",
+        "detail",
+      ].includes(key)
+    )
+  );
+}
+
 function picker(
   config: SessionConfigOption[],
   id: string,
-  category: "model" | "thought_level" | "speed" | "collaboration_mode"
+  category:
+    | "model"
+    | "thought_level"
+    | "speed"
+    | "model_config"
+    | "collaboration_mode"
 ): AcpModels | undefined {
   const matches = config.filter((option) => option?.id === id);
   const option = matches[0];
@@ -111,7 +334,7 @@ function picker(
         !validId(choice.name) ||
         choice.name.length > 256 ||
         choices.has(choice.value) ||
-        (category === "speed" &&
+        ((category === "speed" || category === "model_config") &&
           choice.value !== "on" &&
           choice.value !== "off") ||
         (category === "collaboration_mode" &&
@@ -202,7 +425,10 @@ class ForkPoints {
     current?: string;
   };
 
-  constructor(turns?: readonly UserTurn[]) {
+  constructor(
+    private readonly agent: AcpAgent,
+    turns?: readonly UserTurn[]
+  ) {
     if (
       turns?.length &&
       turns.length <= 1024 &&
@@ -211,12 +437,17 @@ class ForkPoints {
       this.replay = { turns, ids: new Map(), offset: 0 };
   }
 
-  begin(userId?: string) {
+  begin(userId: string | undefined, text: string) {
+    // Claude v1 anchors the next prompt to the last root entity even after
+    // a turn with no output. Slash commands get no prompt cursor themselves.
+    const claude = this.agent === "claude";
     this.live =
-      this.last && validId(userId)
+      this.last &&
+      validId(userId) &&
+      !(claude && text.trimStart().startsWith("/"))
         ? { after: this.last, before: userId }
         : undefined;
-    this.last = undefined;
+    if (!claude) this.last = undefined;
   }
 
   end() {
@@ -272,6 +503,17 @@ class ForkPoints {
   }
 
   observe(update: SessionUpdate): boolean {
+    // Claude can multiplex a subagent on its parent's session. Those
+    // messages, including user chunks on replay, belong to another history.
+    const meta = update._meta?.claudeCode;
+    if (
+      this.agent === "claude" &&
+      meta &&
+      typeof meta === "object" &&
+      "parentToolUseId" in meta &&
+      meta.parentToolUseId
+    )
+      return false;
     switch (update.sessionUpdate) {
       case "user_message_chunk":
         this.replayChunk(update);
@@ -332,6 +574,9 @@ class ForkPoints {
           ? this.live.before
           : undefined;
     if (!validId(before) || before === this.replay?.turns[0]?.id) return false;
+    // In Claude v1 an end cursor can follow the insertion cursor with
+    // the same anchor when nothing was emitted. Never move the cut forward.
+    if (this.agent === "claude" && this.live) this.live = undefined;
     this.entries.set(cursorId, { anchor: key, before, enabled });
     return enabled;
   }
@@ -355,11 +600,11 @@ export class AcpClient {
   private readonly mcpProvider = new McpOverAcpProvider();
   private mcp?: AcpMcp;
   private readonly reviews = new Map<string, Review>();
-  private readonly tools = new Map<string, AcpTool>();
+  private readonly tools = new Map<string, ToolState>();
   private pickers: Partial<Record<Picker, AcpModels>> = {};
   private sessionId?: string;
   private loadingId?: string;
-  private forkRoot?: string;
+  private workspaceRoot?: string;
   private cursors?: ForkPoints;
   private started = false;
   private configuring = false;
@@ -374,8 +619,7 @@ export class AcpClient {
   constructor(
     child: ChildProcessWithoutNullStreams,
     private readonly agent: AcpAgent,
-    private readonly onEvent: (event: AcpClientEvent) => void,
-    private readonly claudeScratch?: string
+    private readonly onEvent: (event: AcpClientEvent) => void
   ) {
     const stream = ndJsonStream(
       Writable.toWeb(child.stdin),
@@ -452,8 +696,8 @@ export class AcpClient {
         agentCapabilities?.loadSession === true &&
         advertised(agentCapabilities.sessionCapabilities?.fork)
       ) {
-        this.forkRoot = cwd;
         this.cursors = new ForkPoints(
+          this.agent,
           resumeId === undefined ? undefined : userTurns
         );
       }
@@ -465,8 +709,7 @@ export class AcpClient {
           this.agent,
           this.mcpProvider,
           this.connection.agent,
-          tools,
-          this.claudeScratch
+          tools
         );
         await this.mcp.open();
       }
@@ -497,13 +740,9 @@ export class AcpClient {
       }
       if (!validId(id))
         throw new ClientError("The agent returned an invalid session ID.");
-      const source = this.mcp?.source;
-      if (source?.connected && !(await source.connected())) {
-        this.mcp?.dispose();
-        this.mcp = undefined;
-      }
       if (this.closed) throw this.closed;
       this.sessionId = id;
+      this.workspaceRoot = cwd;
       this.mcp?.attach(id);
       this.cursors?.loaded();
       const points = this.cursors?.points;
@@ -529,21 +768,21 @@ export class AcpClient {
   get hasMcpTools(): boolean {
     return (
       !!this.mcp?.source &&
-      this.mcp.source.alive !== false &&
+      (this.agent !== "claude" || this.mcp.listed) &&
       !!this.sessionId &&
       !this.closed
     );
   }
 
   get canFork(): boolean {
-    return !!this.forkRoot && !!this.sessionId && !this.closed;
+    return !!this.cursors && !!this.sessionId && !this.closed;
   }
 
   /** Ask the peer to copy the session. Keep this connection bound to the
    * source until its owner commits the new chat and retires the connection. */
   async fork(cursorId?: string): Promise<string> {
     const sessionId = this.idleSession();
-    const cwd = this.forkRoot;
+    const cwd = this.workspaceRoot;
     if (!cwd || !this.cursors)
       throw new ClientError("This agent does not support branching.");
     if (cursorId !== undefined && !this.cursors.allows(cursorId))
@@ -589,9 +828,8 @@ export class AcpClient {
     }
     this.prompting = true;
     this.mcp?.beginTurn();
-    this.cursors?.begin(userId);
+    this.cursors?.begin(userId, text);
     this.outputBytes = 0;
-    this.tools.clear();
     this.messageId = undefined;
     this.emittedText = false;
     this.toolSinceText = false;
@@ -635,6 +873,7 @@ export class AcpClient {
       clearTimeout(this.stopping);
       this.stopping = undefined;
       this.prompting = false;
+      this.tools.clear();
       this.mcp?.endTurn();
       this.cursors?.end();
       this.cancelReviews();
@@ -675,6 +914,10 @@ export class AcpClient {
 
   setSpeed(id: string): Promise<void> {
     return this.changePicker("speed", id);
+  }
+
+  setUltracode(id: string): Promise<void> {
+    return this.changePicker("ultracode", id);
   }
 
   setPlan(id: string): Promise<void> {
@@ -818,19 +1061,15 @@ export class AcpClient {
         if (!validId(id)) return;
         const previous = this.tools.get(id);
         if (!previous && this.tools.size >= 512) return;
-        const tool: AcpTool = {
-          id,
-          title: (
-            update.title ??
-            previous?.title ??
-            update.kind ??
-            "Tool"
-          ).slice(0, 512),
-          status: update.status ?? previous?.status ?? "pending",
-        };
+        const state = toolState(
+          this.workspaceRoot!,
+          update,
+          previous,
+          this.mcp
+        );
         if (!previous) this.toolSinceText = true;
-        this.tools.set(id, tool);
-        this.onEvent({ type: "tool", tool });
+        this.tools.set(id, state);
+        this.onEvent({ type: "tool", tool: state.tool });
         break;
       }
     }
@@ -845,18 +1084,22 @@ export class AcpClient {
     const model = picker(config, ids.model, "model");
     const effort = picker(config, ids.effort, "thought_level");
     const speed = picker(config, ids.speed, "speed");
+    const ultracode =
+      ids.ultracode && picker(config, ids.ultracode, "model_config");
     // Codex collaboration is independent of the agent's permission mode.
     const plan = ids.plan && picker(config, ids.plan, "collaboration_mode");
     const previous = this.pickers;
-    this.pickers = { model, effort, speed, plan };
+    this.pickers = { model, effort, speed, ultracode, plan };
     if (
       model ||
       effort ||
       speed ||
+      ultracode ||
       plan ||
       previous.model ||
       previous.effort ||
       previous.speed ||
+      previous.ultracode ||
       previous.plan
     ) {
       this.onEvent({
@@ -864,6 +1107,7 @@ export class AcpClient {
         models: model ?? { selected: "", options: [] },
         ...(effort && { effort }),
         ...(speed && { speed }),
+        ...(ultracode && { ultracode }),
         ...(plan && { plan }),
       });
     }
@@ -885,7 +1129,7 @@ export class AcpClient {
     const id = randomUUID();
     const title =
       request.toolCall.title ||
-      this.tools.get(request.toolCall.toolCallId)?.title;
+      this.tools.get(request.toolCall.toolCallId)?.reviewTitle;
     const options = request.options.map(({ optionId, name, kind }) => ({
       id: optionId,
       label: name,

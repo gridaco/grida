@@ -7,7 +7,6 @@ import {
   type McpOverAcpProvider,
   type McpServer,
 } from "@agentclientprotocol/sdk/unstable";
-import { claudeStdio } from "./acp-claude-mcp";
 import type { AcpAgent } from "../acp-contract";
 
 type ToolResult = {
@@ -77,17 +76,18 @@ function checkedResult(value: ToolResult) {
 export type ToolRegistration = {
   declaration: McpServer;
   dispose(): void | Promise<void>;
-  connected?(): Promise<boolean>;
-  alive?: boolean;
 };
 
 type Turn = { controller: AbortController; requests: Set<string> };
 
 /** A private ACP connection declares this server to exactly one root
  * session. The SDK checks the connection, server ID, request IDs and MCP
- * revision on the ACP transport. Legacy Claude uses a private stdio relay. */
+ * revision on the ACP transport. */
 export class AcpMcp {
   source?: ToolRegistration;
+  // Managed policy may start Claude without the requested servers. Only
+  // discovery by this root connection confirms the catalog was delivered.
+  listed = false;
   private readonly definitions: AcpMcpTools["tools"];
   private readonly names: Set<string>;
   private readonly invoke: AcpMcpTools["call"];
@@ -100,8 +100,7 @@ export class AcpMcp {
     private readonly agent: AcpAgent,
     private readonly provider: McpOverAcpProvider,
     private readonly connection: ClientConnection["agent"],
-    host: AcpMcpTools,
-    private readonly claudeScratch?: string
+    host: AcpMcpTools
   ) {
     const definitions = host.tools.map(
       ({ name, description, inputSchema }) => ({
@@ -139,6 +138,10 @@ export class AcpMcp {
     this.source = registration;
   }
 
+  hasTool(name: string) {
+    return this.names.has(name);
+  }
+
   attach(sessionId: string) {
     this.sessionId = sessionId;
   }
@@ -168,30 +171,6 @@ export class AcpMcp {
   }
 
   private async register(discoveryOnly: boolean): Promise<ToolRegistration> {
-    if (this.agent === "claude" && this.claudeScratch) {
-      return claudeStdio(
-        this.claudeScratch,
-        {
-          tools: this.definitions,
-          instructions: this.instructions,
-        },
-        discoveryOnly
-          ? undefined
-          : async (params, requestId, signal) => {
-              if (!this.turn || !this.sessionId)
-                throw new McpProtocolError(
-                  -32600,
-                  "No active Grida tool turn."
-                );
-              const response = await this.call(
-                { params, requestId, signal },
-                this.turn
-              );
-              const { content, structuredContent, isError } = response.result;
-              return { content, structuredContent, isError };
-            }
-      );
-    }
     const admitted = new WeakMap<AbortSignal, Turn>();
     return this.provider.registerServer(this.connection, {
       name: "grida",
@@ -227,6 +206,7 @@ export class AcpMcp {
               },
             };
           case "tools/list":
+            if (!discoveryOnly) this.listed = true;
             return {
               result: { resultType: "complete", tools: this.definitions },
             };

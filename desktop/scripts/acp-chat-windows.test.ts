@@ -63,6 +63,10 @@ function setup(search: Lookup = async () => []) {
       if (action.type === "answer") data = { ...data, permissions: [] };
     }
   );
+  const directory = {
+    check: vi.fn<() => Promise<void>>(async () => {}),
+    copy: vi.fn<() => void>(),
+  };
   const windows = new AcpChatWindows(
     main,
     { view: () => data, dispatch },
@@ -73,7 +77,8 @@ function setup(search: Lookup = async () => []) {
       popups.push(child);
       return child;
     },
-    search
+    search,
+    directory
   );
   const publish = (change: Partial<AcpView>) => {
     data = { ...data, ...change };
@@ -86,10 +91,36 @@ function setup(search: Lookup = async () => []) {
     await opened;
     return child;
   };
-  return { main, popups, windows, dispatch, publish, detach };
+  return { main, popups, windows, dispatch, publish, detach, directory };
 }
 
 afterEach(() => vi.useRealTimers());
+
+it("copies the current directory only for the active chat, frame and workspace grant", async () => {
+  const { windows, main, detach, directory, publish } = setup();
+  await expect(
+    windows.copyWorkingDirectory(main.event(), "active")
+  ).resolves.toBeUndefined();
+  await expect(
+    windows.copyWorkingDirectory(main.event(), "old")
+  ).rejects.toThrow("Inactive chat");
+  const moving = windows.copyWorkingDirectory(main.event(), "active");
+  const opened = detach();
+  await expect(moving).rejects.toThrow("Inactive chat window");
+  const popup = await opened;
+  await expect(
+    windows.copyWorkingDirectory(main.event(), "active")
+  ).rejects.toThrow("Inactive chat window");
+  await windows.copyWorkingDirectory(popup.event(), "active");
+  directory.check.mockRejectedValueOnce(new Error("Reopen"));
+  await expect(
+    windows.copyWorkingDirectory(popup.event(), "active")
+  ).rejects.toThrow("Reopen");
+  const stale = windows.copyWorkingDirectory(popup.event(), "active");
+  publish({ chatId: "new" });
+  await expect(stale).rejects.toThrow("Inactive chat");
+  expect(directory.copy).toHaveBeenCalledTimes(2);
+});
 
 it("moves a running chat only after the peer subscribes and returns the last draft without a second send", async () => {
   const { main, popups, windows, dispatch, publish } = setup();

@@ -4,6 +4,20 @@ export type AcpTool = {
   id: string;
   title: string;
   textOffset?: number;
+  kind?:
+    | "read"
+    | "edit"
+    | "delete"
+    | "move"
+    | "search"
+    | "execute"
+    | "think"
+    | "fetch"
+    | "switch_mode"
+    | "other";
+  /** Display only. Paths are relative to the selected workspace. */
+  locations?: { path: string; line?: number }[];
+  detail?: string;
   status: "pending" | "in_progress" | "completed" | "failed";
 };
 export type AcpPermission = {
@@ -48,6 +62,7 @@ export type AcpView = {
   models?: AcpModels;
   effort?: AcpModels;
   speed?: AcpModels;
+  ultracode?: AcpModels;
   plan?: AcpModels;
   preparing?: boolean;
   canFork?: boolean;
@@ -68,7 +83,11 @@ export type AcpAction =
     }
   | { type: "clearSelection"; chatId: string }
   | { type: "prepare"; chatId: string }
-  | { type: "model" | "effort" | "speed" | "plan"; chatId: string; id: string }
+  | {
+      type: "model" | "effort" | "speed" | "ultracode" | "plan";
+      chatId: string;
+      id: string;
+    }
   | { type: "rename"; id: string; title: string }
   | { type: "archive" | "restore" | "unread" | "delete"; id: string }
   | { type: "draft" | "send"; text: string; chatId: string }
@@ -84,6 +103,8 @@ export type AcpBridge = {
         onPoppedOut(fn: (value: boolean) => void): () => void;
       }
     | { role: "chat"; returnToMainWindow(): Promise<void> };
+  /** Main copies the active workspace root without disclosing it to the renderer. */
+  copyWorkingDirectory?(chatId: string): Promise<void>;
   /** Up to eight workspace-relative names. Never returns file contents. */
   searchPaths?(
     chatId: string,

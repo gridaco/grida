@@ -8,7 +8,12 @@ import {
 } from "node:fs";
 import { basename } from "node:path";
 import type { AcpAction, AcpAgent, AcpMessage, AcpView } from "../acp-contract";
-import { ClientError, LoginRequired, type AcpClientEvent } from "./acp-client";
+import {
+  ClientError,
+  LoginRequired,
+  validTool,
+  type AcpClientEvent,
+} from "./acp-client";
 import { AcpProcess, type AcpInstall } from "./acp-process";
 import { AcpDesktopTools } from "./acp-desktop-tools";
 import type { AcpExtensions } from "./acp-extensions";
@@ -45,6 +50,14 @@ type Host = {
 const limit = 16 * 1024 * 1024;
 const saveFailure =
   "Could not save local history. Check available storage before continuing.";
+
+function chatTitle(chat: Chat) {
+  if (chat.title) return chat.title;
+  const text = (chat.messages[0]?.text || chat.draft)
+    .trim()
+    .replace(/\s+/g, " ");
+  return text.length > 70 ? text.slice(0, 69) + "…" : text;
+}
 
 function recentFirst(a: Chat, b: Chat) {
   return (b.updatedAtMs ?? -1) - (a.updatedAtMs ?? -1);
@@ -84,13 +97,11 @@ function validMessage(message: AcpMessage) {
     Array.isArray(message.tools) &&
     message.tools.every(
       (t) =>
-        typeof t.title === "string" &&
-        typeof t.id === "string" &&
+        validTool(t) &&
         (t.textOffset === undefined ||
           (Number.isSafeInteger(t.textOffset) &&
             t.textOffset >= 0 &&
-            t.textOffset <= message.text.length)) &&
-        ["pending", "in_progress", "completed", "failed"].includes(t.status)
+            t.textOffset <= message.text.length))
     )
   );
 }
@@ -150,6 +161,7 @@ export class AcpWorkspace {
   private status: AcpView["status"] = "idle";
   private models?: AcpView["models"];
   private effort?: AcpView["effort"];
+  private ultracode?: AcpView["ultracode"];
   private speed?: AcpView["speed"];
   private plan?: AcpView["plan"];
   private preparing = false;
@@ -254,12 +266,7 @@ export class AcpWorkspace {
         draftOnly: !c.title && !c.messages.length,
         archived: c.archived,
         unread: c.unread,
-        title:
-          c.title ??
-          (c.messages[0]?.text || c.draft)
-            .trim()
-            .replace(/\s+/g, " ")
-            .slice(0, 70),
+        title: chatTitle(c),
       })),
       agents: this.agents,
       status: this.status,
@@ -272,6 +279,7 @@ export class AcpWorkspace {
           : this.selection?.label,
       models: this.models,
       effort: this.effort,
+      ultracode: this.ultracode,
       speed: this.speed,
       plan: this.plan,
       preparing: this.preparing,
@@ -358,6 +366,7 @@ export class AcpWorkspace {
     this.models = undefined;
     this.effort = undefined;
     this.speed = undefined;
+    this.ultracode = undefined;
     this.plan = undefined;
     this.usage = undefined;
     this.commands = undefined;
@@ -392,6 +401,7 @@ export class AcpWorkspace {
         this.models = event.models;
         this.effort = event.effort;
         this.speed = event.speed;
+        this.ultracode = event.ultracode;
         this.plan = event.plan;
         break;
       case "permission":
@@ -414,8 +424,14 @@ export class AcpWorkspace {
             this.error =
               "The transcript reached its text limit. The reply is truncated.";
         } else {
-          const tool = last.tools.find((t) => t.id === event.tool.id);
-          if (tool) Object.assign(tool, event.tool);
+          // The client merges partial updates. Replace its snapshot so a peer
+          // can withdraw details without moving the card in the transcript.
+          const index = last.tools.findIndex((t) => t.id === event.tool.id);
+          if (index !== -1)
+            last.tools[index] = {
+              ...event.tool,
+              textOffset: last.tools[index].textOffset,
+            };
           else if (last.tools.length < 512)
             last.tools.push({ ...event.tool, textOffset: last.text.length });
         }
@@ -454,6 +470,7 @@ export class AcpWorkspace {
         this.configuring ||
         this.preparing ||
         this.status !== "idle" ||
+        chat.archived ||
         !action.text.trim() ||
         chat.draft !== action.text
       )
@@ -527,6 +544,7 @@ export class AcpWorkspace {
       action.type === "model" ||
       action.type === "effort" ||
       action.type === "plan" ||
+      action.type === "ultracode" ||
       action.type === "speed"
     ) {
       if (
@@ -554,6 +572,9 @@ export class AcpWorkspace {
             break;
           case "plan":
             await owner.client.setPlan(action.id);
+            break;
+          case "ultracode":
+            await owner.client.setUltracode(action.id);
             break;
           case "speed":
             await owner.client.setSpeed(action.id);
@@ -781,12 +802,7 @@ export class AcpWorkspace {
         canFork: peer ? true : undefined,
         messages: chat.messages.slice(0, end),
         draft: message.role === "user" ? (text ?? message.text) : "",
-        title: Array.from(
-          "Fork of " +
-            (chat.title ||
-              chat.messages[0].text.trim().replace(/\s+/g, " ").slice(0, 70) ||
-              "chat")
-        )
+        title: Array.from("Fork of " + (chatTitle(chat) || "chat"))
           .slice(0, 256)
           .join(""),
         updatedAtMs: Date.now(),

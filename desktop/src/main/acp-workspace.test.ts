@@ -632,6 +632,18 @@ describe("AcpWorkspace local chat list", () => {
     });
   });
 
+  it("keeps archived drafts readable but refuses a send until restored", async () => {
+    const { w, launch } = fixture();
+    const id = w.view().chatId;
+    await w.dispatch({ type: "draft", chatId: id, text: "Hold" });
+    await w.dispatch({ type: "archive", id });
+    await expect(
+      w.dispatch({ type: "send", chatId: id, text: "Hold" })
+    ).rejects.toThrow("Unconfirmed draft");
+    expect(w.view().draft).toBe("Hold");
+    expect(launch).not.toHaveBeenCalled();
+  });
+
   it("sorts by draft and turn activity independently of navigation or metadata, leaving legacy chats undated", async () => {
     const { host, open } = fixture();
     const file = host.file + ".legacy";

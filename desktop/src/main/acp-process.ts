@@ -245,18 +245,15 @@ export namespace AcpProcess {
           ...(programs && { GRIDA_FX_NETWORK: "off" }),
           LANG: "en_US.UTF-8",
           TMPDIR: scratch + "/",
+          // The Claude SDK otherwise opens the user's shared /tmp/claude-<uid>.
+          ...(agent === "claude" && { CLAUDE_CODE_TMPDIR: scratch }),
           ELECTRON_RUN_AS_NODE: "1",
           [agents[agent].override]: cli,
           DISABLE_AUTOUPDATER: "1",
         },
       }
     );
-    const client = new AcpClient(
-      child,
-      agent,
-      onEvent,
-      agent === "claude" ? scratch : undefined
-    );
+    const client = new AcpClient(child, agent, onEvent);
     let closing: Promise<boolean> | undefined;
     const signal = (name: NodeJS.Signals | 0) => {
       if (!child.pid) return false;

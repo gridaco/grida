@@ -52,6 +52,7 @@ it("exposes only chat controls to the exact dedicated main frame", () => {
   );
   const bridge: AcpBridge = expose.mock.calls[0][1];
   expect(Object.keys(bridge).sort()).toEqual([
+    "copyWorkingDirectory",
     "dispatch",
     "read",
     "searchPaths",
@@ -64,6 +65,8 @@ it("exposes only chat controls to the exact dedicated main frame", () => {
   });
   if (bridge.window?.role === "chat") void bridge.window.returnToMainWindow();
   expect(invoke).toHaveBeenCalledExactlyOnceWith("acp:return");
+  void bridge.copyWorkingDirectory?.("current");
+  expect(invoke).toHaveBeenLastCalledWith("acp:copy-directory", "current");
   void bridge.searchPaths?.("current", "index");
   expect(invoke).toHaveBeenLastCalledWith(
     "acp:search-paths",

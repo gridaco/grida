@@ -1099,11 +1099,13 @@ actions.
 
 - The opt-in development harness binds the [active chat window](desktop/scripts/acp-chat-windows.ts),
   [workspace and turn](desktop/src/main/acp-workspace.ts), [sandboxed local process](desktop/src/main/acp-process.ts),
-  [private tool registration](desktop/src/main/acp-mcp.ts), [single-use local stdio relay](desktop/src/main/acp-claude-mcp.ts),
+  [private tool registration](desktop/src/main/acp-mcp.ts),
   [Desktop tool grants](desktop/src/main/acp-desktop-tools.ts) and
   [current editor frame](desktop/src/main/acp-selection-host.ts). Only the project
   can supply a selection. The detached chat can present and answer the live
-  request. The external CLI retains its own sign-in and network policy.
+  request. Main rechecks the chat frame and workspace before copying its
+  directory to the clipboard. The external CLI retains its own sign-in and
+  network policy. Both adapters discover tools over their private ACP connection.
   This entry point stays outside the packaged app.
 - The private [chat protocol](crates/grida-agent/src/acp/extensions/chats.rs)
   binds [workspace access](crates/grida-agent/src/host/chats.rs),

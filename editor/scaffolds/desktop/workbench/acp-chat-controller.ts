@@ -19,6 +19,17 @@ export class AcpChatController {
     this.searchPaths = bridge.searchPaths;
   }
 
+  get canCopyWorkingDirectory() {
+    return !!this.bridge.copyWorkingDirectory;
+  }
+
+  async copyWorkingDirectory() {
+    const chat = this.snapshot.view;
+    if (!this.lifetime || !chat || !this.bridge.copyWorkingDirectory)
+      throw new Error("Inactive chat");
+    await this.bridge.copyWorkingDirectory(chat.chatId);
+  }
+
   readonly subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -96,6 +107,7 @@ export class AcpChatController {
     if (
       action.type === "model" ||
       action.type === "speed" ||
+      action.type === "ultracode" ||
       action.type === "plan" ||
       action.type === "effort" ||
       action.type === "prepare"
@@ -196,6 +208,8 @@ export class AcpChatController {
           break;
         await this.bridge.dispatch(next);
       }
+      if (this.lifetime === lifetime && this.request === request)
+        return true as const;
     } catch {
       if (this.lifetime === lifetime && this.request === request) {
         this.update({
@@ -286,6 +300,7 @@ export namespace AcpChatController {
       !error &&
       view.status === "idle" &&
       !view.preparing &&
+      !view.chats.some((chat) => chat.id === view.chatId && chat.archived) &&
       !!view.draft.trim() &&
       !tooLong(view.draft) &&
       view.agents.some((entry) => entry.agent === view.agent && entry.available)
