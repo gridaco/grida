@@ -10,6 +10,7 @@ export class AcpChatController {
   private snapshot: AcpChatController.Snapshot = {};
   private lifetime?: object;
   private observation = 0;
+  private queuedEffort?: { type: "effort"; id: string; chatId: string };
   private edit?: { chatId: string; text: string };
 
   constructor(private readonly bridge: AcpBridge) {}
@@ -29,6 +30,7 @@ export class AcpChatController {
     void this.reload();
     return () => {
       this.lifetime = undefined;
+      this.queuedEffort = undefined;
       unsubscribe();
     };
   };
@@ -87,7 +89,39 @@ export class AcpChatController {
       }
       return;
     }
-    if (pending) return;
+    if (
+      action.type === "model" ||
+      action.type === "speed" ||
+      action.type === "effort" ||
+      action.type === "prepare"
+    ) {
+      if (
+        action.chatId !== view.chatId ||
+        view.status !== "idle" ||
+        view.preparing
+      )
+        return;
+      if (action.type === "prepare") {
+        if (!view.agents.some((a) => a.agent === view.agent && a.available))
+          return;
+      } else {
+        const choices =
+          action.type === "model" ? view.models : view[action.type];
+        if (!choices?.options.some((option) => option.id === action.id)) return;
+      }
+    }
+    if (pending) {
+      // The slider can cross several stops during a single network request.
+      // Serialize changes and retain the user's last position.
+      if (pending === "effort" && action.type === "effort") {
+        this.queuedEffort = {
+          type: "effort",
+          chatId: action.chatId,
+          id: action.id,
+        };
+      }
+      return;
+    }
     if (
       (action.type === "open" ||
         action.type === "new" ||
@@ -123,6 +157,24 @@ export class AcpChatController {
     this.update({ pending: action.type, error: undefined });
     try {
       await this.bridge.dispatch(action);
+      while (
+        action.type === "effort" &&
+        this.lifetime === lifetime &&
+        this.queuedEffort
+      ) {
+        const next = this.queuedEffort;
+        this.queuedEffort = undefined;
+        const latest = this.snapshot.view;
+        if (
+          latest?.chatId !== next.chatId ||
+          latest.status !== "idle" ||
+          latest.error ||
+          !latest.effort?.options.some((o) => o.id === next.id) ||
+          latest.effort.selected === next.id
+        )
+          break;
+        await this.bridge.dispatch(next);
+      }
     } catch {
       if (this.lifetime === lifetime) {
         this.update({
@@ -131,7 +183,10 @@ export class AcpChatController {
         });
       }
     } finally {
-      if (this.lifetime === lifetime) this.update({ pending: undefined });
+      if (this.lifetime === lifetime) {
+        this.queuedEffort = undefined;
+        this.update({ pending: undefined });
+      }
     }
   };
 }
@@ -145,6 +200,7 @@ export namespace AcpChatController {
 
   export function busy(view: AcpView) {
     return (
+      !!view.preparing ||
       view.status === "connecting" ||
       view.status === "running" ||
       view.status === "stopping"
@@ -176,6 +232,7 @@ export namespace AcpChatController {
       !pending &&
       !error &&
       view.status === "idle" &&
+      !view.preparing &&
       !!view.draft.trim() &&
       !tooLong(view.draft) &&
       view.agents.some((entry) => entry.agent === view.agent && entry.available)

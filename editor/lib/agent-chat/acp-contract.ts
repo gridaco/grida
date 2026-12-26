@@ -39,10 +39,15 @@ export type AcpView = {
   error?: string;
   permissions: AcpPermission[];
   models?: AcpModels;
+  effort?: AcpModels;
+  speed?: AcpModels;
+  preparing?: boolean;
 };
 export type AcpAction =
   | { type: "new" | "select"; agent: AcpAgent }
-  | { type: "open" | "model"; id: string }
+  | { type: "open"; id: string }
+  | { type: "prepare"; chatId: string }
+  | { type: "model" | "effort" | "speed"; chatId: string; id: string }
   | { type: "rename"; id: string; title: string }
   | { type: "archive" | "restore" | "unread" | "delete"; id: string }
   | { type: "draft" | "send"; text: string; chatId: string }

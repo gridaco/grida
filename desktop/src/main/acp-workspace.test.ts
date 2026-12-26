@@ -55,6 +55,8 @@ function agent() {
     prompt: vi.fn<AcpClient["prompt"]>().mockResolvedValue("completed"),
     cancel: vi.fn<AcpClient["cancel"]>().mockResolvedValue(undefined),
     answer: vi.fn<AcpClient["answer"]>(),
+    setEffort: vi.fn<AcpClient["setEffort"]>(async () => {}),
+    setSpeed: vi.fn<AcpClient["setSpeed"]>(async () => {}),
     setModel: vi.fn<AcpClient["setModel"]>(async (id) => models(id)),
   };
   const close = vi.fn<() => Promise<boolean>>(async () => true);
@@ -301,7 +303,7 @@ describe("AcpWorkspace", () => {
     turn.resolve("completed");
     await setImmediate();
     expect(w.view().models?.selected).toBe("a");
-    await w.dispatch({ type: "model", id: "b" });
+    await w.dispatch({ type: "model", chatId: w.view().chatId, id: "b" });
     expect(first.setModel).toHaveBeenCalledExactlyOnceWith("b");
     expect(w.view().models?.selected).toBe("b");
     await send(w, "follow-up");
@@ -479,7 +481,11 @@ describe("AcpWorkspace", () => {
     await draft(w, "next");
     const changed = Promise.withResolvers<void>();
     peer.setModel.mockReturnValueOnce(changed.promise);
-    const switching = w.dispatch({ type: "model", id: "b" });
+    const switching = w.dispatch({
+      type: "model",
+      chatId: w.view().chatId,
+      id: "b",
+    });
     await setImmediate();
     await expect(
       w.dispatch({ type: "send", chatId: w.view().chatId, text: "next" })
@@ -727,5 +733,137 @@ describe("AcpWorkspace local chat list", () => {
       draft: "unsaved",
       error: expect.stringMatching(/save/),
     });
+  });
+});
+
+describe("local model picker", () => {
+  it("opens with no prompt, configures the session and reuses it for the first Send", async () => {
+    const { w, host, launch } = fixture();
+    const peer = agent();
+    const chatId = w.view().chatId;
+    await draft(w, "not sent");
+    await w.dispatch({ type: "prepare", chatId });
+    await setImmediate();
+    expect(peer.start).toHaveBeenCalledExactlyOnceWith(host.root, undefined);
+    expect(peer.prompt).not.toHaveBeenCalled();
+    expect(w.view()).toMatchObject({
+      status: "idle",
+      preparing: false,
+      draft: "not sent",
+      messages: [],
+      models: { selected: "a" },
+    });
+    expect(
+      JSON.parse(readFileSync(host.file, "utf8")).chats[0].peer
+    ).toBeUndefined();
+    await w.dispatch({ type: "prepare", chatId });
+    await w.dispatch({ type: "model", id: "b", chatId });
+    const choices = (selected: string, ids: string[]) => ({
+      selected,
+      options: ids.map((id) => ({ id, name: id })),
+    });
+    const publish = (effort: string, speed: string) =>
+      peer.emit({
+        type: "models",
+        models: choices("b", ["a", "b"]),
+        effort: choices(effort, ["low", "max"]),
+        speed: choices(speed, ["on", "off"]),
+      });
+    publish("low", "off");
+    peer.setEffort.mockImplementationOnce(async (id) => publish(id, "off"));
+    peer.setSpeed.mockImplementationOnce(async (id) => publish("max", id));
+    await w.dispatch({ type: "effort", id: "max", chatId });
+    await w.dispatch({ type: "speed", id: "on", chatId });
+    expect(w.view()).toMatchObject({
+      effort: { selected: "max" },
+      speed: { selected: "on" },
+      models: { selected: "b" },
+    });
+    await w.dispatch({ type: "send", chatId, text: "not sent" });
+    await setImmediate();
+    expect(launch).toHaveBeenCalledOnce();
+    expect(peer.start).toHaveBeenCalledOnce();
+    expect(peer.prompt).toHaveBeenCalledExactlyOnceWith("not sent");
+    expect(JSON.parse(readFileSync(host.file, "utf8")).chats[0].peer).toBe(
+      "session"
+    );
+  });
+  it("keeps drafts editable while reading choices, supports Stop and drops retired responses", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    const pending = Promise.withResolvers<string>();
+    peer.start.mockReturnValueOnce(pending.promise);
+    const chatId = w.view().chatId;
+    await w.dispatch({ type: "prepare", chatId });
+    await setImmediate();
+    expect(w.view().preparing).toBe(true);
+    await draft(w, "keep typing");
+    await expect(
+      w.dispatch({ type: "send", chatId, text: "keep typing" })
+    ).rejects.toThrow("Unconfirmed draft");
+    await w.dispatch({ type: "stop" });
+    pending.resolve("retired");
+    peer.emit({ type: "models", models: { selected: "stale", options: [] } });
+    await setImmediate();
+    expect(w.view()).toMatchObject({
+      preparing: false,
+      draft: "keep typing",
+      messages: [],
+      status: "idle",
+    });
+    expect(w.view().models).toBeUndefined();
+    expect(peer.close).toHaveBeenCalledOnce();
+    expect(peer.prompt).not.toHaveBeenCalled();
+  });
+  it("starts a fresh connection after switching agents and rejects stale settings", async () => {
+    const { w, launch } = fixture();
+    const { chatId } = w.view();
+    const peer = agent();
+    await expect(
+      w.dispatch({ type: "prepare", chatId: "different" })
+    ).rejects.toThrow("Inactive chat");
+    expect(launch).not.toHaveBeenCalled();
+    await w.dispatch({ type: "prepare", chatId });
+    await setImmediate();
+    await expect(
+      w.dispatch({ type: "model", chatId: "old", id: "b" })
+    ).rejects.toThrow("Connect first");
+    await expect(
+      w.dispatch({ type: "effort", chatId, id: "b" })
+    ).rejects.toThrow("Unavailable choice");
+    await expect(
+      w.dispatch({ type: "speed", chatId, id: "on" })
+    ).rejects.toThrow("Unavailable choice");
+    await expect(
+      w.dispatch({ type: "model", chatId, id: "bogus" })
+    ).rejects.toThrow("Unavailable choice");
+    expect(peer.setModel).not.toHaveBeenCalled();
+    await w.dispatch({ type: "select", agent: "claude" });
+    expect(peer.close).toHaveBeenCalledOnce();
+    expect(w.view().models).toBeUndefined();
+    const claude = agent();
+    await w.dispatch({ type: "prepare", chatId });
+    await setImmediate();
+    expect(launch.mock.calls.at(-1)?.[0].agent).toBe("claude");
+    expect(claude.start).toHaveBeenCalledOnce();
+    expect(claude.prompt).not.toHaveBeenCalled();
+  });
+  it("keeps the last reported selection and draft if a session rejects a change", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    const { chatId } = w.view();
+    await draft(w, "note");
+    await w.dispatch({ type: "prepare", chatId });
+    await setImmediate();
+    peer.setModel.mockRejectedValueOnce(new ClientError("Rejected"));
+    await w.dispatch({ type: "model", chatId, id: "b" });
+    expect(w.view()).toMatchObject({
+      models: { selected: "a" },
+      draft: "note",
+      error: "Rejected",
+    });
+    await w.dispatch({ type: "model", chatId, id: "b" });
+    expect(w.view().error).toBeUndefined();
+    expect(w.view().models?.selected).toBe("b");
   });
 });

@@ -119,12 +119,16 @@ export class AcpWorkspace {
   private generation = 0;
   private status: AcpView["status"] = "idle";
   private models?: AcpView["models"];
+  private effort?: AcpView["effort"];
+  private speed?: AcpView["speed"];
+  private preparing = false;
+  private sessionId?: string;
   private error?: string;
   private permissions: AcpView["permissions"] = [];
   private timer?: NodeJS.Timeout;
   private saving?: NodeJS.Timeout;
   private closed = false;
-  private changingModel = false;
+  private configuring = false;
 
   constructor(private readonly host: Host) {
     this.agents = this.scan();
@@ -185,6 +189,9 @@ export class AcpWorkspace {
       error: this.error,
       permissions: this.permissions,
       models: this.models,
+      effort: this.effort,
+      speed: this.speed,
+      preparing: this.preparing,
     };
   }
   private publish(immediate = true) {
@@ -248,6 +255,9 @@ export class AcpWorkspace {
     this.connection = undefined;
     this.permissions = [];
     this.models = undefined;
+    this.effort = undefined;
+    this.speed = undefined;
+    this.sessionId = undefined;
     if (previous) this.retired = previous.close().catch(() => false);
   }
   private receive(event: AcpClientEvent, revision: number) {
@@ -256,6 +266,8 @@ export class AcpWorkspace {
     switch (event.type) {
       case "models":
         this.models = event.models;
+        this.effort = event.effort;
+        this.speed = event.speed;
         break;
       case "permission":
         this.permissions.push(event.permission);
@@ -311,7 +323,8 @@ export class AcpWorkspace {
         return;
       }
       if (
-        this.changingModel ||
+        this.configuring ||
+        this.preparing ||
         this.status !== "idle" ||
         !action.text.trim() ||
         chat.draft !== action.text
@@ -320,12 +333,13 @@ export class AcpWorkspace {
       this.status = "connecting";
       this.error = undefined;
       this.publish();
-      void this.send(chat, action.text, this.generation);
+      void this.start(chat, this.generation, action.text);
       return;
     }
     if (action.type === "stop") {
-      if (this.status === "connecting") {
+      if (this.status === "connecting" || this.preparing) {
         this.generation++;
+        this.preparing = false;
         this.disconnect();
         this.status = "idle";
         this.publish();
@@ -352,22 +366,63 @@ export class AcpWorkspace {
       return;
     }
     if (
-      this.changingModel ||
+      this.configuring ||
+      this.preparing ||
       (this.status !== "idle" && this.status !== "uncertain")
     )
       throw new Error("Agent busy");
-    if (action.type === "model") {
-      if (!this.connection || this.status !== "idle")
+    if (action.type === "prepare") {
+      if (action.chatId !== chat.id || this.status !== "idle")
+        throw new Error("Inactive chat");
+      if (this.connection) return;
+      this.preparing = true;
+      this.error = undefined;
+      this.publish();
+      void this.start(chat, this.generation);
+      return;
+    }
+    if (
+      action.type === "model" ||
+      action.type === "effort" ||
+      action.type === "speed"
+    ) {
+      if (
+        action.chatId !== chat.id ||
+        !this.connection ||
+        this.status !== "idle"
+      )
         throw new Error("Connect first");
       const owner = this.connection;
-      this.changingModel = true;
+      const options = action.type === "model" ? this.models : this[action.type];
+      if (!options?.options.some((option) => option.id === action.id))
+        throw new Error("Unavailable choice");
+      this.configuring = true;
+      this.error = undefined;
       try {
         await this.host.check();
         if (this.closed || this.connection !== owner)
           throw new Error("Session changed");
-        await owner.client.setModel(action.id);
+        switch (action.type) {
+          case "model":
+            await owner.client.setModel(action.id);
+            break;
+          case "effort":
+            await owner.client.setEffort(action.id);
+            break;
+          case "speed":
+            await owner.client.setSpeed(action.id);
+            break;
+        }
+      } catch (error) {
+        if (!this.closed && this.connection === owner) {
+          this.error =
+            error instanceof ClientError
+              ? error.message
+              : "Could not apply this choice. Try again.";
+        }
       } finally {
-        this.changingModel = false;
+        this.configuring = false;
+        this.publish();
       }
       return;
     }
@@ -440,7 +495,10 @@ export class AcpWorkspace {
     }
   }
 
-  private async send(chat: Chat, text: string, revision: number) {
+  // Opening the picker negotiates a session without committing a prompt.
+  // Only Send binds its ID to saved history. An empty agent session may
+  // not be resumable until the provider has accepted its first turn.
+  private async start(chat: Chat, revision: number, text?: string) {
     const current = () => !this.closed && revision === this.generation;
     try {
       if (!(await this.retired))
@@ -450,7 +508,7 @@ export class AcpWorkspace {
       await this.host.check();
       if (!current()) return;
       if (!this.connection) {
-        // Send starts the selected local agent. Launch rechecks the exact
+        // Launch rechecks the exact
         // CLI and adapter discovered for this workspace before spawning.
         const install = this.installations.get(chat.agent);
         if (!install)
@@ -468,10 +526,16 @@ export class AcpWorkspace {
         this.connection = owner;
         const session = await owner.client.start(this.host.root, chat.peer);
         if (!current() || this.connection !== owner) return;
-        chat.peer = session;
+        this.sessionId = session;
       }
       await this.host.check();
       if (!current() || !this.connection) return;
+      if (text === undefined) {
+        this.models ??= { selected: "", options: [] };
+        return;
+      }
+      const previousSession = chat.peer;
+      chat.peer = this.sessionId;
       // Record the handoff before sending. An unfinished dispatch can only
       // be inspected after restart. Never repeat it as part of recovery.
       chat.outstanding = true;
@@ -485,6 +549,7 @@ export class AcpWorkspace {
       );
       if (!this.save()) {
         chat.messages.splice(-2);
+        chat.peer = previousSession;
         chat.updatedAtMs = updatedAtMs;
         chat.unread = unread;
         chat.draft = text;
@@ -512,6 +577,7 @@ export class AcpWorkspace {
       // ACP authentication rejection is a confirmed refusal before execution.
       const reply = chat.messages.at(-1);
       if (
+        text !== undefined &&
         chat.outstanding &&
         error instanceof LoginRequired &&
         reply?.role === "assistant" &&
@@ -529,6 +595,7 @@ export class AcpWorkspace {
     } finally {
       if (current()) {
         this.permissions = [];
+        this.preparing = false;
         this.status = chat.outstanding ? "uncertain" : "idle";
         this.save();
         this.publish();

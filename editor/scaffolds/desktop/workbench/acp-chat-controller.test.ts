@@ -55,7 +55,7 @@ it("preserves typing over a delayed stream update, then restores the opened chat
     text: "Follow-up",
   });
   await controller.dispatch({ type: "open", id: "next" });
-  await controller.dispatch({ type: "model", id: "another" });
+  await controller.dispatch({ type: "model", chatId: "first", id: "another" });
   await controller.dispatch({ type: "stop" });
   expect(dispatch.mock.calls.map(([action]) => action.type)).toEqual([
     "draft",
@@ -128,4 +128,57 @@ it("keeps oversized UTF-8 drafts editable and never sends or silently truncates 
     text: "Shorter",
   });
   expect(AcpChatController.canSend(controller.read())).toBe(true);
+});
+
+it("keeps typing local while loading controls and blocks Send until the picker is ready", async () => {
+  const { chat, controller, publish, dispatch } = setup();
+  publish(chat);
+  await controller.dispatch({ type: "prepare", chatId: "wrong" });
+  await controller.dispatch({ type: "prepare", chatId: chat.chatId });
+  publish({ ...chat, preparing: true });
+  await controller.dispatch({
+    type: "draft",
+    chatId: chat.chatId,
+    text: "new draft",
+  });
+  expect(AcpChatController.canSend(controller.read())).toBe(false);
+  await controller.dispatch({
+    type: "send",
+    chatId: chat.chatId,
+    text: "new draft",
+  });
+  await controller.dispatch({ type: "stop" });
+  expect(dispatch.mock.calls.map(([a]) => a.type)).toEqual([
+    "prepare",
+    "draft",
+    "stop",
+  ]);
+});
+it("serializes a drag, applies its last position and blocks sends in between", async () => {
+  const { chat, controller, publish, dispatch } = setup();
+  const options = ["low", "high", "max"].map((id) => ({ id, name: id }));
+  const move = (id: string) =>
+    controller.dispatch({ type: "effort", chatId: chat.chatId, id });
+  const reply = (selected: string) =>
+    publish({ ...chat, effort: { selected, options } });
+  reply("low");
+  const gate = Promise.withResolvers<void>();
+  dispatch.mockReturnValueOnce(gate.promise);
+  await move("invalid");
+  const change = move("high");
+  await move("max");
+  await move("low");
+  await controller.dispatch({
+    type: "send",
+    chatId: chat.chatId,
+    text: chat.draft,
+  });
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  reply("high");
+  gate.resolve();
+  await change;
+  expect(dispatch.mock.calls.map(([a]) => a)).toEqual([
+    { type: "effort", chatId: "first", id: "high" },
+    { type: "effort", chatId: "first", id: "low" },
+  ]);
 });
