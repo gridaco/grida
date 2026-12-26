@@ -91,6 +91,7 @@ export class AcpChatController {
     if (
       (action.type === "open" ||
         action.type === "new" ||
+        action.type === "delete" ||
         action.type === "select") &&
       AcpChatController.tooLong(view.draft)
     )
@@ -156,6 +157,7 @@ export namespace AcpChatController {
       pending === "send" ||
       pending === "open" ||
       pending === "new" ||
+      pending === "delete" ||
       pending === "select"
     );
   }

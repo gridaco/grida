@@ -7,9 +7,7 @@ import {
   ChevronDownIcon,
   CircleAlertIcon,
   FolderIcon,
-  ListIcon,
   LoaderCircleIcon,
-  PlusIcon,
   RefreshCwIcon,
   ShieldQuestionIcon,
   SquareIcon,
@@ -43,6 +41,7 @@ import type {
   AcpView,
 } from "@/lib/agent-chat/acp-contract";
 import { AcpChatController } from "./acp-chat-controller";
+import { AcpChatHeader } from "./acp-chat-header";
 import layout from "./native-chat-layout.module.css";
 
 const names = { claude: "Claude", codex: "Codex" };
@@ -67,25 +66,35 @@ export function AcpChatPane({ bridge }: { bridge: AcpBridge }) {
     <TooltipProvider>
       <section
         data-testid="acp-chat-pane"
+        data-chat-list-swipe-surface=""
         aria-label="Local agent chat"
-        className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground"
+        className={`relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground ${layout.chatListSwipeSurface}`}
       >
-        {state.view ? (
-          <Chat controller={controller} state={state} view={state.view} />
-        ) : (
-          <div className="m-auto grid justify-items-center gap-2 p-4 text-center text-xs text-muted-foreground">
-            {state.error ? (
-              <>
-                <p role="alert">{state.error}</p>
-                <Button size="xs" variant="outline" onClick={controller.reload}>
-                  Retry
-                </Button>
-              </>
-            ) : (
-              <span role="status">Opening chat…</span>
-            )}
-          </div>
-        )}
+        <div aria-hidden className={layout.chatListSwipeSpacer} />
+        <div
+          className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeViewport}`}
+        >
+          {state.view ? (
+            <Chat controller={controller} state={state} view={state.view} />
+          ) : (
+            <div className="m-auto grid justify-items-center gap-2 p-4 text-center text-xs text-muted-foreground">
+              {state.error ? (
+                <>
+                  <p role="alert">{state.error}</p>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={controller.reload}
+                  >
+                    Retry
+                  </Button>
+                </>
+              ) : (
+                <span role="status">Opening chat…</span>
+              )}
+            </div>
+          )}
+        </div>
       </section>
     </TooltipProvider>
   );
@@ -99,9 +108,9 @@ type ChatProps = {
 
 function Chat({ controller, state, view }: ChatProps) {
   const { dispatch } = controller;
-  const { agent, chatId, chats, messages, status, workspace } = view;
+  const { agent, chatId, messages, status, workspace } = view;
   const active = view.agents.find((entry) => entry.agent === agent);
-  const title = chats.find((entry) => entry.id === chatId)?.title;
+  const editing = useRef<HTMLTextAreaElement>(null);
   const locked =
     !!state.pending ||
     AcpChatController.busy(view) ||
@@ -124,64 +133,12 @@ function Chat({ controller, state, view }: ChatProps) {
 
   return (
     <>
-      <div className="flex min-w-0 shrink-0 items-center gap-1 px-3 py-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Chat history"
-              title="Chat history"
-              disabled={locked}
-            >
-              <ListIcon className="size-3.5" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="start"
-            className="w-72 max-w-[calc(100vw-2rem)]"
-          >
-            <DropdownMenuLabel>Local chats</DropdownMenuLabel>
-            {!chats.length && (
-              <p className="px-2 py-1.5 text-xs text-muted-foreground">
-                No saved chats
-              </p>
-            )}
-            {chats.map((chat) => {
-              const Mark = logos[chat.agent];
-              return (
-                <DropdownMenuItem
-                  key={chat.id}
-                  onSelect={() => void dispatch({ type: "open", id: chat.id })}
-                >
-                  <Mark aria-hidden className="size-4" />
-                  <span className="sr-only">{names[chat.agent]}</span>
-                  <span className="min-w-0 flex-1 truncate">
-                    {chat.title || "New chat"}
-                  </span>
-                  {chat.id === chatId && <CheckIcon />}
-                </DropdownMenuItem>
-              );
-            })}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <span
-          className="min-w-0 flex-1 truncate px-1 text-sm font-medium"
-          title={title}
-        >
-          {title || "New chat"}
-        </span>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          title="New chat"
-          aria-label="New chat"
-          disabled={locked}
-          onClick={() => void dispatch({ type: "new", agent })}
-        >
-          <PlusIcon className="size-4" />
-        </Button>
-      </div>
+      <AcpChatHeader
+        controller={controller}
+        view={view}
+        disabled={locked}
+        focusComposer={() => editing.current?.focus({ preventScroll: true })}
+      />
       {!messages.length && status === "idle" ? (
         <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 py-4 text-center">
           <div className="my-auto flex max-w-72 flex-col items-center gap-2">
@@ -294,7 +251,12 @@ function Chat({ controller, state, view }: ChatProps) {
             </div>
           </AgentPromptCard>
         )}
-        <Composer controller={controller} state={state} view={view} />
+        <Composer
+          editing={editing}
+          controller={controller}
+          state={state}
+          view={view}
+        />
         <div className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
           <FolderIcon aria-hidden className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate" title={workspace}>
@@ -379,11 +341,15 @@ function Message({
   );
 }
 
-function Composer({ controller, state, view }: ChatProps) {
+function Composer({
+  controller,
+  state,
+  view,
+  editing,
+}: ChatProps & { editing: React.RefObject<HTMLTextAreaElement | null> }) {
   const { agent, chatId, models, status } = view;
   const { dispatch } = controller;
   const Logo = logos[agent];
-  const editing = useRef<HTMLTextAreaElement>(null);
   const modelName = models?.options.find(
     (model) => model.id === models.selected
   )?.name;
@@ -392,7 +358,7 @@ function Composer({ controller, state, view }: ChatProps) {
   const fresh = !view.messages.length && status !== "uncertain";
   useEffect(() => {
     editing.current?.focus({ preventScroll: true });
-  }, [chatId]);
+  }, [chatId, editing]);
 
   function send() {
     if (canSend) void dispatch({ type: "send", chatId, text: view.draft });

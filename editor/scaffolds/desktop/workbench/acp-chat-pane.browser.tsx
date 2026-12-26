@@ -11,7 +11,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function setup() {
+function setup(initial: Partial<AcpView> = {}) {
   const view: AcpView = {
     workspace: "/project",
     agents: [
@@ -25,6 +25,7 @@ function setup() {
     chatId: "current",
     status: "idle",
     permissions: [],
+    ...initial,
   };
   const dispatch = vi.fn<AcpBridge["dispatch"]>(async () => {});
   let update!: (view: AcpView) => void;
@@ -53,6 +54,8 @@ const button = (name: string) =>
   page.getByRole("button", { name, exact: true });
 const menu = (name: string) => page.getByRole("menuitem", { name });
 const input = page.getByRole("textbox", { name: "Message" });
+const sidebar = page.getByRole("dialog", { name: "Chat list" });
+const chatList = sidebar.getByRole("listbox", { name: "Chats" });
 
 it("keeps an installed agent's empty state and running footer minimal", async () => {
   const { container, update } = setup();
@@ -125,8 +128,7 @@ it("keeps text across agent selection, sends with Enter, and accepts only the ac
   await expect.element(page.getByText("Open README")).toBeVisible();
   await expect.element(button("Choose agent")).toBeDisabled();
   await expect.element(button("Choose model")).toBeDisabled();
-  await expect.element(button("New chat")).toBeDisabled();
-  await expect.element(button("Chat history")).toBeDisabled();
+  await expect.element(button("Open chat list")).toBeDisabled();
   await expect.element(input).toHaveValue("");
   await input.fill("Next");
   await userEvent.keyboard("{Enter}");
@@ -148,8 +150,9 @@ it("keeps text across agent selection, sends with Enter, and accepts only the ac
 
 it("shows saved chats and requires a new chat to change agent after the first send", async () => {
   const { dispatch, update } = setup();
-  await button("Chat history").click();
-  await menu("Earlier project").click();
+  await button("Open chat list").click();
+  await chatList.getByRole("option", { name: "Earlier project" }).click();
+  await expect.element(sidebar).not.toBeInTheDocument();
   expect(dispatch).toHaveBeenLastCalledWith({ type: "open", id: "old" });
   update({
     agent: "claude",
@@ -191,4 +194,164 @@ it("refreshes an unavailable CLI and sends model changes only when offered", asy
   expect(dispatch).toHaveBeenLastCalledWith({ type: "model", id: "large" });
   await expect.element(input).toHaveValue("Keep me");
   await expect.element(button("Send")).toBeEnabled();
+});
+
+it("keeps New chat in the list and leaves the draft untouched on dismissal", async () => {
+  const { dispatch } = setup({ draft: "Still writing", agent: "claude" });
+  await expect.element(input).toHaveValue("Still writing");
+  await expect.element(button("New chat")).not.toBeInTheDocument();
+  await button("Open chat list").click();
+  const newChat = sidebar.getByRole("button", { name: "New chat" });
+  await expect.element(newChat).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(sidebar).not.toBeInTheDocument();
+  await expect.element(input).toHaveValue("Still writing");
+  expect(dispatch).not.toHaveBeenCalled();
+
+  await button("Open chat list").click();
+  await newChat.click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "new",
+    agent: "claude",
+  });
+});
+
+it("groups local chats by day and opens the filtered result with Enter", async () => {
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  yesterday.setHours(12, 0, 0, 0);
+  const { dispatch } = setup({
+    chats: [
+      {
+        id: "current",
+        agent: "codex",
+        title: "Report",
+        updatedAtMs: today.getTime(),
+      },
+      {
+        id: "recent",
+        agent: "claude",
+        title: "Spring launch",
+        updatedAtMs: yesterday.getTime(),
+      },
+      { id: "old", agent: "codex", title: "Sketches", updatedAtMs: 1 },
+      { id: "legacy", agent: "claude", title: "Old notebook" },
+    ],
+  });
+  await button("Open chat list").click();
+  for (const heading of ["Today", "Yesterday", "Earlier", "Undated"]) {
+    await expect
+      .element(chatList.getByText(heading, { exact: true }))
+      .toBeVisible();
+  }
+  await sidebar.getByRole("button", { name: "Search chats" }).click();
+  const palette = page.getByRole("dialog", { name: "Search chats" });
+  const search = palette.getByPlaceholder("Search chats…");
+  await search.fill("Spring");
+  await expect
+    .element(palette.getByRole("option", { name: "Spring launch" }))
+    .toBeVisible();
+  await expect
+    .element(palette.getByRole("option", { name: "Report" }))
+    .not.toBeInTheDocument();
+  expect(dispatch).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(palette).not.toBeInTheDocument();
+  await expect.element(sidebar).not.toBeInTheDocument();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "open",
+    id: "recent",
+  });
+});
+
+async function openEarlierProjectOptions() {
+  await button("Open chat list").click();
+  await userEvent.hover(
+    chatList.getByRole("option", { name: "Earlier project" })
+  );
+  await button("Options for Earlier project").click();
+}
+
+it("renames an inactive chat without opening it or replacing the current draft", async () => {
+  const { dispatch } = setup({ draft: "Current draft" });
+  await openEarlierProjectOptions();
+  await menu("Rename").click();
+  const dialog = page.getByRole("dialog", { name: /rename/i });
+  const title = dialog.getByRole("textbox");
+  await expect.element(title).toHaveValue("Earlier project");
+  await title.fill("Storyboard");
+  await dialog.getByRole("button", { name: "Rename", exact: true }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "rename",
+    id: "old",
+    title: "Storyboard",
+  });
+  await expect.element(input).toHaveValue("Current draft");
+});
+
+it.each([
+  ["Mark as unread", "unread"],
+  ["Archive", "archive"],
+])("applies %s only to the selected list row", async (label, type) => {
+  const { dispatch } = setup();
+  await openEarlierProjectOptions();
+  await menu(label).click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type, id: "old" });
+});
+
+it("renames the active chat inline and keeps focus on the title until Enter", async () => {
+  const { dispatch } = setup({
+    chats: [{ id: "current", title: "Old heading", agent: "codex" }],
+  });
+  await button("Chat options").click();
+  await menu("Rename").click();
+  const title = page.getByRole("textbox", { name: "Chat title" });
+  await expect.element(title).toHaveFocus();
+  await title.fill("New heading");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(title).not.toBeInTheDocument();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "rename",
+    id: "current",
+    title: "New heading",
+  });
+});
+
+it("keeps archived chats reachable without mixing them with current chats", async () => {
+  const { dispatch } = setup({
+    chats: [
+      { id: "old", title: "Earlier project", agent: "claude", archived: true },
+    ],
+  });
+  await button("Open chat list").click();
+  const row = chatList.getByRole("option", { name: "Earlier project" });
+  await expect.element(row).not.toBeInTheDocument();
+  await button("Archived").click();
+  await userEvent.hover(row);
+  await button("Options for Earlier project").click();
+  await menu("Unarchive").click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "restore",
+    id: "old",
+  });
+});
+
+it("only deletes the selected local chat after explicit confirmation", async () => {
+  const { dispatch } = setup();
+  await openEarlierProjectOptions();
+  await menu("Delete local chat").click();
+  const confirmation = page.getByRole("dialog", { name: "Delete local chat?" });
+  await expect.element(confirmation).toBeVisible();
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(confirmation).not.toBeInTheDocument();
+  expect(dispatch).not.toHaveBeenCalled();
+  await openEarlierProjectOptions();
+  await menu("Delete local chat").click();
+  await confirmation.getByRole("button", { name: "Delete local chat" }).click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "delete",
+    id: "old",
+  });
 });
