@@ -72,6 +72,15 @@ export class AcpChatWindows {
     }
   ) {}
 
+  ownsChatWindow(window: BrowserWindow) {
+    return (
+      !this.disposed &&
+      this.popup?.window === window &&
+      available(this.workspace) &&
+      available(this.popup)
+    );
+  }
+
   private check(event: IpcMainInvokeEvent, endpoint: Endpoint) {
     if (this.disposed || !available(this.workspace) || !from(event, endpoint))
       throw new Error("Inactive chat window");

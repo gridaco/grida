@@ -60,6 +60,7 @@ function planAction(view: AcpView, enabled: boolean): AcpAction {
   return { type: "plan", chatId, id: enabled ? "plan" : "default" };
 }
 
+const forkCommand = /^\/fork(?:\s|$)/i;
 const planCommand = { name: "plan", description: "Plan before making changes" };
 
 // Keep unsubmitted text on either side of a Plan command. Only a command
@@ -109,7 +110,6 @@ export function AcpComposer({
     status !== "stopping" &&
     (!state.pending || state.pending === "fork");
   const previous = messages.findLast((m) => m.role === "user");
-  const command = draft.trim();
   const plan = planMode(view);
   const unprepared = !view.models && !view.plan && !view.mode && !view.commands;
   const canChangePlan =
@@ -123,18 +123,17 @@ export function AcpComposer({
     text?: string;
     preparing: boolean;
   } | null>(null);
-  const fork = command === "/fork";
+  const command = draft.trim();
   const forkWarning =
-    state.pending === "fork" || !/^\/fork(?:\s|$)/i.test(command)
+    state.pending === "fork" || !forkCommand.test(command)
       ? undefined
-      : !fork
+      : command !== "/fork"
         ? "Use /fork without arguments to branch this chat."
         : busy
           ? "Wait for this turn to finish before forking."
           : !AcpChatController.canFork(view)
             ? "Forking is unavailable in this chat."
             : undefined;
-  const canSend = AcpChatController.canSend(state) && !forkWarning;
   const usage = useMemo(
     () => contextUsage(messages, view.usage),
     [messages, view.usage]
@@ -255,13 +254,13 @@ export function AcpComposer({
     }
   }, [plan, state.pending, state.error, view, draft, chatId, agent, dispatch]);
 
-  function enablePlan(text?: string) {
+  function enablePlan(text?: string, source = view) {
     if (!canChangePlan) return;
     if (plan === "plan") {
       if (text !== undefined) void dispatch({ type: "draft", chatId, text });
       return;
     }
-    requestedPlan.current = { source: view, text, preparing: !plan };
+    requestedPlan.current = { source, text, preparing: !plan };
     if (plan) void dispatch(planAction(view, true));
     else void dispatch({ type: "prepare", chatId });
   }
@@ -306,7 +305,7 @@ export function AcpComposer({
         catalog={catalog}
         draftRef={editing}
         autofocus
-        submissionScope={chatId}
+        submissionScope={agent + ":" + chatId}
         prompt={{
           text: draft,
           onChange: (text) => {
@@ -333,17 +332,27 @@ export function AcpComposer({
         activeTurnId={canStop ? status + ":" + (previous?.id ?? "") : undefined}
         readOnly={readOnly}
         submitting={busy && !canStop}
-        canSubmit={canSend}
+        canSubmit={AcpChatController.canSubmit(state) && !forkWarning}
         onStop={() => {
           if (canStop) void dispatch({ type: "stop" });
         }}
-        onSubmit={() => {
-          if (!canSend) return;
+        onSubmit={(prompt) => {
+          // Finishing dictation can update the controlled draft and send it
+          // before React renders again. Keep the authored Markdown and spacing.
+          const latest = controller.read().view;
+          if (
+            latest?.chatId !== chatId ||
+            latest.agent !== agent ||
+            latest.draft.trim() !== prompt
+          )
+            return;
           const text =
-            plan || canPreparePlan ? planRemainder(draft) : undefined;
-          if (text !== undefined) enablePlan(text);
-          else if (fork) void dispatch({ type: "fork", chatId, command: true });
-          else void dispatch({ type: "send", chatId, text: draft });
+            plan || canPreparePlan ? planRemainder(latest.draft) : undefined;
+          if (text !== undefined) enablePlan(text, latest);
+          else if (forkCommand.test(prompt)) {
+            if (prompt !== "/fork") return;
+            void dispatch({ type: "fork", chatId, command: true });
+          } else void dispatch({ type: "send", chatId, text: latest.draft });
           editing.current?.focus();
         }}
         access={access}

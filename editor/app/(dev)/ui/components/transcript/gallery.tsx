@@ -17,6 +17,7 @@ import {
   TranscriptActivityView,
   TranscriptUsage,
 } from "@/kits/agent-chat/transcript-activity";
+import { ComposerDemoVoice } from "../composer/demo-voice";
 import { sampleImage, scenes, scenario } from "./fixtures";
 
 type Scene = (typeof scenes)[number];
@@ -55,10 +56,19 @@ function Examples({ scene }: { scene: Scene }) {
     </div>
   );
 }
+
+function SampleChat({ scene }: { scene: Scene }) {
+  const bridge = useMemo(() => scenario(scene), [scene]);
+  return (
+    <ComposerDemoVoice>
+      <AcpChatPane bridge={bridge} />
+    </ComposerDemoVoice>
+  );
+}
+
 function Detail({ scene }: { scene: Scene }) {
   const [generation, reset] = useState(0);
   const [width, setWidth] = useState(420);
-  const bridge = useMemo(() => scenario(scene), [scene, generation]);
   return (
     <div className="grid min-w-0 gap-6 md:grid-cols-[202px_minmax(0,1fr)]">
       <nav
@@ -106,7 +116,7 @@ function Detail({ scene }: { scene: Scene }) {
             className="flex h-[clamp(540px,70vh,800px)] max-w-full flex-col overflow-hidden rounded-xl border bg-background shadow-sm"
             style={{ width }}
           >
-            <AcpChatPane key={generation} bridge={bridge} />
+            <SampleChat key={generation} scene={scene} />
           </div>
         </div>
         <p className="text-muted-foreground text-sm">{scene.note}</p>
@@ -151,8 +161,8 @@ export function TranscriptGallery() {
               </h1>
               <p className="text-muted-foreground mt-1 text-sm">
                 {selected
-                  ? "Interactive sample · No agent connected"
-                  : "Sample data in the Desktop components. Expand a row or open its chat."}
+                  ? "No agent connected. Dictation uses a scripted sample and leaves your microphone off."
+                  : "Expand a row or open a sample chat. Dictation uses a scripted sample and leaves your microphone off."}
               </p>
             </div>
             <Button
@@ -193,9 +203,9 @@ export function TranscriptGallery() {
               </div>
               <section className="mt-8 space-y-3">
                 <h2 className="text-lg font-semibold tracking-tight">
-                  Requests for input
+                  Interactive examples
                 </h2>
-                <div className="grid gap-4 md:grid-cols-2">
+                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
                   {scenes
                     .filter((s) => s.input)
                     .map((s) => (
@@ -212,7 +222,6 @@ export function TranscriptGallery() {
 }
 function Prompt({ scene }: { scene: Scene }) {
   const [revision, reset] = useState(0);
-  const bridge = useMemo(() => scenario(scene), [scene, revision]);
   return (
     <article
       className="min-w-0 overflow-hidden rounded-xl border"
@@ -237,7 +246,7 @@ function Prompt({ scene }: { scene: Scene }) {
         </Button>
       </div>
       <div className="flex h-[500px] flex-col">
-        <AcpChatPane key={revision} bridge={bridge} />
+        <SampleChat key={revision} scene={scene} />
       </div>
     </article>
   );

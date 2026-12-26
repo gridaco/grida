@@ -340,7 +340,8 @@ export namespace AcpChatController {
     return view.chats.some((chat) => chat.id === view.chatId && chat.archived);
   }
 
-  export function canSend({ view, pending, error }: Snapshot) {
+  // The composer can finish dictation as part of Send, even from an empty draft.
+  export function canSubmit({ view, pending, error }: Snapshot) {
     return (
       !!view &&
       !pending &&
@@ -348,9 +349,12 @@ export namespace AcpChatController {
       view.status === "idle" &&
       !view.preparing &&
       !archived(view) &&
-      !!view.draft.trim() &&
       !tooLong(view.draft) &&
       view.agents.some((entry) => entry.agent === view.agent && entry.available)
     );
+  }
+
+  export function canSend(state: Snapshot) {
+    return canSubmit(state) && !!state.view?.draft.trim();
   }
 }

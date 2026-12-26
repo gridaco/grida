@@ -675,6 +675,13 @@ When the agent identifies its default as a listed model, the picker shows
 that name once. The default still follows the agent until you choose a
 different model.
 
+Use the microphone next to Send to dictate in the workspace or popped-out
+chat. On first use it opens [Voice settings](../docs/agent/desktop-settings.md#voice-dictation).
+This development app has its own profile. Configure Voice once here for both
+Claude and Codex. Press **⌘,** to change it later. Stop adds editable text to
+your draft. Send during recording finishes dictation and sends the prompt.
+Only your chosen transcription provider receives the recording.
+
 Account usage loads automatically. Open the context meter in the composer
 to see remaining allowances, local reset times and any reported credit
 balance or monthly spending limit. The ring measures conversation context.
@@ -730,7 +737,8 @@ is available at `/ui/components/transcript` on the editor dev server. In
 **UI Components → Transcript gallery**, open an example, switch between
 320, 420 and 740 px, or reset the example. The gallery uses scripted turns
 and never starts an agent. Its permission choices and edits affect only
-sample state. The adjacent Native Chat playground covers Grida's own agent.
+sample state. **Voice dictation** uses a scripted transcript and leaves the
+microphone off. The adjacent Native Chat playground covers Grida's own agent.
 
 Pop out the chat to keep working in the editor. The conversation follows
 the window, including its draft, tool requests and Stop button. An SVG

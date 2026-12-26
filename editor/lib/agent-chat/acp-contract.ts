@@ -1,4 +1,5 @@
 import type {
+  DesktopVoice,
   NativeChatMessageContext,
   NativeChatWindowState,
 } from "@grida/desktop-bridge";
@@ -134,7 +135,16 @@ export type AcpBridge = {
           fn: (value: NativeChatWindowState) => void
         ): () => void;
       }
-    | { role: "chat"; returnToMainWindow(): Promise<void> };
+    | {
+        role: "chat";
+        returnToMainWindow(): Promise<void>;
+        voice?: Pick<
+          DesktopVoice,
+          "getSettings" | "subscribe" | "transcribe" | "cancel"
+        > & {
+          openSettings(): Promise<void>;
+        };
+      };
   /** Main copies the active workspace root without disclosing it to the renderer. */
   copyWorkingDirectory?(chatId: string): Promise<void>;
   /** Selected project paths only. Cancelling returns an empty list. */

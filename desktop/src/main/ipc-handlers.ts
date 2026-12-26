@@ -1797,11 +1797,16 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     unavailable: string,
     run: (signal: AbortSignal, check: () => void) => Promise<T>,
     owner?: (window: BrowserWindow, frameUrl: string) => boolean,
-    onNavigation?: () => T
+    onNavigation?: () => T,
+    auxiliary?: "voice-composer" | "voice-settings"
   ): Promise<T> {
     const { sender, senderFrame: frame } = event;
     const window = BrowserWindow.fromWebContents(sender);
     const controller = new AbortController();
+    function hasRole(owner: BrowserWindow) {
+      const role = options.resolve_ipc_role(owner);
+      return role === "main" || (auxiliary !== undefined && role === auxiliary);
+    }
     const check = () => {
       if (
         controller.signal.aborted ||
@@ -1809,7 +1814,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         !frame ||
         sender.isDestroyed() ||
         frame !== sender.mainFrame ||
-        options.resolve_ipc_role(window) !== "main" ||
+        !hasRole(window) ||
         !ipc_sender.isAllowed(frame.url, editorOrigin) ||
         (owner && !owner(window, frame.url))
       )
@@ -2009,7 +2014,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         broadcastState(IPC_CHANNELS.VOICE_SETTINGS_CHANGED, state);
         return state;
       },
-      (_window, url) => ipc_sender.pathname(url) === "/desktop/settings"
+      (_window, url) => ipc_sender.pathname(url) === "/desktop/settings",
+      undefined,
+      "voice-settings"
     );
   }
   guarded(IPC_CHANNELS.VOICE_SETTINGS_GET, (_event, ...args: unknown[]) => {
@@ -2064,7 +2071,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
             AbortSignal.any([signal, controller.signal])
           ),
         (_window, url) =>
-          ipc_admission.isVoiceComposer(ipc_sender.pathname(url))
+          ipc_admission.isVoiceComposer(ipc_sender.pathname(url)),
+        undefined,
+        "voice-composer"
       );
     } catch {
       return { ok: false, error: "cancelled" } as const;
@@ -2251,6 +2260,13 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     ) {
       throw new Error("settings window request denied");
     }
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    if (
+      owner &&
+      options.resolve_ipc_role(owner) === "voice-composer" &&
+      (args.length !== 1 || args[0] !== "voice")
+    )
+      throw new Error("settings window request denied");
     if (args.length === 0) return options.open_settings();
     if (args.length === 1 && (args[0] === "models" || args[0] === "voice"))
       return options.open_settings(args[0]);

@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { AcpBridge, AcpView } from "../src/acp-contract";
+import { composerVoiceBridge } from "../src/bridge/composer-voice";
+import { IPC_CHANNELS } from "../src/bridge/contract";
 import { isBundledRendererUrl } from "../src/main/bundled-renderer-origin";
 
 function listen<T>(channel: string, callback: (value: T) => void) {
@@ -52,6 +54,11 @@ export function exposeChat(role: "workspace" | "chat") {
           }
         : {
             role,
+            voice: {
+              ...composerVoiceBridge(),
+              openSettings: () =>
+                ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_SETTINGS, "voice"),
+            },
             returnToMainWindow: () => ipcRenderer.invoke("acp:return"),
           },
   };

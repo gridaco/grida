@@ -15,6 +15,7 @@
 
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { exposeViewer } from "@nothing-sdk/editor/electron-preload";
+import { composerVoiceBridge } from "./bridge/composer-voice";
 import { FileReferenceRequest } from "./bridge/file-reference-request";
 import { SelectedImageRequest } from "./bridge/selected-image-request";
 import { AttachmentBatchRequest } from "./bridge/attachment-batch-request";
@@ -44,7 +45,6 @@ import {
   type DesktopComposerPredictionSettings,
   type DesktopPersonalizationSettings,
   type DesktopUpdateStatus,
-  type DesktopVoiceSettings,
   type NativeEditorSurfaceOpen,
   type NativeChatWindowState,
 } from "@grida/desktop-bridge";
@@ -767,25 +767,12 @@ const bridge: DesktopBridge = {
     },
   },
   voice: {
-    getSettings: () => ipcRenderer.invoke(IPC_CHANNELS.VOICE_SETTINGS_GET),
+    ...composerVoiceBridge(),
     updateSettings: (patch) =>
       ipcRenderer.invoke(IPC_CHANNELS.VOICE_SETTINGS_UPDATE, patch),
     saveKey: (provider, key) =>
       ipcRenderer.invoke(IPC_CHANNELS.VOICE_KEY_SAVE, provider, key),
     removeKey: () => ipcRenderer.invoke(IPC_CHANNELS.VOICE_KEY_REMOVE),
-    subscribe: (listener) => {
-      const receive = (
-        _event: Electron.IpcRendererEvent,
-        settings: DesktopVoiceSettings
-      ) => listener(settings);
-      ipcRenderer.on(IPC_CHANNELS.VOICE_SETTINGS_CHANGED, receive);
-      return () => {
-        ipcRenderer.off(IPC_CHANNELS.VOICE_SETTINGS_CHANGED, receive);
-      };
-    },
-    transcribe: (request) =>
-      ipcRenderer.invoke(IPC_CHANNELS.VOICE_TRANSCRIBE, request),
-    cancel: (id) => ipcRenderer.invoke(IPC_CHANNELS.VOICE_CANCEL, id),
   },
   hooks: {
     inspect: () => ipcRenderer.invoke(IPC_CHANNELS.GLOBAL_HOOKS_INSPECT),

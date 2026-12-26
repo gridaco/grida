@@ -1,5 +1,6 @@
 import type { NativeChatWindowState } from "@grida/desktop-bridge";
 import { afterEach, expect, it, vi } from "vitest";
+import { IPC_CHANNELS } from "../src/bridge/contract";
 import { exposeChat } from "./acp-bridge-preload";
 import type { AcpBridge } from "../src/acp-contract";
 
@@ -65,6 +66,7 @@ it("exposes only chat controls to the exact dedicated main frame", () => {
   expect(bridge.window).toEqual({
     role: "chat",
     returnToMainWindow: expect.any(Function),
+    voice: expect.any(Object),
   });
   if (bridge.window?.role === "chat") void bridge.window.returnToMainWindow();
   expect(invoke).toHaveBeenCalledExactlyOnceWith("acp:return");
@@ -139,4 +141,36 @@ it("exposes the Videos chat only on an exact main-frame project URL", () => {
   };
   listener({ sender: "private" }, state);
   expect(observe).toHaveBeenCalledExactlyOnceWith(state);
+});
+
+it("offers only the composer side of Voice to the detached chat", async () => {
+  route(windowUrl);
+  expect(exposeChat("chat")).toBe(true);
+  const { window } = expose.mock.calls[0][1];
+  if (window?.role !== "chat" || !window.voice)
+    throw new Error("Missing Voice");
+  const { voice } = window;
+  expect(Object.keys(voice).sort()).toEqual([
+    "cancel",
+    "getSettings",
+    "openSettings",
+    "subscribe",
+    "transcribe",
+  ]);
+  const listener = vi.fn<() => void>();
+  const unsubscribe = voice.subscribe(listener);
+  const [channel, receive] = on.mock.calls[0];
+  expect(channel).toBe(IPC_CHANNELS.VOICE_SETTINGS_CHANGED);
+  receive({ sender: "private" }, { useApiKey: false });
+  expect(listener).toHaveBeenCalledExactlyOnceWith({ useApiKey: false });
+  unsubscribe();
+  expect(removeListener).toHaveBeenCalledWith(channel, receive);
+  await voice.getSettings();
+  await voice.openSettings();
+  await voice.cancel("recording");
+  expect(invoke.mock.calls).toEqual([
+    [IPC_CHANNELS.VOICE_SETTINGS_GET],
+    [IPC_CHANNELS.WINDOW_OPEN_SETTINGS, "voice"],
+    [IPC_CHANNELS.VOICE_CANCEL, "recording"],
+  ]);
 });

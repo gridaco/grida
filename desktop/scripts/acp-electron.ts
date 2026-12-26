@@ -1,4 +1,9 @@
-// Opt-in development app. No account session, provider service, or production preload capability.
+// Opt-in development app with separate preferences and no Grida account session.
+import { isDesktopVoiceReady } from "@grida/desktop-bridge";
+import { DesktopPreferences } from "../src/main/desktop-preferences";
+import { VoiceService } from "../src/main/voice";
+import { installVoiceMicrophonePolicy } from "../src/main/voice-microphone";
+import type { DesktopIpcRole } from "../src/main/ipc-admission";
 import { app, clipboard, dialog, ipcMain, Menu, BrowserWindow } from "electron";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
@@ -6,6 +11,7 @@ import path from "node:path";
 import {
   configureVideoEditor,
   create_desktop_window,
+  open_settings_window,
   workspaceWindowPath,
 } from "../src/window";
 import { resolveFilmHost } from "../film-extension.mjs";
@@ -118,9 +124,34 @@ async function start() {
     { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] },
     (_request, respond) => respond({ cancel: true })
   );
-  session.setPermissionRequestHandler((_web, _permission, reply) =>
-    reply(false)
+  // GRIDA-SEC-004 — only the exact, current app documents can use Voice.
+  const voice = new VoiceService(
+    await DesktopPreferences.open({ user_data_path: browser })
   );
+  let settings: BrowserWindow | undefined;
+  function role(window: BrowserWindow): DesktopIpcRole | null {
+    if (stopping || window.isDestroyed() || window.webContents.isDestroyed())
+      return null;
+    const url = window.webContents.getURL();
+    if (window.webContents.mainFrame.url !== url) return null;
+    if (
+      window === settings &&
+      url === BUNDLED_RENDERER_BASE_URL + "/desktop/settings#voice"
+    )
+      return "voice-settings";
+    if (active?.window === window && url === active.url) return "main";
+    return active?.windows.ownsChatWindow(window) ? "voice-composer" : null;
+  }
+  installVoiceMicrophonePolicy({
+    session,
+    editorOrigin: BUNDLED_RENDERER_BASE_URL,
+    allowOtherPermissions: false,
+    admitted: (sender) => {
+      const owner = BrowserWindow.fromWebContents(sender);
+      return !!owner && owner.webContents === sender && !!role(owner);
+    },
+    ready: () => isDesktopVoiceReady(voice.getSettings()),
+  });
   const protectedPaths = [
     ...NativeDesktopProfile.ordinaryChatProtection(app).workspace,
     profile,
@@ -149,13 +180,28 @@ async function start() {
       nativeChat: "disabled",
     },
     native_chat_disabled: true,
-    resolve_ipc_role: (window) =>
-      active?.window === window && window.webContents.getURL() === active.url
-        ? "main"
-        : null,
-    open_settings: () => {},
+    voice,
+    resolve_ipc_role: role,
+    open_settings: (section) => {
+      if (section === "voice") openVoiceSettings();
+    },
     open_tools: () => {},
   });
+
+  function openVoiceSettings() {
+    if (stopping) return;
+    if (settings && !settings.isDestroyed()) {
+      if (settings.isMinimized()) settings.restore();
+      settings.show();
+      settings.focus();
+      return;
+    }
+    settings = open_settings_window({
+      app,
+      base_url: BUNDLED_RENDERER_BASE_URL,
+      section: "voice",
+    });
+  }
 
   function windows() {
     if (!active || stopping) throw new Error("Inactive workspace");
@@ -369,7 +415,26 @@ async function start() {
   }
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
-      { role: "appMenu" },
+      {
+        label: app.name,
+        submenu: [
+          { role: "about" },
+          { type: "separator" },
+          {
+            label: "Voice Settings…",
+            accelerator: "Command+,",
+            click: openVoiceSettings,
+          },
+          { type: "separator" },
+          { role: "services", submenu: [] },
+          { type: "separator" },
+          { role: "hide" },
+          { role: "hideOthers" },
+          { role: "unhide" },
+          { type: "separator" },
+          { role: "quit" },
+        ],
+      },
       {
         label: "File",
         submenu: [

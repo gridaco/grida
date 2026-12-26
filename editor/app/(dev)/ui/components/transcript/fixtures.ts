@@ -17,7 +17,7 @@ type Scene = {
   events: Event[];
   reply?: string;
   state?: AcpView["status"] | "stopped";
-  input?: "approval" | "question";
+  input?: "approval" | "question" | "dictation";
   selection?: string;
   note: string;
 };
@@ -289,6 +289,16 @@ export const scenes: Scene[] = [
     ],
     reply: "The second scene is ready.",
     note: "Turn token counts are separate from context capacity and account limits.",
+  },
+  {
+    id: "dictation",
+    name: "Voice dictation",
+    agent: "claude",
+    prompt: "Help me revise the gallery handout.",
+    events: [],
+    reply: "What would you like to change?",
+    input: "dictation",
+    note: "Click the microphone, then stop to add the sample transcript to your draft. Edit it or send it in this preview.",
   },
   {
     id: "question",

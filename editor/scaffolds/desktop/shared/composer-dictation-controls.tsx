@@ -120,14 +120,18 @@ export function DictationActivity({
   );
 }
 
-export function openVoiceSettings() {
-  void app.openSettings("voice").catch(() => {
-    toast.error("Couldn’t open Voice settings.");
-  });
+export function useOpenVoiceSettings() {
+  const host = useContext(ComposerVoiceHostContext);
+  return () => {
+    void (host?.openSettings?.() ?? app.openSettings("voice")).catch(() => {
+      toast.error("Couldn’t open Voice settings.");
+    });
+  };
 }
 
 /** The mic opens Voice Settings while audio capture is unavailable. */
 export function DictationSetupButton({ label }: { label: string }) {
+  const openVoiceSettings = useOpenVoiceSettings();
   const [open, setOpen] = useState(false);
 
   return (

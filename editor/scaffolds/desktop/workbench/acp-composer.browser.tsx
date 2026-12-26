@@ -2,6 +2,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import type { AcpBridge, AcpView } from "@/lib/agent-chat/acp-contract";
+import { demoVoiceHost } from "@/app/(dev)/ui/components/composer/demo-voice";
+import { TranscriptGallery } from "@/app/(dev)/ui/components/transcript/gallery";
+import { ComposerVoice } from "../shared/composer-voice";
 import { AcpChatPane } from "./acp-chat-pane";
 import "@/app/ui.css";
 
@@ -9,6 +12,7 @@ let root: Root;
 afterEach(() => {
   root.unmount();
   document.body.replaceChildren();
+  vi.restoreAllMocks();
 });
 
 const input = page.getByRole("textbox", { name: "Message", exact: true });
@@ -81,6 +85,152 @@ async function setup(
   };
 }
 
+function chatWindow(role: "workspace" | "chat"): AcpBridge["window"] {
+  return role === "workspace"
+    ? {
+        role,
+        popOut: async () => {},
+        getWindowState: async () => ({
+          poppedOut: false,
+          canReturn: false,
+        }),
+        onWindowStateChange: () => () => {},
+      }
+    : { role, returnToMainWindow: async () => {} };
+}
+
+const dictate = page.getByRole("button", { name: "Dictate", exact: true });
+const finish = page.getByRole("button", { name: "Stop dictation" });
+const send = page.getByRole("button", { name: "Send", exact: true });
+const transcript = "Make the gallery handout easy to read at a glance.";
+
+function installVoice() {
+  // Exercise the default Desktop host binding as well as the controls. Provide
+  // sample audio in place of a microphone or an external recognition service.
+  const host = ComposerVoice.desktopHost;
+  vi.spyOn(host, "isSupported").mockImplementation(demoVoiceHost.isSupported);
+  vi.spyOn(host, "getSettings").mockImplementation(demoVoiceHost.getSettings);
+  vi.spyOn(host, "subscribe").mockImplementation(demoVoiceHost.subscribe);
+  vi.spyOn(host, "openMicrophone").mockImplementation(
+    demoVoiceHost.openMicrophone
+  );
+  return vi
+    .spyOn(host, "recognize")
+    .mockImplementation(demoVoiceHost.recognize);
+}
+
+it.each([
+  ["claude", "workspace"],
+  ["codex", "chat"],
+] as const)(
+  "dictates into the editable %s draft in the %s window and sends only on request",
+  async (agent, role) => {
+    installVoice();
+    const { dispatch } = await setup(
+      { agent, agents: [{ agent, available: true }], draft: "Please review." },
+      { window: chatWindow(role) }
+    );
+    await dictate.click();
+    await page.getByRole("button", { name: "Cancel dictation" }).click();
+    await expectPrompt("Please review.");
+    expect(dispatch).not.toHaveBeenCalled();
+    await dictate.click();
+    await finish.click();
+    const text = "Please review. " + transcript;
+    await expectPrompt(text);
+    expect(dispatch.mock.calls).toEqual([
+      [{ type: "draft", chatId: "current", text }],
+    ]);
+    await expect.element(input).toHaveFocus();
+    await userEvent.keyboard(" Thanks!{Enter}");
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "send",
+      chatId: "current",
+      text: text + " Thanks!",
+    });
+  }
+);
+
+it.each(["", "Review. "])(
+  "includes the transcript when explicitly sending while dictating from %j",
+  async (draft) => {
+    installVoice();
+    const { dispatch } = await setup({ draft });
+    await dictate.click();
+    await expect.element(send).toBeEnabled();
+    await send.click();
+    await expect
+      .poll(() =>
+        dispatch.mock.calls.filter(([action]) => action.type === "send")
+      )
+      .toEqual([
+        [{ type: "send", chatId: "current", text: draft + transcript }],
+      ]);
+  }
+);
+
+it.each(["chat", "agent"])(
+  "discards late dictation when switching %s, including a pending send",
+  async (target) => {
+    const result = Promise.withResolvers<string>();
+    const recognize = installVoice().mockImplementation(() => ({
+      result: result.promise,
+      stop() {},
+    }));
+    const { dispatch, update } = await setup({ draft: "First" });
+    await dictate.click();
+    await send.click();
+    await expect
+      .element(page.getByRole("button", { name: "Sending…" }))
+      .toBeVisible();
+    update(
+      target === "chat"
+        ? { chatId: "other", draft: "Second" }
+        : {
+            agent: "claude",
+            agents: [{ agent: "claude", available: true }],
+            draft: "Second",
+          }
+    );
+    await expectPrompt("Second");
+    expect(recognize.mock.calls[0][1].aborted).toBe(true);
+    result.resolve("Do not insert.");
+    await result.promise;
+    await expectPrompt("Second");
+    expect(dispatch).not.toHaveBeenCalled();
+  }
+);
+
+it("runs the gallery dictation sample without opening a microphone or sending a message", async () => {
+  const supported = vi
+    .spyOn(ComposerVoice.desktopHost, "isSupported")
+    .mockReturnValue(false);
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  const previous = location.href;
+  try {
+    root.render(<TranscriptGallery />);
+    await page.getByRole("link", { name: /Voice dictation/ }).click();
+    await expect
+      .element(page.getByRole("heading", { name: "Voice dictation" }))
+      .toBeVisible();
+    await dictate.click();
+    await finish.click();
+    await expectPrompt(transcript);
+    expect(supported).not.toHaveBeenCalled();
+    await send.click();
+    await expect
+      .element(
+        page.getByText("This preview uses sample data. No message was sent.")
+      )
+      .toBeVisible();
+    await expectPrompt("");
+  } finally {
+    history.replaceState(history.state, "", previous);
+  }
+});
+
 async function chooseFiles() {
   await page.getByRole("button", { name: "Add to message" }).click();
   await page.getByRole("option", { name: "Files", exact: true }).click();
@@ -101,18 +251,7 @@ it.each(["workspace", "chat"] as const)(
       },
       {
         pickFiles,
-        window:
-          role === "workspace"
-            ? {
-                role,
-                popOut: async () => {},
-                getWindowState: async () => ({
-                  poppedOut: false,
-                  canReturn: false,
-                }),
-                onWindowStateChange: () => () => {},
-              }
-            : { role, returnToMainWindow: async () => {} },
+        window: chatWindow(role),
       }
     );
     await userEvent.keyboard(`{${mod}>}a{/${mod}}`);

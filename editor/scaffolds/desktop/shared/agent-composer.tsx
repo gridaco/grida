@@ -61,7 +61,6 @@ export function AgentComposer({
       )}
       <AgentComposerLayout
         {...input}
-        voiceDictation={ComposerVoice.desktopHost}
         commandActions={commands.map((command) => ({
           ...command,
           title: command.id,
@@ -95,7 +94,10 @@ export function AgentComposerLayout({
   modelLeading,
   modelPicker,
   ...input
-}: Omit<AgentComposerInputProps, "toolbarStart" | "toolbarEnd"> &
+}: Omit<
+  AgentComposerInputProps,
+  "toolbarStart" | "toolbarEnd" | "voiceDictation"
+> &
   Pick<
     AgentComposer.Props,
     "actions" | "access" | "intents" | "modelLeading"
@@ -105,6 +107,7 @@ export function AgentComposerLayout({
   return (
     <AgentComposerInput
       {...input}
+      voiceDictation={ComposerVoice.desktopHost}
       toolbarStart={
         <AgentComposerActions
           actions={actions}

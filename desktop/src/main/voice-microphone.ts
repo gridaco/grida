@@ -8,11 +8,14 @@ export function installVoiceMicrophonePolicy({
   editorOrigin,
   admitted,
   ready,
+  allowOtherPermissions = true,
 }: {
   session: Session;
   editorOrigin: string;
   admitted(sender: WebContents): boolean;
   ready(): boolean;
+  /** A dedicated renderer can keep its existing deny policy for non-media requests. */
+  allowOtherPermissions?: boolean;
 }) {
   function admittedPath(
     sender: WebContents | null,
@@ -34,7 +37,7 @@ export function installVoiceMicrophonePolicy({
   }
 
   session.setPermissionCheckHandler((sender, permission, origin, details) => {
-    if (permission !== "media") return true;
+    if (permission !== "media") return allowOtherPermissions;
     if (
       details.mediaType !== "audio" ||
       !ipc_sender.isSameOrigin(origin, editorOrigin)
@@ -52,7 +55,7 @@ export function installVoiceMicrophonePolicy({
   });
 
   session.setPermissionRequestHandler((sender, permission, reply, details) => {
-    if (permission !== "media") return reply(true);
+    if (permission !== "media") return reply(allowOtherPermissions);
     const pathname = admittedPath(
       sender,
       details.isMainFrame,

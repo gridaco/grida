@@ -1149,6 +1149,16 @@ actions.
   [Workspace](desktop/src/main/acp-workspace.test.ts) and
   [window tests](desktop/scripts/acp-chat-windows.test.ts) cover chat changes,
   reload, corruption, deletion and pop-out handoff.
+  The [development app](desktop/scripts/acp-electron.ts) keeps Voice settings
+  in its own profile. It binds each window to its exact top-level document.
+  The [microphone policy](desktop/src/main/voice-microphone.ts) permits
+  audio capture only for a configured composer. Other permission requests
+  remain denied. The detached [composer bridge](desktop/src/bridge/composer-voice.ts)
+  can read and subscribe to secret-free settings, request transcription and
+  cancel its own upload. It can also open Voice settings. Only the separate
+  settings window can change the key or preferences. The local agent receives
+  submitted text through the existing prompt path. [Permission tests](desktop/src/main/voice-microphone.test.ts)
+  and [role tests](desktop/src/main/ipc-admission.test.ts) pin these limits.
   This entry point stays outside the packaged app.
 - The private [chat protocol](crates/grida-agent/src/acp/extensions/chats.rs)
   binds [workspace access](crates/grida-agent/src/host/chats.rs),

@@ -674,3 +674,49 @@ it("admits history metadata operations only from current Main workspace and Sett
     );
   }
 });
+
+it("keeps standalone Voice roles separate and closed to every other channel", () => {
+  const composer = "/desktop/workspace";
+  const settings = "/desktop/settings";
+  for (const role of ["voice-composer", "voice-settings"] as const) {
+    const chat = role === "voice-composer";
+    const path = chat ? composer : settings;
+    const admitted = (
+      pathname: string,
+      selectedDocument = false,
+      nestedDeck = false
+    ) =>
+      allChannels
+        .filter((channel) =>
+          ipc_admission.allows({
+            role,
+            channel,
+            pathname,
+            selectedDocument,
+            nestedDeck,
+          })
+        )
+        .sort();
+    const specific = chat
+      ? [
+          IPC_CHANNELS.VOICE_TRANSCRIBE,
+          IPC_CHANNELS.VOICE_CANCEL,
+          IPC_CHANNELS.WINDOW_OPEN_SETTINGS,
+        ]
+      : [
+          IPC_CHANNELS.VOICE_SETTINGS_UPDATE,
+          IPC_CHANNELS.VOICE_KEY_SAVE,
+          IPC_CHANNELS.VOICE_KEY_REMOVE,
+        ];
+    expect(admitted(path)).toEqual(
+      [
+        IPC_CHANNELS.VOICE_SETTINGS_GET,
+        IPC_CHANNELS.VOICE_SETTINGS_CHANGED,
+        ...specific,
+      ].sort()
+    );
+    expect(admitted(chat ? settings : composer)).toEqual([]);
+    expect(admitted(path, true)).toEqual([]);
+    expect(admitted(path, false, true)).toEqual([]);
+  }
+});

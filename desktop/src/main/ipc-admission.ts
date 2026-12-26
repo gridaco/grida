@@ -5,7 +5,12 @@ import {
   type IpcChannel,
 } from "../bridge/contract";
 
-export type DesktopIpcRole = "sign-in" | "onboarding" | "main";
+export type DesktopIpcRole =
+  | "sign-in"
+  | "onboarding"
+  | "main"
+  | "voice-composer"
+  | "voice-settings";
 
 const SIGN_IN_CHANNELS = new Set<IpcChannel>([
   // The contained sign-in page asks the fixed same-origin start route for its
@@ -85,6 +90,29 @@ export namespace ipc_admission {
     nestedDeck?: boolean;
   }): boolean {
     switch (role) {
+      // The standalone chat and its Voice settings have no general Desktop authority.
+      case "voice-composer":
+      case "voice-settings": {
+        const composer = role === "voice-composer";
+        if (
+          nestedDeck ||
+          selectedDocument ||
+          pathname !== (composer ? "/desktop/workspace" : "/desktop/settings")
+        )
+          return false;
+        if (
+          channel === IPC_CHANNELS.VOICE_SETTINGS_GET ||
+          channel === IPC_CHANNELS.VOICE_SETTINGS_CHANGED
+        )
+          return true;
+        return composer
+          ? channel === IPC_CHANNELS.VOICE_TRANSCRIBE ||
+              channel === IPC_CHANNELS.VOICE_CANCEL ||
+              channel === IPC_CHANNELS.WINDOW_OPEN_SETTINGS
+          : channel === IPC_CHANNELS.VOICE_SETTINGS_UPDATE ||
+              channel === IPC_CHANNELS.VOICE_KEY_SAVE ||
+              channel === IPC_CHANNELS.VOICE_KEY_REMOVE;
+      }
       case "main":
         if (channel === IPC_CHANNELS.ACCOUNT_START_SIGN_IN) return false;
         if (

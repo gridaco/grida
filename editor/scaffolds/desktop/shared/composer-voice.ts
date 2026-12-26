@@ -63,14 +63,30 @@ const ISSUES: Record<DictationIssue, Notice> = {
 };
 
 export class ComposerVoice {
-  static readonly desktopHost: ComposerVoice.Host = {
-    isSupported: () => !!getDesktopBridge()?.voice,
-    getSettings: voice.getSettings,
-    subscribe: voice.subscribe,
-    openMicrophone: openDictationMicrophone,
-    recognize: (stream, signal, provider) =>
-      recordDictation(stream, signal, voice, provider),
-  };
+  static fromTransport(
+    transport: Pick<
+      typeof voice,
+      "getSettings" | "subscribe" | "transcribe" | "cancel"
+    > & {
+      openSettings?(): Promise<void>;
+    },
+    isSupported = () => true
+  ): ComposerVoice.Host {
+    return {
+      isSupported,
+      getSettings: transport.getSettings,
+      subscribe: transport.subscribe,
+      openSettings: transport.openSettings,
+      openMicrophone: openDictationMicrophone,
+      recognize: (stream, signal, provider) =>
+        recordDictation(stream, signal, transport, provider),
+    };
+  }
+
+  static readonly desktopHost = ComposerVoice.fromTransport(
+    voice,
+    () => !!getDesktopBridge()?.voice
+  );
 
   private snapshot = INITIAL;
   private readonly listeners = new Set<() => void>();
@@ -192,6 +208,7 @@ export class ComposerVoice {
 export namespace ComposerVoice {
   export type Host = Pick<typeof voice, "getSettings" | "subscribe"> & {
     isSupported(): boolean;
+    openSettings?(): Promise<void>;
     openMicrophone(deviceId: string, signal: AbortSignal): Promise<MediaStream>;
     recognize(
       stream: MediaStream,

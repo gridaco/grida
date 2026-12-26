@@ -53,7 +53,7 @@ import {
   DictationActivity,
   DictationButton,
   DictationSetupButton,
-  openVoiceSettings,
+  useOpenVoiceSettings,
   useComposerVoice,
 } from "./composer-dictation-controls";
 import voiceStyles from "./composer-dictation.module.css";
@@ -298,6 +298,7 @@ function AgentComposerInner({
     if (skillMenuOpen) onSkillMenuOpen?.();
   }, [skillMenuOpen, onSkillMenuOpen]);
   const openLink = useContext(BrowserOpen);
+  const openVoiceSettings = useOpenVoiceSettings();
   const { readDocument, restoreDocument } = composer;
   const [editSession] = useState(() => new AgentComposerEditSession());
   // Restore this chat's unsent draft once the editor exists, then keep every

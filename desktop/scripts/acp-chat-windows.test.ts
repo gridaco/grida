@@ -509,3 +509,18 @@ it("moves the active Videos comment destination with the detached chat", async (
   expect(windows.read(child.event()).film?.channel).toBe("comments");
   expect(() => windows.read(main.event())).toThrow("Inactive chat window");
 });
+
+it("limits composer access to the current detached chat and live project", async () => {
+  const { main, windows, detach } = setup();
+  const child = await detach();
+  expect(windows.ownsChatWindow(main.window)).toBe(false);
+  expect(windows.ownsChatWindow(child.window)).toBe(true);
+  child.contents.mainFrame.url = main.url;
+  expect(windows.ownsChatWindow(child.window)).toBe(false);
+  child.contents.mainFrame.url = child.url;
+  main.contents.mainFrame.url = base + "id=2222222222222222";
+  expect(windows.ownsChatWindow(child.window)).toBe(false);
+  main.contents.mainFrame.url = main.url;
+  windows.returnToMain(child.event());
+  expect(windows.ownsChatWindow(child.window)).toBe(false);
+});

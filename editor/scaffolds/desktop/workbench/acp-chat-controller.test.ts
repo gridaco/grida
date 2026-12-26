@@ -29,6 +29,15 @@ function setup() {
   return { controller, chat, dispatch, read, publish, disconnect };
 }
 
+it("can start a voice submission but cannot dispatch an empty draft", async () => {
+  const { controller, chat, dispatch, publish } = setup();
+  publish({ ...chat, draft: "" });
+  expect(AcpChatController.canSubmit(controller.read())).toBe(true);
+  expect(AcpChatController.canSend(controller.read())).toBe(false);
+  await controller.dispatch({ type: "send", chatId: chat.chatId, text: "" });
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
 it("coalesces passive discovery without blocking Send or surfacing a late window error", async () => {
   const { controller, chat, dispatch, publish, disconnect } = setup();
   publish(chat);
