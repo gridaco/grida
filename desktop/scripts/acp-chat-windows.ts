@@ -4,6 +4,7 @@ import type { AcpAction, AcpView } from "../src/acp-contract";
 import {
   NATIVE_CHAT_MAX_ATTACHMENTS,
   type WorkspacePathMatch,
+  type NativeChatWindowState,
 } from "@grida/desktop-bridge";
 import { NativeFileReference } from "../src/main/native-file-reference";
 
@@ -75,9 +76,19 @@ export class AcpChatWindows {
       throw new Error("Inactive chat window");
   }
 
-  poppedOut(event: IpcMainInvokeEvent) {
+  private placement(): NativeChatWindowState {
+    const poppedOut = !!this.popup && !this.popup.opening;
+    const channel = poppedOut && this.chat.view().film?.channel;
+    return {
+      poppedOut,
+      canReturn: false,
+      ...(channel && { capturedInputChannel: channel }),
+    };
+  }
+
+  windowState(event: IpcMainInvokeEvent) {
     this.check(event, this.workspace);
-    return !!this.popup && !this.popup.opening;
+    return this.placement();
   }
 
   read(event: IpcMainInvokeEvent) {
@@ -95,7 +106,10 @@ export class AcpChatWindows {
         const opening = popup.opening;
         popup.opening = undefined;
         clearTimeout(opening.timer);
-        this.workspace.window.webContents.send("acp:window-state", true);
+        this.workspace.window.webContents.send(
+          "acp:window-state",
+          this.placement()
+        );
         focus(popup.window);
         opening.resolve();
       }
@@ -262,7 +276,10 @@ export class AcpChatWindows {
     if (!popup.window.isDestroyed()) popup.window.destroy();
     if (this.disposed || !available(this.workspace)) return;
     // The latest draft may still be inside the host's publish debounce.
-    this.workspace.window.webContents.send("acp:window-state", false);
+    this.workspace.window.webContents.send(
+      "acp:window-state",
+      this.placement()
+    );
     this.publish(this.chat.view());
     focus(this.workspace.window);
   }

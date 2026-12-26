@@ -36,7 +36,13 @@ import layout from "./native-chat-layout.module.css";
 const names = { claude: "Claude", codex: "Codex" };
 const logos = { claude: ClaudeLogo, codex: CodexLogo };
 
-export function AcpChatPane({ bridge }: { bridge: AcpBridge }) {
+export function AcpChatPane({
+  bridge,
+  bindController,
+}: {
+  bridge: AcpBridge;
+  bindController?: (chat: AcpChatController) => () => void;
+}) {
   const controller = useMemo(() => new AcpChatController(bridge), [bridge]);
   const state = useSyncExternalStore(
     controller.subscribe,
@@ -44,6 +50,7 @@ export function AcpChatPane({ bridge }: { bridge: AcpBridge }) {
     controller.read
   );
   useEffect(controller.connect, [controller]);
+  useEffect(() => bindController?.(controller), [controller, bindController]);
   const placement = bridge.window;
   const [moving, setMoving] = useState(false);
   const workspace = state.view?.workspace;

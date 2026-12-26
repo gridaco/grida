@@ -27,7 +27,12 @@ function fixture(restriction?: "plan" | "read-only") {
   const check = vi.fn<() => Promise<void>>(async () => {});
   const controller = new AbortController();
   const tools = new AcpDesktopTools(
-    { browser: () => lease, selection: {} as AcpSelectionHost, check },
+    {
+      root: "/workspace",
+      browser: () => lease,
+      selection: {} as AcpSelectionHost,
+      check,
+    },
     undefined,
     review
   );
@@ -50,6 +55,86 @@ function fixture(restriction?: "plan" | "read-only") {
 }
 
 describe("Desktop tools for local chat", () => {
+  it.each([
+    "slides/title.svg",
+    "./slides/title.svg",
+    "/slides/title.svg",
+    "/workspace/slides/title.svg",
+  ])("reveals %s inside the same mounted project", async (path) => {
+    const { call, lease } = fixture();
+    await call("workbench_show", { target: { kind: "file", path } });
+    expect(lease.invoke).toHaveBeenCalledWith(
+      "surface_open",
+      { target: { kind: "file", path: "/slides/title.svg" } },
+      expect.anything(),
+      expect.any(Number)
+    );
+  });
+  it("lists the file tab inventory and forwards its exact target to the attached workbench", async () => {
+    const { call, lease } = fixture();
+    const tabId = randomUUID();
+    const tab = { kind: "file", path: "/slides/title.svg", tabId };
+    lease.invoke.mockResolvedValueOnce({
+      disposition: "not_dispatched",
+      data: { tabs: [tab], activeTabId: tabId, truncated: false },
+    });
+    expect(await call("workbench_list_tabs")).toMatchObject({
+      structuredContent: { tabs: [tab], activeTabId: tabId },
+    });
+    await call("workbench_show", { target: { kind: "tab", tabId } });
+    expect(lease.invoke).toHaveBeenLastCalledWith(
+      "surface_open",
+      { target: { kind: "tab", tabId } },
+      expect.anything(),
+      expect.any(Number)
+    );
+  });
+  it("exposes inspection alone for a whole SVG pin, and never redirects an edit to its source", async () => {
+    const { tools, call, review, deliver, targetId } = fixture();
+    tools.end();
+    tools.begin(new AbortController().signal, undefined, {
+      targetId,
+      deliver,
+      label: "Card",
+      subject: {
+        kind: "document",
+        path: "/deck.canvas/card.svg",
+        placement: { boardPath: "/deck.canvas", pinId: "card" },
+      },
+    });
+    expect(
+      (
+        await call("svg_set_selection_opacity", {
+          revision: targetId,
+          opacity: 0.25,
+        })
+      ).isError
+    ).toBe(true);
+    expect(
+      (await call("svg_read_selected_text", { revision: targetId })).isError
+    ).toBe(true);
+    expect(review).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+    deliver.mockResolvedValueOnce({
+      kind: "inspection",
+      mode: "document",
+      path: "/deck.canvas/card.svg",
+      revision: targetId,
+      total: 1,
+      nextCursor: null,
+      targets: [
+        {
+          kind: "document",
+          placement: { boardPath: "/deck.canvas", pinId: "card", layout: null },
+        },
+      ],
+    });
+    expect(await call("svg_inspect_selection")).toMatchObject({
+      structuredContent: { mode: "document", path: "/deck.canvas/card.svg" },
+    });
+    expect(deliver).toHaveBeenCalledOnce();
+  });
+
   it("advertises only Grida tools and returns structured data and text without private metadata", async () => {
     const { tools, lease, call, review } = fixture();
     const names = tools.tools.map((t) => t.name);

@@ -1104,7 +1104,21 @@ actions.
   [Desktop tool grants](desktop/src/main/acp-desktop-tools.ts) and
   [current editor frame](desktop/src/main/acp-selection-host.ts). Only the project
   can supply a selection. The detached chat can present and answer the live
-  request. Main rechecks the chat frame and workspace before copying its
+  request. The [project workbench](desktop/renderer/acp-workbench.ts) owns
+  tab restoration and editor selection across chat transfers. Main checks
+  the chat ID and project before routing a file link back to this frame.
+  [Videos admission](desktop/scripts/acp-video-project.ts) uses the same
+  folder identity and viewer grant as the editor. The
+  [comment binding](desktop/renderer/acp-video-input.ts) follows the active
+  window. A submitted
+  [video comment](desktop/src/main/acp-editor-input.ts) binds the current
+  project, chat, agent and request ID. Main validates the display context
+  and checks the JPEG markers and size before sending an optional frame
+  to an image-capable agent. The local transcript retains the note, context
+  and image digest. The agent can retain the submitted image under its own
+  policy. [Workspace tests](desktop/src/main/acp-workspace.test.ts) cover
+  stale targets, retries, image capability and draft isolation.
+  Main rechecks the chat frame and workspace before copying its
   directory to the clipboard. The external CLI retains its own sign-in and
   network policy. Both adapters discover tools over their private ACP connection.
   Automatic model previews run under the macOS project profile without a

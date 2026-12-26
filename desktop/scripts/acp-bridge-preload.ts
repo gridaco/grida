@@ -22,7 +22,9 @@ export function exposeChat(role: "workspace" | "chat") {
     return false;
   const valid =
     role === "workspace"
-      ? /^\?id=[0-9a-f]{16}$/.test(url.search)
+      ? /^\?(?:video=1&project=[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}&)?id=[0-9a-f]{16}$/.test(
+          url.search
+        )
       : /^\?chat-window=1&launch=[0-9a-f-]{36}&id=[0-9a-f]{16}$/.test(
           url.search
         );
@@ -42,9 +44,9 @@ export function exposeChat(role: "workspace" | "chat") {
         ? {
             role,
             popOut: (chatId) => ipcRenderer.invoke("acp:pop-out", chatId),
-            poppedOut: () => ipcRenderer.invoke("acp:window-state"),
-            onPoppedOut: (callback) =>
-              listen<boolean>("acp:window-state", callback),
+            getWindowState: () => ipcRenderer.invoke("acp:window-state"),
+            onWindowStateChange: (callback) =>
+              listen("acp:window-state", callback),
           }
         : {
             role,

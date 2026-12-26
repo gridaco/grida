@@ -1,10 +1,12 @@
 "use client";
 
+import { MessageContextParts } from "@/kits/agent-chat/message-context-parts";
 import { EditorSelectionIndicator } from "@/kits/agent-chat/editor-selection-indicator";
 
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -29,12 +31,19 @@ import {
 } from "@app/ui/ai-elements/conversation";
 import { MessageAction } from "@app/ui/ai-elements/message";
 import type { NativeChatMessage } from "@grida/desktop-bridge";
-import { ChatMessageView, PendingTurnIndicator } from "@/kits/agent-chat";
+import {
+  ChatMessageView,
+  ChatResponseCards,
+  PendingTurnIndicator,
+  workspace_links,
+} from "@/kits/agent-chat";
 import type {
   AcpMessage,
   AcpTool,
   AcpView,
 } from "@/lib/agent-chat/acp-contract";
+import { ResponseCards } from "@/lib/agent-chat/response-cards";
+import { BrowserOpen } from "@/lib/desktop/browser-open-context";
 import { NativeChatFindHistory } from "@/lib/agent-chat/native-chat-find-history";
 import { NativeChatOutline } from "@/lib/agent-chat/native-chat-outline";
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
@@ -122,6 +131,14 @@ export function AcpTranscript({
   view: AcpView;
 }) {
   const { messages, chatId, status } = view;
+  const openWorkspaceLink = useCallback(
+    (path: string) => {
+      const target = workspace_links.workspacePath(path);
+      if (target)
+        void controller.dispatch({ type: "openFile", chatId, path: target });
+    },
+    [controller, chatId]
+  );
   const last = messages.at(-1);
   const running = status === "running";
   const working = running && !view.permissions.length;
@@ -193,70 +210,74 @@ export function AcpTranscript({
     [rows]
   );
   return (
-    <Conversation
-      initial="instant"
-      resize={running ? "smooth" : "instant"}
-      className="min-h-0 flex-1"
+    <workspace_links.Opener.Provider
+      value={view.film ? null : openWorkspaceLink}
     >
-      <ConversationContent
-        scrollbar="custom"
-        scrollClassName="desktop-native-drag-scroll-viewport scroll-fade-y scroll-fade-4 scroll-py-5"
-        className={`gap-4 pb-4 ${layout.contentInset} ${layout.transcript}`}
+      <Conversation
+        initial="instant"
+        resize={running ? "smooth" : "instant"}
+        className="min-h-0 flex-1"
       >
-        {messages.map((message, index) => {
-          const active =
-            message === last &&
-            message.role === "assistant" &&
-            (running || status === "stopping") &&
-            !view.preparing;
-          return (
-            <TranscriptMessage
-              key={message.id}
-              message={message}
-              rows={rows[index]}
-              previous={messages[index - 1]}
-              active={active}
-              uncertain={message === last && status === "uncertain"}
-              reveal={find?.reveal}
-              dismiss={dismiss}
-              edit={edit?.id === message.id ? edit.text : undefined}
-              setEdit={setEdit}
-              submitting={state.pending === "fork"}
-              disabled={locked || (!!edit && edit.id !== message.id)}
-              fork={forkable.has(message.id) ? fork : undefined}
+        <ConversationContent
+          scrollbar="custom"
+          scrollClassName="desktop-native-drag-scroll-viewport scroll-fade-y scroll-fade-4 scroll-py-5"
+          className={`gap-4 pb-4 ${layout.contentInset} ${layout.transcript}`}
+        >
+          {messages.map((message, index) => {
+            const active =
+              message === last &&
+              message.role === "assistant" &&
+              (running || status === "stopping") &&
+              !view.preparing;
+            return (
+              <TranscriptMessage
+                key={message.id}
+                message={message}
+                rows={rows[index]}
+                previous={messages[index - 1]}
+                active={active}
+                uncertain={message === last && status === "uncertain"}
+                reveal={find?.reveal}
+                dismiss={dismiss}
+                edit={edit?.id === message.id ? edit.text : undefined}
+                setEdit={setEdit}
+                submitting={state.pending === "fork"}
+                disabled={locked || (!!edit && edit.id !== message.id)}
+                fork={forkable.has(message.id) ? fork : undefined}
+              />
+            );
+          })}
+          {working && (
+            <PendingTurnIndicator
+              key={last?.id}
+              progress={JSON.stringify([last?.text.length, last?.tools])}
+              immediate={
+                last?.role !== "assistant" || (!last.text && !last.tools.length)
+              }
             />
-          );
-        })}
-        {working && (
-          <PendingTurnIndicator
-            key={last?.id}
-            progress={JSON.stringify([last?.text.length, last?.tools])}
-            immediate={
-              last?.role !== "assistant" || (!last.text && !last.tools.length)
-            }
+          )}
+        </ConversationContent>
+        <Navigator blocks={blocks} dismiss={dismiss} />
+        <ConversationScrollButton working={working} />
+        {find && pane.current && (
+          <NativeChatFind
+            controller={localHistory}
+            pane={pane.current}
+            input={input}
+            deferred={deferred}
+            blocks={blocks}
+            editing={edit?.id}
+            earlierAnchor={earlierAnchor}
+            onReveal={revealMatch}
+            onClose={() => {
+              dismiss();
+              if (find.restore?.isConnected)
+                find.restore.focus({ preventScroll: true });
+            }}
           />
         )}
-      </ConversationContent>
-      <Navigator blocks={blocks} dismiss={dismiss} />
-      <ConversationScrollButton working={working} />
-      {find && pane.current && (
-        <NativeChatFind
-          controller={localHistory}
-          pane={pane.current}
-          input={input}
-          deferred={deferred}
-          blocks={blocks}
-          editing={edit?.id}
-          earlierAnchor={earlierAnchor}
-          onReveal={revealMatch}
-          onClose={() => {
-            dismiss();
-            if (find.restore?.isConnected)
-              find.restore.focus({ preventScroll: true });
-          }}
-        />
-      )}
-    </Conversation>
+      </Conversation>
+    </workspace_links.Opener.Provider>
   );
 }
 
@@ -404,6 +425,11 @@ function TranscriptMessage({
   return (
     <>
       {divider && <TurnTimeDivider atMs={start} />}
+      {role === "user" && message.messageContext && (
+        <div className="flex justify-end">
+          <MessageContextParts parts={message.messageContext.displayParts} />
+        </div>
+      )}
       {role === "user" && message.selectionLabel && (
         <div className="flex justify-end">
           <EditorSelectionIndicator label={message.selectionLabel} />
@@ -459,13 +485,23 @@ function TranscriptMessage({
             text={text}
             at={at}
             streaming={active}
+            completed={
+              role === "assistant" &&
+              !active &&
+              !stopped &&
+              !uncertain &&
+              end !== undefined &&
+              index === rows.length - 1
+            }
             hidden={!final}
             reveal={reveal === messageId}
             edit={edit}
             setEdit={setEdit}
             disabled={disabled}
             submitting={submitting}
-            fork={!active && final ? fork : undefined}
+            fork={
+              !active && final && !message.messageContext ? fork : undefined
+            }
           />
         );
       })}
@@ -482,6 +518,7 @@ const Bubble = memo(function Bubble({
   text,
   at,
   streaming,
+  completed,
   hidden,
   reveal,
   edit,
@@ -496,6 +533,7 @@ const Bubble = memo(function Bubble({
   text: string;
   at?: number;
   streaming: boolean;
+  completed: boolean;
   hidden: boolean;
   reveal: boolean;
   edit?: string;
@@ -504,6 +542,9 @@ const Bubble = memo(function Bubble({
   disabled: boolean;
   fork?: Fork;
 }) {
+  const openWeb = useContext(BrowserOpen);
+  const cards =
+    completed && openWeb ? ResponseCards.forReply({ text }) : undefined;
   const user = role === "user";
   const tooLong = edit !== undefined && AcpChatController.tooLong(edit);
   const forkCommand =
@@ -512,6 +553,11 @@ const Bubble = memo(function Bubble({
     <ChatMessageView
       message={{ id, role, parts: [{ type: "text", text }] }}
       isStreaming={streaming}
+      responseFooter={
+        openWeb && cards?.length ? (
+          <ChatResponseCards cards={cards} open={openWeb} />
+        ) : undefined
+      }
       revealText={reveal}
       actions={{
         sentAtMs: at,

@@ -1,54 +1,41 @@
-import { useEffect, useState } from "react";
+import { useChatWindowState } from "@/scaffolds/desktop/workbench/use-native-chat-window-state";
+import { useMemo } from "react";
 import { AcpChatPane } from "@/scaffolds/desktop/workbench/acp-chat-pane";
 import type { NativeChatEditorSurfaces } from "@/lib/agent-chat/native-chat-controller";
 import type { AcpBridge } from "../src/acp-contract";
-import { useAcpSelection } from "./acp-selection";
+import { useAcpWorkbench } from "./acp-workbench";
+import type { VideoCommentChat } from "./video-comment-chat";
+import { AcpVideoInput } from "./acp-video-input";
+import type { AcpChatController } from "@/scaffolds/desktop/workbench/acp-chat-controller";
 
 const bridge = (window as Window & { gridaAcpDev?: AcpBridge }).gridaAcpDev;
 
-// The dev build substitutes only the workbench's placement hook. This preserves
-// its normal resize handles, title bar and project layout while chat is away.
-export function useNativeChatWindowState() {
-  const [poppedOut, setPoppedOut] = useState(false);
-  useEffect(() => {
-    const placement = bridge?.window;
-    if (placement?.role !== "workspace") return;
-    let initial = true;
-    const unsubscribe = placement.onPoppedOut((next) => {
-      initial = false;
-      setPoppedOut(next);
-    });
-    void placement
-      .poppedOut()
-      .then((next) => {
-        if (initial) setPoppedOut(next);
-      })
-      .catch(() => {});
-    return () => {
-      initial = false;
-      unsubscribe();
-    };
-  }, []);
-  return { poppedOut };
+export function useNativeChatWindowState(enabled = true) {
+  return useChatWindowState(
+    bridge?.window?.role === "workspace" ? bridge.window : undefined,
+    enabled
+  );
 }
 
 // Project surfaces stay mounted in the workbench while the chat moves.
 export function AgentPane({
   showMainChat = true,
-  onProjectOnly,
+  bindCapturedInput,
   surfaceHost,
 }: {
   showMainChat?: boolean;
-  onProjectOnly?: () => void;
+  bindCapturedInput?: VideoCommentChat["bind"];
   surfaceHost?: NativeChatEditorSurfaces;
 }) {
-  useEffect(() => {
-    onProjectOnly?.();
-  }, [onProjectOnly]);
-  useAcpSelection(surfaceHost?.editorSelection);
+  useAcpWorkbench(surfaceHost);
+  const bindController = useMemo(() => {
+    if (!bridge || !bindCapturedInput) return;
+    return (chat: AcpChatController) =>
+      bindCapturedInput(new AcpVideoInput(chat, bridge));
+  }, [bindCapturedInput]);
   if (!showMainChat) return null;
   return bridge?.window?.role === "workspace" ? (
-    <AcpChatPane bridge={bridge} />
+    <AcpChatPane bridge={bridge} bindController={bindController} />
   ) : (
     <p role="alert">Reopen the development workspace to connect.</p>
   );

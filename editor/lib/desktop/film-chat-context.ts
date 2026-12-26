@@ -4,6 +4,7 @@ import {
 } from "@grida/desktop-bridge";
 
 export namespace FilmChatContext {
+  export const maxFrameBytes = 300_000;
   const commentPart = { kind: "film.comment", version: 1 } as const;
 
   export function comment({

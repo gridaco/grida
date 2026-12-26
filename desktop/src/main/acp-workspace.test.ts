@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import type { AcpView } from "../acp-contract";
+import { FilmChatContext } from "../../../editor/lib/desktop/film-chat-context";
+import type { AcpAction, AcpView } from "../acp-contract";
 import {
   ClientError,
   LoginRequired,
@@ -40,7 +41,7 @@ const review = {
 };
 const answer = { type: "answer", id: review.id, option: "yes" } as const;
 
-function agent(pendingQuota?: Promise<void>) {
+function agent(pendingQuota?: Promise<void>, supportsImages = true) {
   let emit: (e: AcpClientEvent) => void;
   const models = (selected: string) =>
     emit({
@@ -55,6 +56,7 @@ function agent(pendingQuota?: Promise<void>) {
     });
   const client = {
     hasMcpTools: true,
+    supportsImages,
     pendingQuota,
     supportsQuota: true,
     refreshQuota: vi.fn<AcpClient["refreshQuota"]>(),
@@ -2062,5 +2064,164 @@ describe("Workspace-owned desktop tools", () => {
       messages: [],
       error: expect.stringContaining("selection changed"),
     });
+  });
+});
+
+describe("Project chat tab groups", () => {
+  it("honors a browser veto and switches tabs only after saving the chat", async () => {
+    const { host } = fixture();
+    const workbench = {
+      bind: vi.fn<AcpSelectionHost["workbench"]["bind"]>(),
+      prepare: vi
+        .fn<AcpSelectionHost["workbench"]["prepare"]>()
+        .mockResolvedValue(true),
+      activate: vi
+        .fn<AcpSelectionHost["workbench"]["activate"]>()
+        .mockResolvedValue(true),
+      cancel: vi.fn<AcpSelectionHost["workbench"]["cancel"]>(),
+      forget: vi.fn<AcpSelectionHost["workbench"]["forget"]>(),
+      open: vi
+        .fn<AcpSelectionHost["workbench"]["open"]>()
+        .mockResolvedValue(true),
+    };
+    const selection = {
+      workbench,
+      reset: vi.fn<() => void>(),
+    } as unknown as AcpSelectionHost;
+    const w = new AcpWorkspace({ ...host, selection });
+    const first = w.view().chatId;
+    await draft(w, "unsent");
+    const action = { type: "new", agent: "claude" } as const;
+    workbench.prepare.mockResolvedValueOnce(false);
+    await expect(w.dispatch(action)).rejects.toThrow("Kept the current chat");
+    expect(w.view()).toMatchObject({ chatId: first, draft: "unsent" });
+    expect(workbench.cancel).toHaveBeenCalledOnce();
+    expect(workbench.activate).not.toHaveBeenCalled();
+    await w.dispatch(action);
+    const second = w.view().chatId;
+    expect(second).not.toEqual(first);
+    expect(workbench.prepare).toHaveBeenLastCalledWith(first, second);
+    expect(workbench.activate).toHaveBeenLastCalledWith(second);
+    await expect(
+      w.dispatch({ type: "openFile", chatId: first, path: "/foo.svg" })
+    ).rejects.toThrow("Inactive chat");
+    await w.dispatch({ type: "openFile", chatId: second, path: "/foo.svg" });
+    expect(workbench.open).toHaveBeenCalledExactlyOnceWith(second, "/foo.svg");
+    await w.dispatch({ type: "delete", id: second });
+    expect(workbench.activate).toHaveBeenLastCalledWith(first);
+    expect(workbench.forget).toHaveBeenCalledExactlyOnceWith(second);
+    await w.close();
+  });
+});
+
+describe("Videos comments in local chats", () => {
+  function setup() {
+    const { host, open, w: ordinary } = fixture();
+    const film = { projectId: "film", entry: "composition.timeline" };
+    Object.assign(host, { film });
+    const w = open();
+    const { chatId, agent } = w.view();
+    const comment: Extract<AcpAction, { type: "capturedInput" }> = {
+      type: "capturedInput",
+      chatId,
+      agent,
+      projectId: film.projectId,
+      requestId: "1747752e-c9dd-49a0-acc2-119cd381ecd3",
+      text: "Move the sun",
+      frame: Uint8Array.from([255, 216, 123, 45, 255, 217]),
+      messageContext: FilmChatContext.comment({
+        label: "Picture region · Frame 23",
+        context: '{"frame":23}',
+      })!,
+    };
+    return { host, w, ordinary, comment, open };
+  }
+
+  it("sends the selected frame once, preserving the composer and only retaining a digest of its image", async () => {
+    const { w, comment, host, open } = setup();
+    const peer = agent();
+    const turn = peer.pending();
+    await draft(w, "unsent draft");
+    await w.dispatch(comment);
+    expect(w.view().status).toBe("running");
+    await w.dispatch(comment);
+    await expect(
+      w.dispatch({ ...comment, text: "Something else" })
+    ).rejects.toThrow("changed");
+    await expect(
+      w.dispatch({ ...comment, requestId: crypto.randomUUID() })
+    ).rejects.toThrow("Wait");
+    const frame = Buffer.from(comment.frame!).toString("base64");
+    expect(peer.prompt).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("composition.timeline"),
+      comment.requestId,
+      frame
+    );
+    expect(peer.prompt.mock.calls[0][0]).toContain(
+      comment.messageContext.modelText + "\n\n" + comment.text
+    );
+    const first = w.view().messages[0];
+    expect(first).toMatchObject({
+      id: comment.requestId,
+      text: comment.text,
+      messageContext: comment.messageContext,
+      frameDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(readFileSync(host.file, "utf8")).not.toContain(frame);
+    turn.resolve("completed");
+    await setImmediate();
+    await w.close();
+    const restored = open();
+    expect(restored.view().draft).toBe("unsent draft");
+    expect(restored.view().messages[0]).toEqual(first);
+    await restored.dispatch(comment);
+    expect(peer.prompt).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a changed project, chat, agent, image or context before connecting", async () => {
+    const { w, ordinary, comment } = setup();
+    await expect(
+      ordinary.dispatch({ ...comment, chatId: ordinary.view().chatId })
+    ).rejects.toThrow("Invalid video comment");
+    for (const change of [
+      { projectId: "other" },
+      { chatId: "other" },
+      {
+        agent:
+          comment.agent === "codex" ? ("claude" as const) : ("codex" as const),
+      },
+      { requestId: "invalid" },
+      { frame: new Uint8Array([0, 1, 2, 3]) },
+      { frame: new Uint8Array(FilmChatContext.maxFrameBytes + 1) },
+      { messageContext: { ...comment.messageContext, displayParts: [] } },
+    ])
+      await expect(w.dispatch({ ...comment, ...change })).rejects.toThrow(
+        /Invalid video comment|no longer selected/
+      );
+    expect(w.view().messages).toEqual([]);
+    expect(AcpProcess.launch).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed image submission retryable and accepts a clip with no frame", async () => {
+    const { w, comment } = setup();
+    const peer = agent(undefined, false);
+    await draft(w, "draft");
+    await expect(w.dispatch(comment)).rejects.toThrow("captured video frame");
+    expect(peer.prompt).not.toHaveBeenCalled();
+    expect(w.view()).toMatchObject({ draft: "draft", messages: [] });
+    const next = agent();
+    await w.dispatch({ ...comment, frame: undefined, text: "" });
+    await setImmediate();
+    expect(w.view().chats[0].title).toBe("Picture region · Frame 23");
+    expect(w.view().messages[0].text).toBe("");
+    await send(w, "Continue");
+    expect(
+      [...peer.prompt.mock.calls, ...next.prompt.mock.calls].map(
+        ([text]) => text
+      )
+    ).toEqual([
+      expect.stringContaining(comment.messageContext.modelText),
+      "Continue",
+    ]);
   });
 });

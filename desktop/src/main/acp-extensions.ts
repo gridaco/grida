@@ -117,7 +117,8 @@ export namespace AcpExtensions {
 
   export async function prepare(
     bundle: string,
-    workspace: string
+    workspace: string,
+    { videos = false }: { videos?: boolean } = {}
   ): Promise<Grant | undefined> {
     try {
       const installation = await fs.realpath(bundle);
@@ -162,7 +163,10 @@ export namespace AcpExtensions {
       }
       if (!skills.size) return;
       const scope =
-        "Use your own shell and its usual approvals in this workspace. For these commands only local project operations are available. Skip instructions requiring Desktop provider accounts, hosted media, a connected Videos editor, or a shared Python package store.";
+        "Use your own shell and its usual approvals in this workspace. Only local project operations are available. Skip instructions requiring Desktop provider accounts, hosted media or a shared Python package store. " +
+        (videos
+          ? "This project is open in Grida Videos. Saved edits refresh in the editor."
+          : "No Videos editor is connected to this folder.");
       const instructions =
         "Bundled Desktop commands on PATH include " +
         inventory.join(", ") +

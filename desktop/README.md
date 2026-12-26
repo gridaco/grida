@@ -714,14 +714,29 @@ the window, including its draft, tool requests and Stop button. An SVG
 selection captured on Send can receive undoable, unsaved edits. Fork and
 rewind affect conversations only.
 
+Each chat remembers its own file and browser tabs. Open a link in a reply
+to show a project file in the main window, including when chat is detached.
+A completed reply with a single local development URL can show the same
+web preview as Grida Chat in the workbench.
+
+Use **File → Open Folder…** (⌘O) to open a Videos project containing
+`composition.timeline`. You can also pass `--acp-folder=/absolute/project`
+at launch. Choose an agent and comment on a picture, a clip or a Media
+item. The comment goes to the selected chat and leaves your composer draft
+alone. The target appears beside your note. A picture comment can send a
+small still to the agent. This also works with chat popped out. The usual
+Videos viewer refreshes when the agent saves the edit. Those disk writes
+are outside the editor's Undo history. If the chat is busy, retry the
+comment in its original chat after the turn finishes.
+
 The project window owns editor and browser access. Main registers scoped
 MCP tools for the session. A local agent uses its own account, permission
 policy and supported tools. Both agents can run the bundled
 `grida-python`, `grida-fx` and `nothing` commands with their usual permissions.
 For example, ask for an animated film using local FX to resize a layer,
 Python to author the timeline and Nothing to check and export an MP4.
-This runs in the project folder. The development launcher has no connected
-Videos editor, Grida media provider grant or shared Python installer.
+This runs in the project folder. The development launcher does not provide
+Grida media credentials or a shared Python installer.
 The launcher keeps its browser profile and plaintext chat history under
 `~/Library/Application Support/Grida ACP Dev`. Local agents can also retain
 their own history. Use the standard launches above for Grida's native agent.

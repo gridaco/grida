@@ -9,7 +9,7 @@ export type VideoComment = Readonly<{
   image?: File;
 }>;
 
-type VideoChatInput = Pick<
+export type VideoChatInput = Pick<
   NativeChatController,
   "capturedInputScope" | "submitCapturedInput" | "subscribe"
 > & {

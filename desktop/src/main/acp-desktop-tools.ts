@@ -1,7 +1,7 @@
 // GRIDA-SEC-004 / GRIDA-SEC-016 — only the project document supplies tools.
 // The adapter receives ordinary MCP schemas, never a renderer or a host handle.
 import { randomUUID } from "node:crypto";
-import { NativeEditorSurfaces } from "@grida/desktop-bridge";
+import { DesktopWorkbenchTools } from "./desktop-workbench-tools";
 import type { AcpMcpTools } from "./acp-client";
 import type { AcpExtensions } from "./acp-extensions";
 import type { AcpSelectionHost } from "./acp-selection-host";
@@ -13,6 +13,7 @@ import { NativeDesktopTools } from "./native-desktop-tools";
 
 type Capture = Awaited<ReturnType<AcpSelectionHost["capture"]>>;
 type Owner = {
+  root: string;
   browser?: () => DesktopBrowserToolLease | undefined;
   selection?: AcpSelectionHost;
   check(): Promise<void>;
@@ -37,7 +38,7 @@ function selectionTools(capture?: Capture) {
   );
 }
 
-function fileTarget(name: string, args: Record<string, unknown>) {
+function fileTarget(root: string, name: string, args: Record<string, unknown>) {
   if (
     name !== "workbench_show" ||
     !args.target ||
@@ -46,9 +47,8 @@ function fileTarget(name: string, args: Record<string, unknown>) {
     return;
   const target = args.target as Record<string, unknown>;
   if (target.kind === "file" && typeof target.path === "string") {
-    const path = target.path.startsWith("/") ? target.path : "/" + target.path;
-    if (NativeEditorSurfaces.isPath(path))
-      return { ...args, target: { ...target, path } };
+    const path = DesktopWorkbenchTools.editorPath(root, target.path);
+    if (path) return { ...args, target: { ...target, path } };
   }
 }
 
@@ -200,7 +200,7 @@ export class AcpDesktopTools implements AcpMcpTools {
       description:
         name === "workbench_show"
           ? description +
-            " Use paths relative to the workspace, for example /report.md."
+            " Use a workspace-relative path like report.md or an absolute path inside this workspace."
           : description,
       inputSchema,
     }));
@@ -297,7 +297,7 @@ export class AcpDesktopTools implements AcpMcpTools {
     const expired = () =>
       failed("The project or tool changed. Check the result before retrying.");
     if (!(await current())) return expired();
-    const file = fileTarget(name, args);
+    const file = fileTarget(this.host.root, name, args);
     if (
       name === "workbench_show" &&
       (args.target as { kind?: unknown } | undefined)?.kind === "file" &&

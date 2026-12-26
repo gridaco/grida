@@ -21,7 +21,7 @@ import { VideoChatHost, videoWorkspaceUrl } from "./video-chat-host";
 import { VideoProjectCovers } from "./video-project-covers";
 
 type ChatScope = Pick<VideoHostState, "workspace" | "error">;
-const PROJECT_TIMELINE = "composition.timeline";
+export const PROJECT_TIMELINE = "composition.timeline";
 type VideoProject = {
   target: RecentTarget.Target;
   scope: ChatScope;

@@ -88,6 +88,14 @@ export class AcpChatController {
     const lifetime = this.lifetime;
     const { view, pending } = this.snapshot;
     if (!view || !lifetime) return;
+    if (action.type === "openFile") {
+      if (action.chatId === view.chatId)
+        await this.bridge.dispatch(action).catch(() => {
+          if (this.snapshot.view?.chatId === action.chatId)
+            this.update({ error: "Couldn’t open the file in this workspace." });
+        });
+      return;
+    }
     if (action.type === "refresh") {
       // Availability updates arrive via the subscription. No pending action,
       // error reset or draft lock while a background lookup is in flight.

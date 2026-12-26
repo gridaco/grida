@@ -145,6 +145,8 @@ async function buildApp() {
     "browser-guest-preload",
     "../src/browser-guest-preload.ts"
   );
+  let videoPaneResolved = false;
+  let videoStateResolved = false;
   let paneResolved = false;
   let windowStateResolved = false;
   await build({
@@ -163,16 +165,24 @@ async function buildApp() {
           },
         },
         resolveId(source, importer) {
-          if (
-            !importer?.endsWith(
-              "/scaffolds/desktop/workbench/workspace-workbench.tsx"
-            )
-          )
-            return;
-          if (source === "./agent-pane") paneResolved = true;
-          else if (source === "./use-native-chat-window-state")
-            windowStateResolved = true;
-          else return;
+          const workbench = importer?.endsWith(
+            "/scaffolds/desktop/workbench/workspace-workbench.tsx"
+          );
+          const video = importer?.endsWith(
+            "/desktop/renderer/video-workspace.tsx"
+          );
+          if (!workbench && !video) return;
+          const entry = source
+            .split("/")
+            .pop()
+            ?.replace(/\.tsx?$/, "");
+          if (entry === "agent-pane") {
+            if (video) videoPaneResolved = true;
+            else paneResolved = true;
+          } else if (entry === "use-native-chat-window-state") {
+            if (video) videoStateResolved = true;
+            else windowStateResolved = true;
+          } else return;
           return path.join(desktop, "renderer", "acp-workspace-pane.tsx");
         },
       },
@@ -180,7 +190,12 @@ async function buildApp() {
     logLevel: "warn",
     build: { outDir: renderer },
   });
-  if (!paneResolved || !windowStateResolved)
+  if (
+    !paneResolved ||
+    !windowStateResolved ||
+    !videoPaneResolved ||
+    !videoStateResolved
+  )
     throw new Error(
       "Could not locate the workspace chat pane in the development renderer."
     );

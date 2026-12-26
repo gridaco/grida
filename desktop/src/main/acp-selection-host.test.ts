@@ -281,3 +281,110 @@ describe("AcpSelectionHost", () => {
     expect(p.host.label).toBeUndefined();
   });
 });
+
+describe("Workbench ownership", () => {
+  it("holds a cold link until the original project has mounted and restored this chat", async () => {
+    const p = setup();
+    const tabs = p.host.workbench;
+    tabs.bind(() => "one");
+    // The first did-start-navigation retires the frame after admission.
+    const stale = tabs.open("one", "/stale.md");
+    p.host.reset();
+    expect(await stale).toBe(false);
+    const opened = tabs.open("one", "/alpha.md");
+    expect(p.send).not.toHaveBeenCalled();
+    p.host.reply(p.frame, "workbench-ready", null);
+    await Promise.resolve();
+    expect(p.send).toHaveBeenCalledExactlyOnceWith(
+      "acp:editor",
+      expect.any(String),
+      "workbench",
+      { type: "activate", id: "one" }
+    );
+    p.host.reply(p.frame, p.lastId(), true);
+    await vi.waitFor(() =>
+      expect(p.send).toHaveBeenLastCalledWith(
+        "acp:editor",
+        expect.any(String),
+        "workbench",
+        expect.objectContaining({ type: "open", id: "one", path: "/alpha.md" })
+      )
+    );
+    p.host.reply(p.frame, p.lastId(), true);
+    expect(await opened).toBe(true);
+  });
+
+  it("does not forward a cold request across a replaced frame or project", async () => {
+    const p = setup();
+    const tabs = p.host.workbench;
+    tabs.bind(() => "one");
+    const opened = tabs.open("one", "/alpha.md");
+    p.contents.mainFrame = p.other;
+    p.host.reply(p.other, "workbench-ready", null);
+    expect(await opened).toBe(false);
+    expect(p.send).not.toHaveBeenCalled();
+    expect(p.other.send).toHaveBeenCalledExactlyOnceWith(
+      "acp:editor",
+      expect.any(String),
+      "workbench",
+      { type: "activate", id: "one" }
+    );
+    p.host.reset();
+    const next = setup();
+    next.host.workbench.bind(() => "one");
+    const cancelled = next.host.workbench.open("one", "/alpha.md");
+    next.host.reset();
+    expect(await cancelled).toBe(false);
+  });
+
+  it("restores only in the project frame and rejects stale links and traversal", async () => {
+    const p = setup();
+    let current = "one";
+    const tabs = p.host.workbench;
+    tabs.bind(() => current);
+    p.host.reply(p.other, "workbench-ready", null);
+    expect(p.send).not.toHaveBeenCalled();
+    p.host.reply(p.frame, "workbench-ready", null);
+    expect(p.send).toHaveBeenLastCalledWith(
+      "acp:editor",
+      expect.any(String),
+      "workbench",
+      { type: "activate", id: "one" }
+    );
+    p.host.publish(p.frame, undefined);
+    p.host.reply(p.frame, p.lastId(), true);
+    expect(await tabs.ready("one")).toBe(true);
+    expect(await tabs.open("one", "/../outside")).toBe(false);
+    expect(await tabs.open("other", "/valid.svg")).toBe(false);
+    expect(p.send).toHaveBeenCalledOnce();
+    const prepared = tabs.prepare("one", "two");
+    await vi.waitFor(() => expect(p.send).toHaveBeenCalledTimes(2));
+    p.host.reply(p.frame, p.lastId(), true);
+    expect(await prepared).toBe(true);
+    current = "two";
+    const opening = tabs.activate(current);
+    p.host.reply(p.frame, p.lastId(), true);
+    expect(await opening).toBe(true);
+    expect(await tabs.open("one", "/valid.svg")).toBe(false);
+    const pending = tabs.open("two", "/valid.svg");
+    await vi.waitFor(() =>
+      expect(p.send).toHaveBeenLastCalledWith(
+        "acp:editor",
+        expect.any(String),
+        "workbench",
+        {
+          type: "open",
+          id: "two",
+          path: "/valid.svg",
+          expiresAtMs: expect.any(Number),
+        }
+      )
+    );
+    p.host.reset();
+    p.host.reply(p.frame, p.lastId(), true);
+    expect(await pending).toBe(false);
+    const restored = tabs.ready("two");
+    p.host.reset();
+    expect(await restored).toBe(false);
+  });
+});

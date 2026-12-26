@@ -38,6 +38,12 @@ describe.runIf(process.platform === "darwin")("Desktop command grants", () => {
     const { root, workspace, bundle } = await fixture();
     const grant = (await AcpExtensions.prepare(bundle, workspace))!;
     expect(grant.instructions).toContain("grida-fx");
+    expect(grant.instructions).toContain("No Videos editor");
+    const connected = await AcpExtensions.prepare(bundle, workspace, {
+      videos: true,
+    });
+    expect(connected?.instructions).toContain("open in Grida Videos");
+    expect(connected?.instructions).not.toContain("No Videos editor");
     expect(grant.tools.map((t) => t.definition.name)).toEqual(["read_skill"]);
     const [tool] = grant.tools;
     expect(tool.definition.annotations).toEqual({ readOnlyHint: true });

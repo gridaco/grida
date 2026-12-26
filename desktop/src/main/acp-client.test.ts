@@ -11,6 +11,7 @@ import {
 } from "@agentclientprotocol/sdk/unstable";
 import {
   AcpClient,
+  frameDigest,
   validTool,
   type AcpClientEvent,
   type AcpMcpTools,
@@ -161,7 +162,8 @@ function peer(
     fork = false,
     mcp = false,
     options = false,
-    quota = false
+    quota = false,
+    image = false
   ) {
     const initialize = await read();
     expect(initialize).toMatchObject({
@@ -177,6 +179,7 @@ function peer(
         protocolVersion: 1,
         agentCapabilities: {
           loadSession,
+          promptCapabilities: { image },
           ...(quota && { quota: {} }),
           mcpCapabilities: { http: true, acp: mcp },
           ...((fork || options) && {
@@ -227,6 +230,37 @@ function text(value: string) {
 }
 
 describe("AcpClient", () => {
+  it("sends a submitted frame as a separate image block only after negotiation", async () => {
+    const p = peer();
+    const data = "/9h7Lf/Z";
+    expect(p.client.supportsImages).toBe(false);
+    const opening = p.client.start(cwd);
+    await p.handshake(true, false, false, false, false, true);
+    const request = await p.read();
+    p.send({ id: request.id, result: { sessionId } });
+    await opening;
+    expect(p.client.supportsImages).toBe(true);
+    const sending = p.client.prompt("Frame 22", "local-id", data);
+    const prompt = await p.read();
+    expect(prompt).toMatchObject({
+      method: "session/prompt",
+      params: {
+        sessionId,
+        prompt: [
+          { type: "text", text: "Frame 22" },
+          { type: "image", mimeType: "image/jpeg", data },
+        ],
+      },
+    });
+    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    expect(await sending).toBe("completed");
+    const other = peer();
+    await other.start();
+    await expect(
+      other.client.prompt("Frame 22", "local-id", data)
+    ).rejects.toThrow("cannot receive");
+  });
+
   it("waits for signature verification before opening a session and honors cancellation", async () => {
     const check = Promise.withResolvers<void>();
     const p = peer("claude", () => check.promise);
@@ -1409,11 +1443,24 @@ describe("AcpClient", () => {
   });
 
   async function replay(
-    history: "matching" | "mismatched" | "incomplete" | "child"
+    history:
+      | "matching"
+      | "mismatched"
+      | "incomplete"
+      | "child"
+      | "frame"
+      | "changed frame"
+      | "missing frame"
   ) {
     const p = peer(history === "child" ? "claude" : "codex");
     const loading = p.client.start(cwd, sessionId, [
-      { id: "local-one", text: "first" },
+      {
+        id: "local-one",
+        text: "first",
+        ...(history.includes("frame") && {
+          frameDigest: frameDigest("/9h7Lf/Z"),
+        }),
+      },
       { id: "local-two", text: "second" },
     ]);
     await p.handshake(true, true);
@@ -1425,6 +1472,16 @@ describe("AcpClient", () => {
         sessionUpdate: "user_message_chunk",
       });
     user("u1", history === "mismatched" ? "another" : "first");
+    if (history === "frame" || history === "changed frame")
+      p.update({
+        sessionUpdate: "user_message_chunk",
+        messageId: "u1",
+        content: {
+          type: "image",
+          mimeType: "image/jpeg",
+          data: history === "frame" ? "/9h7Lf/Z" : "/9h4Lf/Z",
+        },
+      });
     p.update({ ...text("replayed private answer"), messageId: "a1" });
     if (history === "child")
       p.update({
@@ -1446,7 +1503,7 @@ describe("AcpClient", () => {
     return p;
   }
 
-  it.each(["matching", "child"] as const)(
+  it.each(["matching", "child", "frame"] as const)(
     "matches the replayed root turn without copying history (%s)",
     async (history) => {
       const p = await replay(history);
@@ -1468,14 +1525,16 @@ describe("AcpClient", () => {
       );
     }
   );
-  it.each(["mismatched", "incomplete"] as const)(
-    "ignores cursor updates for a %s replay",
-    async (history) => {
-      const p = await replay(history);
-      expect(p.events).toEqual([]);
-      await expect(p.client.fork("cursor")).rejects.toThrow("unavailable");
-    }
-  );
+  it.each([
+    "mismatched",
+    "incomplete",
+    "missing frame",
+    "changed frame",
+  ] as const)("ignores cursor updates for a %s replay", async (history) => {
+    const p = await replay(history);
+    expect(p.events).toEqual([]);
+    await expect(p.client.fork("cursor")).rejects.toThrow("unavailable");
+  });
 
   it("requires a distinct fork receipt and closes on timeout without retry", async () => {
     const p = peer();

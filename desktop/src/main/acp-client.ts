@@ -17,7 +17,7 @@ import {
   type SessionNotification,
 } from "@agentclientprotocol/sdk/unstable";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { Readable, Writable } from "node:stream";
 import type {
@@ -402,7 +402,12 @@ function permissionMode(agent: AcpAgent, options?: AcpModels) {
   return { ...options, options: options.options.filter(({ id }) => valid(id)) };
 }
 
-type UserTurn = { id: string; text: string };
+// A restored turn is a valid fork anchor only when every block matches.
+export function frameDigest(data: string) {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+type UserTurn = { id: string; text: string; frameDigest?: string };
 type ForkPoint = { before: string; cursorId: string };
 type Command = { name: string; description: string; hint?: string };
 
@@ -472,6 +477,7 @@ class ForkPoints {
     turns: readonly UserTurn[];
     ids: Map<string, string>;
     offset: number;
+    frameDigest?: string;
     current?: string;
   };
 
@@ -518,16 +524,29 @@ class ForkPoints {
         !validId(messageId) ||
         ids.has(messageId) ||
         !next ||
-        (prior && replay.offset !== prior.text.length)
+        (prior &&
+          (replay.offset !== prior.text.length ||
+            replay.frameDigest !== prior.frameDigest))
       ) {
         this.replay = undefined;
         return;
       }
       ids.set(messageId, next.id);
       replay.current = messageId;
+      replay.frameDigest = undefined;
       replay.offset = 0;
     }
     const expected = turns[ids.size - 1];
+    if (
+      content.type === "image" &&
+      expected?.frameDigest &&
+      !replay.frameDigest &&
+      content.mimeType === "image/jpeg" &&
+      frameDigest(content.data) === expected.frameDigest
+    ) {
+      replay.frameDigest = expected.frameDigest;
+      return;
+    }
     if (
       !expected ||
       content.type !== "text" ||
@@ -546,7 +565,8 @@ class ForkPoints {
     if (
       !replay ||
       replay.ids.size !== replay.turns.length ||
-      replay.offset !== replay.turns.at(-1)?.text.length
+      replay.offset !== replay.turns.at(-1)?.text.length ||
+      replay.frameDigest !== replay.turns.at(-1)?.frameDigest
     )
       this.entries.clear();
     this.replay = undefined;
@@ -653,6 +673,10 @@ export class AcpClient {
   private readonly tools = new Map<string, ToolState>();
   private pickers: Partial<Record<Picker, AcpModels>> = {};
   private quotaSupported = false;
+  private acceptsImages = false;
+  get supportsImages() {
+    return this.acceptsImages;
+  }
   private quotaRequest?: Promise<void>;
   private sessionId?: string;
   private loadingId?: string;
@@ -736,6 +760,7 @@ export class AcpClient {
       );
     }
     this.quotaSupported = advertised(agentCapabilities?.quota);
+    this.acceptsImages = agentCapabilities?.promptCapabilities?.image === true;
     return agentCapabilities;
   }
 
@@ -960,11 +985,17 @@ export class AcpClient {
 
   async prompt(
     text: string,
-    userId?: string
+    userId?: string,
+    frame?: string
   ): Promise<"completed" | "cancelled"> {
     const sessionId = this.idleSession();
-    if (!text.trim() || Buffer.byteLength(text) > 64 * 1024) {
-      throw new ClientError("Send a nonempty message of up to 64 KiB.");
+    if (frame && !this.supportsImages)
+      throw new ClientError("This agent cannot receive video frames.");
+    // Main caps the user draft at 64 KiB separately from the editor context.
+    if (!text.trim() || Buffer.byteLength(text) > 96 * 1024) {
+      throw new ClientError(
+        "The message and its editor context must fit in 96 KiB."
+      );
     }
     this.prompting = true;
     this.mcp?.beginTurn();
@@ -981,7 +1012,12 @@ export class AcpClient {
     try {
       const result = await this.connection.agent.request(session.prompt, {
         sessionId,
-        prompt: [{ type: "text", text }],
+        prompt: [
+          { type: "text", text },
+          ...(frame
+            ? [{ type: "image" as const, mimeType: "image/jpeg", data: frame }]
+            : []),
+        ],
       });
       switch (result.stopReason) {
         case "end_turn":

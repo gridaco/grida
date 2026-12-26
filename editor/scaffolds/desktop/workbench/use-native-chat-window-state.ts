@@ -7,7 +7,21 @@ import type { NativeChatWindowState } from "@grida/desktop-bridge";
 const docked: NativeChatWindowState = { poppedOut: false, canReturn: false };
 
 export function useNativeChatWindowState(enabled = true) {
-  const chat = useDesktopBridge()?.nativeChat;
+  return useChatWindowState(useDesktopBridge()?.nativeChat, enabled);
+}
+
+/** Subscribe first so a live transfer always wins over an older snapshot. */
+export function useChatWindowState(
+  chat:
+    | {
+        getWindowState?(): Promise<NativeChatWindowState>;
+        onWindowStateChange?(
+          listener: (next: NativeChatWindowState) => void
+        ): () => void;
+      }
+    | undefined,
+  enabled = true
+) {
   const [state, setState] = useState<NativeChatWindowState>();
 
   useEffect(() => {

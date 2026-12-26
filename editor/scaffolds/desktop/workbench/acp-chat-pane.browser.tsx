@@ -4,6 +4,9 @@ import { page, userEvent } from "vitest/browser";
 import { toast } from "sonner";
 import { Toaster } from "@app/ui/components/sonner";
 import type { AcpBridge, AcpView } from "@/lib/agent-chat/acp-contract";
+import { BrowserOpen } from "@/lib/desktop/browser-open-context";
+import type { Browser } from "@/lib/desktop/browser";
+import { FilmChatContext } from "@/lib/desktop/film-chat-context";
 import { AcpChatPane } from "./acp-chat-pane";
 import "@/app/ui.css";
 
@@ -17,7 +20,8 @@ afterEach(() => {
 function setup(
   initial: Partial<AcpView> = {},
   placement?: AcpBridge["window"],
-  copyWorkingDirectory?: AcpBridge["copyWorkingDirectory"]
+  copyWorkingDirectory?: AcpBridge["copyWorkingDirectory"],
+  openWeb?: Browser.OpenHandler
 ) {
   const view: AcpView = {
     workspace: "/project",
@@ -54,7 +58,9 @@ function setup(
   root = createRoot(container);
   root.render(
     <>
-      <AcpChatPane bridge={bridge} />
+      <BrowserOpen.Provider value={openWeb ?? null}>
+        <AcpChatPane bridge={bridge} />
+      </BrowserOpen.Provider>
       <Toaster />
     </>
   );
@@ -1370,8 +1376,8 @@ it("pops out an unsent or running local chat without resending or stopping it", 
     {
       role: "workspace",
       popOut,
-      poppedOut: async () => false,
-      onPoppedOut: () => () => {},
+      getWindowState: async () => ({ poppedOut: false, canReturn: false }),
+      onWindowStateChange: () => () => {},
     }
   );
   await button("Pop out chat").click();
@@ -1408,8 +1414,8 @@ it("keeps a failed pop-out in the workspace with its existing draft", async () =
     {
       role: "workspace",
       popOut,
-      poppedOut: async () => false,
-      onPoppedOut: () => () => {},
+      getWindowState: async () => ({ poppedOut: false, canReturn: false }),
+      onWindowStateChange: () => () => {},
     }
   );
   await button("Pop out chat").click();
@@ -1490,4 +1496,79 @@ it("keeps streaming, approvals, history and drafts available in the detached cha
       .slice(2)
       .every(([action]) => action.type === "draft" && action.chatId === "old")
   ).toBe(true);
+});
+
+it("renders a video target beside the note without leaking model context into the draft or message", async () => {
+  const label = "Picture region · Frame 15";
+  const context = FilmChatContext.comment({
+    label,
+    context: "private coordinates",
+  })!;
+  const { container } = setup({
+    film: { projectId: "film", channel: "window" },
+    draft: "Unsent",
+    canFork: true,
+    messages: [
+      {
+        ...request,
+        text: "Brighten the boat",
+        messageContext: context,
+        guidance: "read the film guide",
+      },
+      response,
+    ],
+  });
+  await expect.element(page.getByText(label, { exact: true })).toBeVisible();
+  await userEvent.hover(page.getByText("Brighten the boat", { exact: true }));
+  await expect.element(input).toHaveTextContent("Unsent");
+  expect(container.innerText).not.toMatch(
+    /private coordinates|read the film guide/
+  );
+  expect(button("Edit message").query()).toBeNull();
+  expect(button("Rewind to here").query()).toBeNull();
+  await userEvent.hover(page.getByText("Found it."));
+  await expect.element(button("Fork chat")).toBeVisible();
+});
+it("opens a workspace link in the owning chat during a reply without consuming the draft", async () => {
+  const { dispatch } = setup({
+    draft: "Unsent",
+    status: "running",
+    messages: [
+      request,
+      { ...response, tools: [], text: "[Review notes](./review.md)" },
+    ],
+  });
+  await page.getByText("Review notes", { exact: true }).click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "openFile",
+    chatId: "current",
+    path: "/review.md",
+  });
+  await expect.element(input).toHaveTextContent("Unsent");
+});
+
+it("uses the workspace browser policy for the preview of a settled reply", async () => {
+  const open = vi.fn<Browser.OpenHandler>(() => true);
+  const url = "http://localhost:4182/demo";
+  const messages = [
+    request,
+    { ...response, tools: [], text: "Ready at " + url },
+  ];
+  const { update } = setup(
+    { status: "running", messages },
+    undefined,
+    undefined,
+    open
+  );
+  await expect.element(input).toBeVisible();
+  const preview = button("Open web preview at localhost:4182");
+  expect(preview.query()).toBeNull();
+  update({ status: "idle", messages });
+  await preview.click();
+  expect(open).toHaveBeenCalledExactlyOnceWith(url);
+  update({
+    status: "idle",
+    messages: [request, { ...messages[1], stopped: true }],
+  });
+  await expect.element(preview).not.toBeInTheDocument();
 });

@@ -1,3 +1,4 @@
+import type { NativeChatWindowState } from "@grida/desktop-bridge";
 import { afterEach, expect, it, vi } from "vitest";
 import { exposeChat } from "./acp-bridge-preload";
 import type { AcpBridge } from "../src/acp-contract";
@@ -85,11 +86,12 @@ it("keeps placement and pop-out controls on the workspace and strips IPC events"
   const controls = bridge.window;
   if (controls?.role !== "workspace")
     throw new Error("Missing workspace controls");
-  const observe = vi.fn<(value: boolean) => void>();
-  const off = controls.onPoppedOut(observe);
+  const observe = vi.fn<(value: NativeChatWindowState) => void>();
+  const off = controls.onWindowStateChange(observe);
   const listener = on.mock.calls[0][1];
-  listener({ sender: "private" }, true);
-  expect(observe).toHaveBeenCalledExactlyOnceWith(true);
+  const state = { poppedOut: true, canReturn: false };
+  listener({ sender: "private" }, state);
+  expect(observe).toHaveBeenCalledExactlyOnceWith(state);
   off();
   expect(removeListener).toHaveBeenCalledWith("acp:window-state", listener);
   void controls.popOut("current");
@@ -97,4 +99,37 @@ it("keeps placement and pop-out controls on the workspace and strips IPC events"
   expect(controls).not.toHaveProperty("returnToMainWindow");
   void bridge.pickFiles?.("current");
   expect(invoke).toHaveBeenLastCalledWith("acp:pick-files", "current");
+});
+
+it("exposes the Videos chat only on an exact main-frame project URL", () => {
+  const film =
+    base + "video=1&project=aee61adc-55c4-4a30-b607-94526d8279f3&" + id;
+  for (const href of [
+    film + "&" + id,
+    film + "#wrong",
+    film.replace("video=1", "video=0"),
+    film.replace("aee61adc", "wrong"),
+    base + "video=1&" + id,
+  ]) {
+    route(href);
+    expect(exposeChat("workspace")).toBe(false);
+  }
+  route(film, false);
+  expect(exposeChat("workspace")).toBe(false);
+  route(film);
+  expect(exposeChat("chat")).toBe(false);
+  expect(exposeChat("workspace")).toBe(true);
+  const placement = expose.mock.calls[0][1].window;
+  if (placement?.role !== "workspace")
+    throw new Error("Missing workspace controls");
+  const observe = vi.fn<(value: NativeChatWindowState) => void>();
+  placement.onWindowStateChange(observe);
+  const listener = on.mock.calls[0][1];
+  const state = {
+    poppedOut: true,
+    canReturn: false,
+    capturedInputChannel: "channel",
+  };
+  listener({ sender: "private" }, state);
+  expect(observe).toHaveBeenCalledExactlyOnceWith(state);
 });

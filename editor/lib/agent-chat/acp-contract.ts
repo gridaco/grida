@@ -1,3 +1,7 @@
+import type {
+  NativeChatMessageContext,
+  NativeChatWindowState,
+} from "@grida/desktop-bridge";
 import type { AccountQuota } from "./account-quota";
 
 /** Isolated development workspace chat. Only Main can select a directory or launch a CLI. */
@@ -39,12 +43,17 @@ export type AcpMessage = {
   text: string;
   tools: AcpTool[];
   selectionLabel?: string;
+  /** Passive editor context, separate from the visible note. No image bytes. */
+  messageContext?: NativeChatMessageContext;
+  guidance?: string;
+  frameDigest?: string;
   createdAtMs?: number;
   completedAtMs?: number;
   stopped?: boolean;
 };
 export type AcpView = {
   workspace: string;
+  film?: { projectId: string; channel: string };
   agents: { agent: AcpAgent; available: boolean; reason?: string }[];
   chats: {
     id: string;
@@ -81,6 +90,17 @@ export type AcpView = {
   quota?: AccountQuota;
 };
 export type AcpAction =
+  | { type: "openFile"; chatId: string; path: string }
+  | {
+      type: "capturedInput";
+      chatId: string;
+      agent: AcpAgent;
+      projectId: string;
+      requestId: string;
+      text: string;
+      messageContext: NativeChatMessageContext;
+      frame?: Uint8Array;
+    }
   | { type: "new" | "select"; agent: AcpAgent }
   | { type: "open"; id: string }
   | {
@@ -117,8 +137,10 @@ export type AcpBridge = {
     | {
         role: "workspace";
         popOut(chatId: string): Promise<void>;
-        poppedOut(): Promise<boolean>;
-        onPoppedOut(fn: (value: boolean) => void): () => void;
+        getWindowState(): Promise<NativeChatWindowState>;
+        onWindowStateChange(
+          fn: (value: NativeChatWindowState) => void
+        ): () => void;
       }
     | { role: "chat"; returnToMainWindow(): Promise<void> };
   /** Main copies the active workspace root without disclosing it to the renderer. */

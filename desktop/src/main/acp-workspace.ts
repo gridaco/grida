@@ -1,4 +1,5 @@
 // GRIDA-SEC-004 — Main binds the active project, chat, session and tool grants.
+import { AcpEditorInput } from "./acp-editor-input";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -11,6 +12,7 @@ import { basename } from "node:path";
 import type { AcpAction, AcpAgent, AcpMessage, AcpView } from "../acp-contract";
 import {
   ClientError,
+  frameDigest,
   LoginRequired,
   validTool,
   type AcpClientEvent,
@@ -18,6 +20,7 @@ import {
 import { AcpQuota } from "./acp-quota";
 import { AcpProcess, type AcpInstall } from "./acp-process";
 import { AcpDesktopTools } from "./acp-desktop-tools";
+import { DesktopWorkbenchTools } from "./desktop-workbench-tools";
 import type { AcpExtensions } from "./acp-extensions";
 import type { AcpSelectionHost } from "./acp-selection-host";
 import type { DesktopBrowserToolLease } from "./desktop-browser-tools";
@@ -38,6 +41,7 @@ type Chat = {
   unread?: boolean;
 };
 type Host = {
+  film?: AcpEditorInput.Film;
   root: string;
   displayName?: string;
   bundle: string;
@@ -56,7 +60,13 @@ const saveFailure =
 
 function chatTitle(chat: Chat) {
   if (chat.title) return chat.title;
-  const text = (chat.messages[0]?.text || chat.draft)
+  const first = chat.messages[0];
+  const text = (
+    first?.text ||
+    (first?.messageContext
+      ? String(first.messageContext.displayParts[0].data.label)
+      : chat.draft)
+  )
     .trim()
     .replace(/\s+/g, " ");
   return text.length > 70 ? text.slice(0, 69) + "…" : text;
@@ -92,6 +102,16 @@ function validMessage(message: AcpMessage) {
     (message.role === "user" || message.role === "assistant") &&
     typeof message.id === "string" &&
     typeof message.text === "string" &&
+    (message.guidance === undefined ||
+      (typeof message.guidance === "string" &&
+        message.guidance.length <= 4096)) &&
+    (message.messageContext === undefined ||
+      (message.role === "user" &&
+        !!AcpEditorInput.context(message.messageContext))) &&
+    (message.frameDigest === undefined ||
+      (message.messageContext !== undefined &&
+        typeof message.frameDigest === "string" &&
+        /^[0-9a-f]{64}$/.test(message.frameDigest))) &&
     (message.selectionLabel === undefined ||
       typeof message.selectionLabel === "string") &&
     validTime(message.createdAtMs) &&
@@ -160,6 +180,7 @@ export class AcpWorkspace {
   private lifetime?: AbortController;
   private readonly reviews = new Map<string, (allow: boolean) => void>();
   private retired = Promise.resolve(true);
+  private readonly commentChannel = randomUUID();
   private generation = 0;
   private status: AcpView["status"] = "idle";
   private models?: AcpView["models"];
@@ -190,6 +211,11 @@ export class AcpWorkspace {
   private saving?: NodeJS.Timeout;
   private closed = false;
   private configuring = false;
+  private changingWorkbench = false;
+
+  private get workbench() {
+    return this.host.film ? undefined : this.selection?.workbench;
+  }
 
   constructor(private readonly host: Host) {
     this.agents = this.scan();
@@ -199,6 +225,7 @@ export class AcpWorkspace {
         blank(this.agents.find((a) => a.available)?.agent ?? "codex")
       );
     if (this.chat.outstanding) this.status = "uncertain";
+    this.workbench?.bind(() => this.chat.id);
   }
 
   get selection() {
@@ -424,6 +451,12 @@ export class AcpWorkspace {
   view(): AcpView {
     const { id: chatId, agent, draft, messages } = this.chat;
     return {
+      ...(this.host.film && {
+        film: {
+          projectId: this.host.film.projectId,
+          channel: this.commentChannel,
+        },
+      }),
       workspace: this.host.displayName ?? basename(this.host.root),
       chatId,
       agent,
@@ -504,12 +537,31 @@ export class AcpWorkspace {
   }
   // Never withdraw a live session or discard a draft before the replacement
   // list is committed. Local list actions do not alter the agent's own history.
-  private commitList(next: Chat[]) {
-    if (!this.save(next)) {
-      this.publish();
-      throw new ClientError(saveFailure);
-    }
+  private async commitList(next: Chat[]) {
     const previous = this.chat;
+    const workbench = previous.id === next[0].id ? undefined : this.workbench;
+    const revision = this.generation;
+    this.changingWorkbench = !!workbench;
+    try {
+      if (workbench) {
+        const allowed = await workbench.prepare(previous.id, next[0].id);
+        if (!allowed || this.closed || this.generation !== revision)
+          throw new ClientError("Kept the current chat and its tabs.");
+      }
+      if (!this.save(next)) throw new ClientError(saveFailure);
+      this.applyList(previous, next);
+      if (workbench && !(await workbench.activate(this.chat.id)))
+        this.error = "Couldn’t restore this chat’s tabs. Reopen the workspace.";
+    } catch (error) {
+      if (workbench && this.chat === previous) await workbench.cancel();
+      throw error;
+    } finally {
+      this.changingWorkbench = false;
+      this.publish();
+    }
+  }
+
+  private applyList(previous: Chat, next: Chat[]) {
     this.chats = next;
     if (
       previous.id !== this.chat.id ||
@@ -529,11 +581,10 @@ export class AcpWorkspace {
       } else if (this.connection) void this.connection.client.refreshQuota();
       else void this.previewModels();
     }
-    this.publish();
   }
 
   private activate(chat: Chat, chats = this.chats) {
-    this.commitList([
+    return this.commitList([
       { ...chat, unread: false },
       ...chats.filter((c) => c.id !== chat.id),
     ]);
@@ -665,6 +716,66 @@ export class AcpWorkspace {
     if (this.closed || !action || typeof action !== "object")
       throw new Error("Invalid chat");
     const chat = this.chat;
+    if (this.changingWorkbench && action.type !== "stop")
+      throw new Error("Switching chat tabs");
+    if (action.type === "openFile") {
+      if (
+        action.chatId !== chat.id ||
+        typeof action.path !== "string" ||
+        !this.workbench
+      )
+        throw new Error("Inactive chat");
+      const path = DesktopWorkbenchTools.editorPath(
+        this.host.root,
+        action.path
+      );
+      await this.host.check();
+      if (
+        this.closed ||
+        this.changingWorkbench ||
+        chat !== this.chat ||
+        !path ||
+        !(await this.workbench.open(chat.id, path))
+      )
+        throw new Error("File unavailable");
+      return;
+    }
+    if (action.type === "capturedInput") {
+      if (
+        action.chatId !== chat.id ||
+        action.agent !== chat.agent ||
+        chat.archived
+      )
+        throw new ClientError("The original chat is no longer selected.");
+      const comment = AcpEditorInput.capture(this.host.film, action);
+      const prior = chat.messages.find(
+        (message) => message.id === comment.requestId
+      );
+      if (prior) {
+        if (
+          prior.role !== "user" ||
+          prior.text !== action.text ||
+          JSON.stringify(prior.messageContext) !==
+            JSON.stringify(comment.messageContext) ||
+          prior.frameDigest !== (comment.frame && frameDigest(comment.frame))
+        )
+          throw new ClientError("The comment request changed.");
+        return;
+      }
+      if (this.configuring || this.preparing || this.status !== "idle")
+        throw new ClientError(
+          "Wait for the current turn to finish and retry this comment."
+        );
+      const receipt = Promise.withResolvers<void>();
+      this.status = "connecting";
+      this.error = undefined;
+      this.publish();
+      void this.start(chat, this.generation, action.text, {
+        ...comment,
+        receipt,
+      });
+      return receipt.promise;
+    }
     if (action.type === "draft" || action.type === "send") {
       if (
         action.chatId !== chat.id ||
@@ -861,12 +972,12 @@ export class AcpWorkspace {
       case "select":
         if (!agentName(action.agent) || chat.messages.length)
           throw new Error("Start a new chat");
-        this.activate({ ...chat, agent: action.agent, peer: undefined });
+        await this.activate({ ...chat, agent: action.agent, peer: undefined });
         return;
       case "new": {
         if (!agentName(action.agent)) throw new Error("Unknown agent");
         const empty = this.chats.find(reusable);
-        this.activate(
+        await this.activate(
           empty
             ? { ...empty, agent: action.agent, peer: undefined }
             : blank(action.agent)
@@ -882,7 +993,7 @@ export class AcpWorkspace {
         const row = this.chats.find((c) => c.id === action.id);
         if (!row) throw new Error("Unknown chat");
         if (action.type === "open") {
-          if (row !== chat || row.unread) this.activate(row);
+          if (row !== chat || row.unread) await this.activate(row);
           return;
         }
         if (
@@ -894,13 +1005,14 @@ export class AcpWorkspace {
           );
         if (action.type === "delete") {
           const remaining = this.chats.filter((c) => c !== row);
-          if (chat !== row) this.commitList(remaining);
+          if (chat !== row) await this.commitList(remaining);
           else {
             const next = remaining
               .filter((c) => !c.archived)
               .sort(recentFirst)[0];
-            this.activate(next ?? blank(chat.agent), remaining);
+            await this.activate(next ?? blank(chat.agent), remaining);
           }
+          void this.workbench?.forget(row.id);
           return;
         }
         const updated = { ...row };
@@ -913,7 +1025,7 @@ export class AcpWorkspace {
               .join("") || undefined;
         } else if (action.type === "unread") updated.unread = true;
         else updated.archived = action.type === "archive";
-        this.commitList(this.chats.map((c) => (c === row ? updated : c)));
+        await this.commitList(this.chats.map((c) => (c === row ? updated : c)));
         return;
       }
       default:
@@ -967,7 +1079,11 @@ export class AcpWorkspace {
       chat.forkBefore = [];
       const history = chat.messages
         .filter((message) => message.role === "user")
-        .map(({ id, text }) => ({ id, text }));
+        .map((message) => ({
+          id: message.id,
+          text: AcpEditorInput.prompt(message),
+          ...(message.frameDigest && { frameDigest: message.frameDigest }),
+        }));
       const session = await owner.client.start(
         this.host.root,
         chat.peer,
@@ -1008,6 +1124,7 @@ export class AcpWorkspace {
     const message = chat.messages[index];
     if (
       !message ||
+      message.messageContext ||
       (text !== undefined &&
         (message.role !== "user" ||
           typeof text !== "string" ||
@@ -1069,7 +1186,7 @@ export class AcpWorkspace {
       };
       // Commit the source and branch atomically. A failed write must not
       // clear the source draft or permit sending the edit to the source.
-      this.activate(
+      await this.activate(
         next,
         command ? [{ ...chat, draft: "" }, ...this.chats.slice(1)] : this.chats
       );
@@ -1094,12 +1211,25 @@ export class AcpWorkspace {
   // Explicit configuration and slash commands can open a real session.
   // Only Send binds its ID to saved history. An empty agent session may
   // not be resumable until the provider has accepted its first turn.
-  private async start(chat: Chat, revision: number, text?: string) {
+  private async start(
+    chat: Chat,
+    revision: number,
+    text?: string,
+    comment?: ReturnType<typeof AcpEditorInput.capture> & {
+      receipt: PromiseWithResolvers<void>;
+    }
+  ) {
     const current = () => !this.closed && revision === this.generation;
     const lifetime = new AbortController();
     this.lifetime = lifetime;
     try {
-      const withSelection = text !== undefined && this.view().selectionLabel;
+      if (this.workbench && !(await this.workbench.ready(chat.id)))
+        throw new ClientError(
+          "This chat’s tabs are unavailable. Reopen the workspace."
+        );
+      if (!current()) return;
+      const withSelection =
+        !comment && text !== undefined && this.view().selectionLabel;
       const capture = withSelection
         ? await this.selection?.capture(lifetime.signal)
         : undefined;
@@ -1118,6 +1248,10 @@ export class AcpWorkspace {
         throw new ClientError(
           "The selection is unavailable. Check it before sending."
         );
+      if (comment?.frame && !this.connection.client.supportsImages)
+        throw new ClientError(
+          "This agent cannot receive the captured video frame."
+        );
       if (this.connection.client.hasMcpTools)
         this.desktop?.begin(lifetime.signal, this.toolRestriction, capture);
       const previousSession = chat.peer;
@@ -1128,8 +1262,11 @@ export class AcpWorkspace {
       const { updatedAtMs, unread } = chat;
       chat.updatedAtMs = Date.now();
       chat.unread = false;
-      chat.draft = "";
-      const userId = randomUUID();
+      if (!comment) chat.draft = "";
+      const userId = comment?.requestId ?? randomUUID();
+      const guidance = chat.messages.length
+        ? undefined
+        : AcpEditorInput.guidance(this.host.film);
       const createdAtMs = chat.updatedAtMs;
       chat.messages.push(
         {
@@ -1139,6 +1276,9 @@ export class AcpWorkspace {
           tools: [],
           createdAtMs,
           ...(capture?.label && { selectionLabel: capture.label }),
+          ...(guidance && { guidance }),
+          ...(comment && { messageContext: comment.messageContext }),
+          ...(comment?.frame && { frameDigest: frameDigest(comment.frame) }),
         },
         {
           id: randomUUID(),
@@ -1153,13 +1293,20 @@ export class AcpWorkspace {
         chat.peer = previousSession;
         chat.updatedAtMs = updatedAtMs;
         chat.unread = unread;
-        chat.draft = text;
+        if (!comment) chat.draft = text;
         chat.outstanding = false;
         return;
       }
       this.status = "running";
       this.publish();
-      const outcome = await this.connection.client.prompt(text, userId);
+      // Hand off the immutable capture only once. A receipt means the original
+      // chat owns the request, independently of a later tool approval or Stop.
+      const prompt = AcpEditorInput.prompt(chat.messages.at(-2)!);
+      const result = comment?.frame
+        ? this.connection.client.prompt(prompt, userId, comment.frame)
+        : this.connection.client.prompt(prompt, userId);
+      comment?.receipt.resolve();
+      const outcome = await result;
       if (!current()) return;
       chat.outstanding = false;
       chat.updatedAtMs = Date.now();
@@ -1187,7 +1334,7 @@ export class AcpWorkspace {
         !reply.tools.length
       ) {
         chat.outstanding = false;
-        if (chat.draft) reply.text = this.error;
+        if (chat.draft || comment) reply.text = this.error;
         else {
           chat.messages.splice(-2);
           chat.draft = text;
@@ -1195,6 +1342,11 @@ export class AcpWorkspace {
         if (!chat.messages.length) chat.peer = undefined;
       }
     } finally {
+      comment?.receipt.reject(
+        new ClientError(
+          (current() && this.error) || "The comment was not sent."
+        )
+      );
       if (current()) {
         this.endTurn();
         this.permissions = [];

@@ -38,6 +38,16 @@ export class DesktopWorkbenchTools {
   static readonly listName = catalog.list.name;
   static readonly showName = catalog.show.name;
 
+  /** A workbench tab or transcript may already carry the editor's virtual
+   * /path. Convert native paths under this root before interpreting that form.
+   * As with all tab requests the editor checks existence and admission. */
+  static editorPath(root: string, value: unknown): string | undefined {
+    return (
+      workspacePath(root, value) ??
+      (NativeEditorSurfaces.isPath(value) ? value : undefined)
+    );
+  }
+
   private files = new Map<string, FileTab>();
   private activeFile: FileTab | undefined;
   private truncated = false;

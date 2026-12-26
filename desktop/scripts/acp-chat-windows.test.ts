@@ -246,7 +246,7 @@ it("moves a running chat only after the peer subscribes and returns the last dra
   const { main, popups, windows, dispatch, publish } = setup();
   const opening = windows.popOut(main.event(), "active");
   const child = popups[0];
-  expect(windows.poppedOut(main.event())).toBe(false);
+  expect(windows.windowState(main.event()).poppedOut).toBe(false);
   expect(child.stub.show).not.toHaveBeenCalled();
   expect(() => windows.dispatch(main.event(), { type: "stop" })).toThrow(
     "Chat is moving"
@@ -269,8 +269,11 @@ it("moves a running chat only after the peer subscribes and returns the last dra
     permissions: [{ id: "ask" }],
   });
   await opening;
-  expect(windows.poppedOut(main.event())).toBe(true);
-  expect(main.contents.send).toHaveBeenLastCalledWith("acp:window-state", true);
+  expect(windows.windowState(main.event()).poppedOut).toBe(true);
+  expect(main.contents.send).toHaveBeenLastCalledWith("acp:window-state", {
+    poppedOut: true,
+    canReturn: false,
+  });
   expect(child.stub.focus).toHaveBeenCalledOnce();
   expect(dispatch).not.toHaveBeenCalled();
   expect(() => windows.dispatch(main.event(), { type: "stop" })).toThrow(
@@ -294,7 +297,10 @@ it("moves a running chat only after the peer subscribes and returns the last dra
       messages: [expect.objectContaining({ text: "Read the file" })],
     })
   );
-  expect(main.contents.send).toHaveBeenLastCalledWith("acp:window-state", true);
+  expect(main.contents.send).toHaveBeenLastCalledWith("acp:window-state", {
+    poppedOut: true,
+    canReturn: false,
+  });
   await windows.dispatch(child.event(), {
     type: "draft",
     chatId: "active",
@@ -302,7 +308,10 @@ it("moves a running chat only after the peer subscribes and returns the last dra
   });
   windows.returnToMain(child.event());
   expect(child.stub.destroy).toHaveBeenCalledOnce();
-  expect(main.contents.send).toHaveBeenCalledWith("acp:window-state", false);
+  expect(main.contents.send).toHaveBeenCalledWith("acp:window-state", {
+    poppedOut: false,
+    canReturn: false,
+  });
   expect(windows.read(main.event()).draft).toBe("Keep this");
   expect(main.stub.focus).toHaveBeenCalledOnce();
   expect(dispatch).toHaveBeenCalledTimes(2);
@@ -325,7 +334,7 @@ it("rejects subframes, other windows, obsolete chats, and a stale peer even with
   expect(() => windows.read(endpoint(child.url).event())).toThrow(
     "Inactive chat window"
   );
-  expect(() => windows.poppedOut(child.event())).toThrow(
+  expect(() => windows.windowState(child.event())).toThrow(
     "Inactive chat window"
   );
   expect(() => windows.returnToMain(main.event())).toThrow(
@@ -369,12 +378,12 @@ it.each(["closed", "crash", "route"])(
       chatId: "chosen",
       draft: "Latest",
     });
-    expect(windows.poppedOut(main.event())).toBe(false);
+    expect(windows.windowState(main.event()).poppedOut).toBe(false);
     expect(child.stub.destroy).toHaveBeenCalledOnce();
     publish({ chatId: "active" });
     const next = await detach();
     child.contents.emit("render-process-gone");
-    expect(windows.poppedOut(main.event())).toBe(true);
+    expect(windows.windowState(main.event()).poppedOut).toBe(true);
     expect(next.stub.destroy).not.toHaveBeenCalled();
     windows.dispose();
   }
@@ -459,4 +468,23 @@ it("supersedes earlier queries and checks the chat again before returning a path
   const pending = windows.searchPaths(main.event(), "active", "file");
   publish({ chatId: "new" });
   await expect(pending).rejects.toThrow("Inactive chat");
+});
+
+it("moves the active Videos comment destination with the detached chat", async () => {
+  const { publish, main, detach, windows } = setup();
+  publish({ film: { projectId: "project", channel: "comments" } });
+  const child = await detach();
+  const state = {
+    poppedOut: true,
+    canReturn: false,
+    capturedInputChannel: "comments",
+  };
+  expect(main.contents.send).toHaveBeenLastCalledWith(
+    "acp:window-state",
+    state
+  );
+  // The reloaded project missed the event. It must get the same channel.
+  expect(windows.windowState(main.event())).toEqual(state);
+  expect(windows.read(child.event()).film?.channel).toBe("comments");
+  expect(() => windows.read(main.event())).toThrow("Inactive chat window");
 });

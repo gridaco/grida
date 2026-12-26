@@ -3,7 +3,14 @@ import { app, clipboard, dialog, ipcMain, Menu, BrowserWindow } from "electron";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { create_desktop_window, workspaceWindowPath } from "../src/window";
+import {
+  configureVideoEditor,
+  create_desktop_window,
+  workspaceWindowPath,
+} from "../src/window";
+import { resolveFilmHost } from "../film-extension.mjs";
+import { VideoEditorHost } from "../src/main/video-editor-host";
+import { openAcpVideoProject } from "./acp-video-project";
 import {
   BUNDLED_RENDERER_BASE_URL,
   BUNDLED_RENDERER_SCHEME,
@@ -70,6 +77,7 @@ let active:
       windows: AcpChatWindows;
     }
   | undefined;
+let videoEditor: VideoEditorHost | undefined;
 let stopping = false;
 let changing = false;
 let draining = Promise.resolve(true);
@@ -77,6 +85,8 @@ let draining = Promise.resolve(true);
 function revoke() {
   const previous = active;
   active = undefined;
+  // The development window keeps just one project, even on Back or Forward.
+  videoEditor?.close();
   if (previous) {
     previous.windows.dispose();
     draining = previous.chat.close();
@@ -167,16 +177,30 @@ async function start() {
   ipcMain.handle("acp:pop-out", (event, chatId) =>
     windows().popOut(event, chatId)
   );
-  ipcMain.handle("acp:window-state", (event) => windows().poppedOut(event));
+  ipcMain.handle("acp:window-state", (event) => windows().windowState(event));
   ipcMain.handle("acp:return", (event) => windows().returnToMain(event));
 
+  const filmHost = await resolveFilmHost({
+    isPackaged: true,
+    resourcesPath: path.join(__dirname, "extensions"),
+  });
+  if (filmHost) configureVideoEditor({ chatAvailable: true });
   const window = create_desktop_window({
+    app,
     base_url: BUNDLED_RENDERER_BASE_URL,
     urlPath: null,
     title: app.getName(),
     show: false,
   });
   const contents = window.webContents;
+  if (filmHost) {
+    videoEditor = new VideoEditorHost(
+      filmHost,
+      (owner) => owner === window && !stopping && !owner.isDestroyed(),
+      true,
+      async () => undefined
+    );
+  }
   ipcMain.on("acp:editor-label", (event, label) => {
     if (event.sender === contents && event.senderFrame)
       active?.chat.selection?.publish(event.senderFrame, label);
@@ -194,9 +218,6 @@ async function start() {
         throw new Error("Choose an absolute workspace path.");
       const workspace = await catalog.openSelected(realpathSync(directory));
       const grant = await catalog.fileGrant(workspace.id);
-      const url =
-        BUNDLED_RENDERER_BASE_URL +
-        workspaceWindowPath({ workspace_id: workspace.id });
       const key = createHash("sha256")
         .update(JSON.stringify([workspace.id, grant.root, grant.identity]))
         .digest("hex");
@@ -205,6 +226,14 @@ async function start() {
           "The previous agent has not stopped. Restart the development app."
         );
       if (stopping || window.isDestroyed()) return;
+      const video = videoEditor
+        ? await openAcpVideoProject(videoEditor, window, workspace, grant)
+        : undefined;
+      if (stopping || window.isDestroyed()) return;
+      const url =
+        video?.url ??
+        BUNDLED_RENDERER_BASE_URL +
+          workspaceWindowPath({ workspace_id: workspace.id });
       const selection: AcpSelectionHost = new AcpSelectionHost(
         contents,
         url,
@@ -227,17 +256,21 @@ async function start() {
           throw new ClientError("Reopen the workspace before continuing.");
       };
       const chat: AcpWorkspace = new AcpWorkspace({
-        selection,
-        extensions: () => AcpExtensions.prepare(__dirname, grant.root),
-        browser: () =>
-          browserTools?.lease(contents, contents.mainFrame, () => {
-            if (
-              active?.chat !== chat ||
-              contents.isDestroyed() ||
-              contents.getURL() !== url
-            )
-              throw new Error("Inactive workspace");
-          }),
+        selection: video ? undefined : selection,
+        film: video?.film,
+        extensions: () =>
+          AcpExtensions.prepare(__dirname, grant.root, { videos: !!video }),
+        browser: video
+          ? undefined
+          : () =>
+              browserTools?.lease(contents, contents.mainFrame, () => {
+                if (
+                  active?.chat !== chat ||
+                  contents.isDestroyed() ||
+                  contents.getURL() !== url
+                )
+                  throw new Error("Inactive workspace");
+              }),
         root: grant.root,
         displayName: grant.root === scratch ? playgroundName : workspace.name,
         bundle: __dirname,

@@ -106,8 +106,11 @@ it.each(["workspace", "chat"] as const)(
             ? {
                 role,
                 popOut: async () => {},
-                poppedOut: async () => false,
-                onPoppedOut: () => () => {},
+                getWindowState: async () => ({
+                  poppedOut: false,
+                  canReturn: false,
+                }),
+                onWindowStateChange: () => () => {},
               }
             : { role, returnToMainWindow: async () => {} },
       }
@@ -746,8 +749,11 @@ it.each(["workspace", "chat"] as const)(
             ? {
                 role,
                 popOut: async () => {},
-                poppedOut: async () => false,
-                onPoppedOut: () => () => {},
+                getWindowState: async () => ({
+                  poppedOut: false,
+                  canReturn: false,
+                }),
+                onWindowStateChange: () => () => {},
               }
             : { role, returnToMainWindow: async () => {} },
       }
