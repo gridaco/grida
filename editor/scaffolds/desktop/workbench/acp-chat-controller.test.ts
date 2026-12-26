@@ -182,3 +182,106 @@ it("serializes a drag, applies its last position and blocks sends in between", a
     { type: "effort", chatId: "first", id: "low" },
   ]);
 });
+
+it("only offers verified turn boundaries and keeps the source draft isolated when a fork opens", async () => {
+  const { chat, controller, publish, dispatch } = setup();
+  const view: AcpView = {
+    ...chat,
+    canFork: true,
+    forkBefore: ["third"],
+    messages: ["first", "a", "second", "b", "third", "c"].map((id, index) => ({
+      id,
+      text: id,
+      role: index % 2 ? "assistant" : "user",
+      tools: [],
+    })),
+  };
+  publish(view);
+  expect([...AcpChatController.forkableMessages(view)]).toEqual([
+    "first",
+    "b",
+    "third",
+    "c",
+  ]);
+  await controller.dispatch({
+    type: "draft",
+    chatId: view.chatId,
+    text: "unsent",
+  });
+  const fork = {
+    type: "fork",
+    chatId: view.chatId,
+    messageId: "third",
+  } as const;
+  await controller.dispatch({ ...fork, messageId: "second" });
+  await controller.dispatch({ ...fork, chatId: "another" });
+  await controller.dispatch({
+    ...fork,
+    messageId: "c",
+    text: "cannot edit assistant",
+  });
+  expect(dispatch).toHaveBeenCalledOnce();
+  const receipt = Promise.withResolvers<void>();
+  dispatch.mockReturnValueOnce(receipt.promise);
+  const pending = controller.dispatch(fork);
+  expect(AcpChatController.locksDraft(controller.read())).toBe(true);
+  await controller.dispatch(fork);
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  publish({ ...view, chatId: "child", draft: "third" });
+  receipt.resolve();
+  await pending;
+  expect(controller.read().view?.draft).toBe("third");
+  publish({ ...view, draft: "unsent" });
+  expect(controller.read().view?.draft).toBe("unsent");
+});
+
+it("refuses a slash fork or revision when it no longer belongs to this chat", async () => {
+  const { chat, controller, publish, dispatch } = setup();
+  const view: AcpView = {
+    ...chat,
+    canFork: true,
+    messages: [
+      { id: "first", role: "user", text: "hi", tools: [] },
+      { id: "second", role: "assistant", text: "hello", tools: [] },
+    ],
+  };
+  const command = { type: "fork", chatId: view.chatId, command: true } as const;
+  publish(view);
+  await controller.dispatch(command);
+  publish({ ...view, canFork: false, draft: "/fork" });
+  await controller.dispatch(command);
+  publish({ ...view, status: "running", draft: "/fork" });
+  await controller.dispatch(command);
+  expect(dispatch).not.toHaveBeenCalled();
+  publish({ ...view, draft: "/fork" });
+  await controller.dispatch(command);
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(command);
+});
+
+it("keeps a newer action locked when an interrupted fork settles late", async () => {
+  const { chat, controller, publish, dispatch } = setup();
+  const view: AcpView = {
+    ...chat,
+    canFork: true,
+    messages: [
+      { id: "first", role: "user", text: "hi", tools: [] },
+      { id: "second", role: "assistant", text: "hello", tools: [] },
+    ],
+  };
+  publish(view);
+  const receipt = Promise.withResolvers<void>();
+  dispatch.mockReturnValueOnce(receipt.promise);
+  const branch = controller.dispatch({ type: "fork", chatId: view.chatId });
+  publish({ ...view, status: "connecting" });
+  await controller.dispatch({ type: "stop" });
+  publish(view);
+  const next = Promise.withResolvers<void>();
+  dispatch.mockReturnValueOnce(next.promise);
+  const opening = controller.dispatch({ type: "new", agent: "codex" });
+  receipt.reject(new Error("Stopped"));
+  await branch;
+  expect(controller.read().pending).toBe("new");
+  expect(controller.read().error).toBeUndefined();
+  next.resolve();
+  await opening;
+});

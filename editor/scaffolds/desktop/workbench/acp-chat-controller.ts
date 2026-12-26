@@ -10,6 +10,7 @@ export class AcpChatController {
   private snapshot: AcpChatController.Snapshot = {};
   private lifetime?: object;
   private observation = 0;
+  private request = 0;
   private queuedEffort?: { type: "effort"; id: string; chatId: string };
   private edit?: { chatId: string; text: string };
 
@@ -92,6 +93,7 @@ export class AcpChatController {
     if (
       action.type === "model" ||
       action.type === "speed" ||
+      action.type === "plan" ||
       action.type === "effort" ||
       action.type === "prepare"
     ) {
@@ -110,7 +112,19 @@ export class AcpChatController {
         if (!choices?.options.some((option) => option.id === action.id)) return;
       }
     }
-    if (pending) {
+    if (
+      action.type === "fork" &&
+      (action.chatId !== view.chatId ||
+        !AcpChatController.canFork(view, action.messageId) ||
+        (action.text !== undefined &&
+          (!action.text.trim() ||
+            AcpChatController.tooLong(action.text) ||
+            view.messages.find((m) => m.id === action.messageId)?.role !==
+              "user")) ||
+        (action.command && view.draft.trim() !== "/fork"))
+    )
+      return;
+    if (pending && !(pending === "fork" && action.type === "stop")) {
       // The slider can cross several stops during a single network request.
       // Serialize changes and retain the user's last position.
       if (pending === "effort" && action.type === "effort") {
@@ -125,6 +139,7 @@ export class AcpChatController {
     if (
       (action.type === "open" ||
         action.type === "new" ||
+        action.type === "fork" ||
         action.type === "delete" ||
         action.type === "select") &&
       AcpChatController.tooLong(view.draft)
@@ -154,6 +169,9 @@ export class AcpChatController {
       // The host now keeps the original draft until the prompt is handed off.
       this.edit = undefined;
     }
+    // Stop can overtake an in-flight fork. Its late receipt must not unlock
+    // a newer operation, even when the same chat is still selected.
+    const request = ++this.request;
     this.update({ pending: action.type, error: undefined });
     try {
       await this.bridge.dispatch(action);
@@ -176,14 +194,14 @@ export class AcpChatController {
         await this.bridge.dispatch(next);
       }
     } catch {
-      if (this.lifetime === lifetime) {
+      if (this.lifetime === lifetime && this.request === request) {
         this.update({
           error:
             "Couldn’t confirm this action. Check the chat before trying again.",
         });
       }
     } finally {
-      if (this.lifetime === lifetime) {
+      if (this.lifetime === lifetime && this.request === request) {
         this.queuedEffort = undefined;
         this.update({ pending: undefined });
       }
@@ -211,6 +229,7 @@ export namespace AcpChatController {
     return (
       view?.status === "connecting" ||
       pending === "send" ||
+      pending === "fork" ||
       pending === "open" ||
       pending === "new" ||
       pending === "delete" ||
@@ -224,6 +243,37 @@ export namespace AcpChatController {
       text.length > 64 * 1024 ||
       (text.length > 16 * 1024 && encoder.encode(text).byteLength > 64 * 1024)
     );
+  }
+
+  /** The chat menu forks the latest turn. A user action branches just before
+   * that prompt. A response action branches just after the response. */
+  export function canFork(view: AcpView, messageId?: string) {
+    if (
+      !view.canFork ||
+      view.status !== "idle" ||
+      view.preparing ||
+      !view.messages.length ||
+      tooLong(view.draft)
+    )
+      return false;
+    if (messageId === undefined) return true;
+    return forkableMessages(view).has(messageId);
+  }
+
+  export function forkableMessages(view: AcpView) {
+    const available = new Set<string>();
+    if (!canFork(view)) return available;
+    const before = new Set(view.forkBefore);
+    view.messages.forEach((message, index) => {
+      const end = message.role === "assistant" ? index + 1 : index;
+      if (
+        end === 0 ||
+        end === view.messages.length ||
+        before.has(view.messages[end].id)
+      )
+        available.add(message.id);
+    });
+    return available;
   }
 
   export function canSend({ view, pending, error }: Snapshot) {

@@ -377,7 +377,7 @@ export function NativeTurnActivity({
   );
 }
 
-function TurnTimeDivider({ atMs }: { atMs: number }) {
+export function TurnTimeDivider({ atMs }: { atMs: number }) {
   const date = new Date(atMs);
   const now = new Date();
   const daysAgo = differenceInCalendarDays(now, date);

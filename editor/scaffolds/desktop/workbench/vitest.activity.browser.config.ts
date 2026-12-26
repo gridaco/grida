@@ -64,6 +64,7 @@ export default defineConfig(async () => {
         "scaffolds/desktop/settings/chat-image-generation-settings.browser.tsx",
         "scaffolds/desktop/settings/personalization-settings.browser.tsx",
         "scaffolds/desktop/workbench/acp-chat-pane.browser.tsx",
+        "scaffolds/desktop/workbench/acp-composer.browser.tsx",
         "scaffolds/desktop/workbench/conversation-navigator.browser.tsx",
         "scaffolds/desktop/workbench/conversation-scrollbar.browser.tsx",
         "scaffolds/desktop/workbench/native-chat-focus.browser.tsx",

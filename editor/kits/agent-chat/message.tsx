@@ -234,6 +234,8 @@ const revealOnHoverActions =
   "focus-within:opacity-100 focus-within:pointer-events-auto";
 
 export type ChatMessageActions = {
+  /** Additional actions supported by the host for this specific message. */
+  extra?: ReactNode;
   /** Open an editor for this user message. */
   onEdit?: (messageId: string) => void;
   /** Disable the actions (e.g. while a run is in flight). */
@@ -458,6 +460,7 @@ export function ChatMessageView({
                     <PencilIcon />
                   </MessageAction>
                 )}
+                {actions?.extra}
               </MessageActions>
               {actions?.note && (
                 <span className="text-muted-foreground flex items-center gap-1 text-xs [&_svg]:size-3.5">
@@ -537,6 +540,7 @@ export function ChatMessageView({
             <MessageTime at={actions.sentAtMs} />
           )}
           <CopyMessageAction text={responseText} />
+          {actions?.extra}
         </MessageActions>
       )}
     </Message>

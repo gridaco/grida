@@ -502,3 +502,308 @@ it("only deletes the selected local chat after explicit confirmation", async () 
     id: "old",
   });
 });
+
+const sentence = "I’ll check the docs.\n\n";
+const started = new Date(2026, 6, 12, 9).getTime();
+const request: AcpView["messages"][number] = {
+  id: "question",
+  role: "user",
+  text: "Check the docs",
+  tools: [],
+  createdAtMs: started,
+};
+const response: AcpView["messages"][number] = {
+  id: "reply",
+  role: "assistant",
+  text: sentence + "**Found it.**",
+  tools: [
+    {
+      id: "read",
+      title: "Read README",
+      status: "completed",
+      textOffset: sentence.length,
+    },
+  ],
+  createdAtMs: started,
+  completedAtMs: started + 12_345,
+};
+
+it("orders interleaved work and copies just the settled Markdown answer", async () => {
+  const { container, dispatch } = setup({ messages: [request, response] });
+  const work = button("Worked for 12s");
+  await expect.element(work).toHaveAttribute("aria-expanded", "false");
+  await expect.element(page.getByText("Read README")).not.toBeInTheDocument();
+  await expect
+    .element(page.getByText("Found it.", { exact: true }))
+    .toBeVisible();
+  expect(
+    Array.from(container.querySelectorAll("time"), (node) => node.dateTime)
+  ).toEqual([
+    new Date(started).toISOString(),
+    new Date(started + 12_345).toISOString(),
+  ]);
+  await work.click();
+  await expect.element(page.getByText("Read README")).toBeVisible();
+  const text = container.innerText;
+  expect(text).toContain(sentence.trim());
+  expect(text.indexOf(sentence.trim())).toBeLessThan(
+    text.indexOf("Read README")
+  );
+  expect(text.indexOf("Read README")).toBeLessThan(text.indexOf("Found it."));
+  const copy = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValue(undefined);
+  try {
+    await userEvent.hover(page.getByText("Found it."));
+    await button("Copy").last().click();
+    expect(copy).toHaveBeenCalledExactlyOnceWith("**Found it.**");
+  } finally {
+    copy.mockRestore();
+  }
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("shows partial work on Stop, preserves old messages and separates a later request", async () => {
+  const { container } = setup({
+    messages: [
+      request,
+      {
+        ...response,
+        stopped: true,
+        tools: [{ id: "read", status: "in_progress", title: "Partial read" }],
+      },
+      {
+        ...request,
+        id: "later",
+        text: "New request",
+        createdAtMs: started + 15 * 60_000,
+      },
+      { id: "legacy", role: "assistant", text: "_Stopped._", tools: [] },
+    ],
+  });
+  await expect.element(page.getByText("You stopped")).toBeVisible();
+  await expect.element(button("You stopped")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Unconfirmed")).toBeVisible();
+  await expect.element(page.getByText("Partial read")).toBeVisible();
+  await expect.element(page.getByText("Stopped.")).toBeVisible();
+  expect(container.querySelectorAll("time")).toHaveLength(4);
+  await expect.element(button("Rewind to here")).not.toBeInTheDocument();
+  await expect.element(button("Fork chat")).not.toBeInTheDocument();
+});
+
+it("finds text inside collapsed work, reveals its highlight and restores composer focus", async () => {
+  const { dispatch } = setup({
+    messages: [request, response],
+    draft: "Preserve draft",
+  });
+  await input.click();
+  const modifier = /Mac/.test(navigator.platform) ? "Meta" : "Control";
+  await userEvent.keyboard(`{${modifier}>}f{/${modifier}}`);
+  const find = page.getByRole("textbox", { name: "Find in chat" });
+  await expect.element(find).toHaveFocus();
+  await find.fill("I’ll check");
+  await expect.element(page.getByText("1 / 1 result")).toBeVisible();
+  await expect
+    .element(button("Worked for 12s"))
+    .toHaveAttribute("aria-expanded", "true");
+  await expect
+    .poll(() =>
+      Array.from(CSS.highlights.get("grida-chat-current") ?? [], String)
+    )
+    .toEqual(["I’ll check"]);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(input).toHaveFocus();
+  await expect.element(input).toHaveValue("Preserve draft");
+  await expect
+    .element(button("Worked for 12s"))
+    .toHaveAttribute("aria-expanded", "false");
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("rewinds before the prompt or forks after the reply without sending the source draft", async () => {
+  const { dispatch } = setup({
+    messages: [request, response],
+    canFork: true,
+    draft: "Unsent",
+  });
+  await userEvent.hover(page.getByText(request.text, { exact: true }));
+  await button("Rewind to here").click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "fork",
+    chatId: "current",
+    messageId: "question",
+  });
+  await userEvent.hover(page.getByText("Found it."));
+  await button("Fork chat").click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "fork",
+    chatId: "current",
+    messageId: "reply",
+  });
+  await expect.element(input).toHaveValue("Unsent");
+});
+
+it("edits in place, preserves the source draft and suppresses concurrent resubmission", async () => {
+  const { dispatch } = setup({
+    messages: [request, response],
+    canFork: true,
+    draft: "Keep this",
+  });
+  const pending = Promise.withResolvers<void>();
+  dispatch.mockImplementationOnce(() => pending.promise);
+  await userEvent.hover(page.getByText(request.text, { exact: true }));
+  await button("Edit and resubmit").click();
+  const replacement = page.getByRole("textbox", {
+    name: "Replacement message",
+  });
+  await expect.element(replacement).toHaveValue(request.text);
+  await expect.element(page.getByText(/Sends in a new chat/)).toBeVisible();
+  await replacement.fill("Check the tests");
+  await userEvent.keyboard("{Enter}{Enter}");
+  await expect.element(replacement).toHaveAttribute("readonly");
+  await expect
+    .element(page.getByRole("textbox", { name: "Message", exact: true }))
+    .toHaveValue("Keep this");
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "fork",
+    chatId: "current",
+    messageId: "question",
+    text: "Check the tests",
+  });
+  pending.resolve();
+  await expect.element(replacement).not.toHaveAttribute("readonly");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(replacement).not.toBeInTheDocument();
+});
+
+it("shows conversation navigation only with a wide gutter and jumps to a loaded request", async () => {
+  const { container, dispatch } = setup({
+    messages: Array.from({ length: 12 }, (_, index) => [
+      { ...request, id: "q" + index, text: "Prompt " + index },
+      { ...response, id: "a" + index, text: "Answer " + index, tools: [] },
+    ]).flat(),
+  });
+  const rail = page.getByRole("slider", { name: "Conversation navigator" });
+  await expect
+    .element(page.getByText("Prompt 11", { exact: true }))
+    .toBeVisible();
+  await expect.element(rail).not.toBeInTheDocument();
+  container.style.width = "1024px";
+  await expect.element(rail).toBeVisible();
+  rail.element().focus();
+  await userEvent.keyboard("{Home}{Enter}");
+  await expect.element(rail).toHaveAttribute("aria-valuenow", "1");
+  await expect.element(button("Scroll to latest message")).toBeVisible();
+  await button("Scroll to latest message").click();
+  await expect.element(rail).toHaveAttribute("aria-valuenow", "12");
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("opens Find from chat options and forks the entire current chat without a message cursor", async () => {
+  const { dispatch, update } = setup({
+    messages: [request, response],
+    chats: [
+      { id: "current", agent: "codex", title: "Review" },
+      { id: "old", agent: "claude", title: "Original" },
+    ],
+    canFork: true,
+    draft: "Unsent",
+  });
+  await button("Chat options").click();
+  await menu("Find in chat").click();
+  const field = page.getByRole("textbox", { name: "Find in chat" });
+  await expect.element(field).toHaveFocus();
+  await field.fill("found");
+  await expect.element(page.getByText("1 / 1 result")).toBeVisible();
+  await button("Close find").click();
+  await button("Chat options").click();
+  await menu("Fork chat").click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "fork",
+    chatId: "current",
+  });
+  await expect.element(input).toHaveValue("Unsent");
+  update({ parentChatId: "old", canFork: false });
+  await expect.element(button("Fork chat")).not.toBeInTheDocument();
+  await button("Chat options").click();
+  await expect.element(menu("Fork chat")).not.toBeInTheDocument();
+  await menu("Open original chat").click();
+  expect(dispatch).toHaveBeenLastCalledWith({ type: "open", id: "old" });
+});
+
+it("only offers rewind and fork at supported history boundaries", async () => {
+  const { dispatch, update, view } = setup({
+    messages: [
+      request,
+      response,
+      { ...request, id: "second", text: "Again" },
+      { ...response, id: "last", text: "Final", tools: [] },
+    ],
+    canFork: true,
+  });
+  await expect.element(button("Rewind to here")).toBeInTheDocument();
+  await expect.element(button("Fork chat")).toBeInTheDocument();
+  update({ forkBefore: ["second"] });
+  await expect.poll(() => button("Rewind to here").elements().length).toBe(2);
+  await userEvent.hover(page.getByText("Again"));
+  await button("Rewind to here").last().click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "fork",
+    chatId: view.chatId,
+    messageId: "second",
+  });
+  await userEvent.hover(page.getByText("Found it."));
+  await button("Fork chat").first().click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "fork",
+    chatId: view.chatId,
+    messageId: "reply",
+  });
+});
+
+it("keeps grouped tool outcomes inspectable and allows a supported fork after a tool-only reply", async () => {
+  const { dispatch } = setup({
+    messages: [
+      request,
+      {
+        ...response,
+        text: "",
+        tools: [
+          { id: "one", title: "Read index", status: "completed" },
+          { id: "two", title: "Open notes", status: "failed" },
+        ],
+      },
+    ],
+    canFork: true,
+  });
+  await expect.element(page.getByText("1 failed")).toBeVisible();
+  const tools = page.getByRole("button", { name: /2 tool calls/ });
+  await tools.click();
+  await expect.element(page.getByText("Read index")).toBeVisible();
+  await expect.element(page.getByText("Open notes")).toBeVisible();
+  expect(dispatch).not.toHaveBeenCalled();
+  await button("Fork chat").click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "fork",
+    chatId: "current",
+    messageId: "reply",
+  });
+});
+
+it("keeps the new chat heading stable while typing a command and respects an explicit title", async () => {
+  const { update } = setup({
+    draft: "/review",
+    chats: [
+      { id: "current", agent: "codex", title: "/review", draftOnly: true },
+    ],
+  });
+  await expect
+    .element(page.getByText("New chat", { exact: true }))
+    .toBeVisible();
+  update({
+    chats: [{ id: "current", agent: "codex", title: "Review this branch" }],
+  });
+  await expect
+    .element(page.getByText("Review this branch", { exact: true }))
+    .toBeVisible();
+});

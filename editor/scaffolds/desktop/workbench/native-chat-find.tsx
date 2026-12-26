@@ -208,7 +208,7 @@ export function NativeChatFind({
   deferred: DeferredTranscript;
   input: RefObject<HTMLInputElement | null>;
   pane: HTMLElement;
-  controller: NativeChatController;
+  controller: Pick<NativeChatController, "createFindHistory">;
   blocks: readonly turn_activity.Block[];
   editing?: string;
   onReveal: (id?: string) => void;

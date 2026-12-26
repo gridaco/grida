@@ -7,7 +7,10 @@ import {
   CopyIcon,
   EllipsisVerticalIcon,
   EyeOffIcon,
+  GitForkIcon,
   HashIcon,
+  SearchIcon,
+  Undo2Icon,
   PencilIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -44,15 +47,18 @@ export function AcpChatHeader({
   view,
   disabled,
   focusComposer,
+  onFind,
 }: {
   controller: AcpChatController;
   view: AcpView;
   disabled: boolean;
   focusComposer: () => void;
+  onFind?: () => void;
 }) {
   const { dispatch } = controller;
   const { chats, agent, chatId } = view;
   const trigger = useRef<HTMLButtonElement>(null);
+  const openingFind = useRef(false);
   const titleInput = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState<Edit>();
   const [title, setTitle] = useState("");
@@ -62,7 +68,9 @@ export function AcpChatHeader({
     [chats]
   );
   const current = rows.get(chatId);
-  const activeTitle = current?.title || "New chat";
+  const activeTitle = current?.draftOnly
+    ? "New chat"
+    : current?.title || "New chat";
   const hasArchived = chats.some((chat) => chat.archived);
   const archived = hasArchived && showArchived;
   // Hide empty drafts because the list already offers New chat.
@@ -114,6 +122,27 @@ export function AcpChatHeader({
           Mark as unread
         </DropdownMenuItem>
         <DropdownMenuSeparator />
+        {id === chatId && AcpChatController.canFork(view) && (
+          <>
+            <DropdownMenuItem
+              onSelect={() => void dispatch({ type: "fork", chatId })}
+            >
+              <GitForkIcon aria-hidden />
+              Fork chat
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        {id === chatId && view.parentChatId && rows.has(view.parentChatId) && (
+          <DropdownMenuItem
+            onSelect={() =>
+              void dispatch({ type: "open", id: view.parentChatId! })
+            }
+          >
+            <Undo2Icon aria-hidden />
+            Open original chat
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
             <CopyIcon aria-hidden />
@@ -239,12 +268,26 @@ export function AcpChatHeader({
             align="end"
             className="w-52"
             onCloseAutoFocus={(event) => {
+              if (openingFind.current) {
+                openingFind.current = false;
+                if (onFind) queueMicrotask(onFind);
+              }
               if (titleInput.current) {
                 event.preventDefault();
                 selectAll(titleInput.current);
               }
             }}
           >
+            {onFind && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  openingFind.current = true;
+                }}
+              >
+                <SearchIcon aria-hidden />
+                Find in chat
+              </DropdownMenuItem>
+            )}
             {actions(current, (action) => action())}
           </DropdownMenuContent>
         </DropdownMenu>

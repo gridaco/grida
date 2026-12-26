@@ -1,47 +1,15 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import {
-  ArrowUpIcon,
-  CheckIcon,
-  ChevronDownIcon,
-  CircleAlertIcon,
-  FolderIcon,
-  LoaderCircleIcon,
-  RefreshCwIcon,
-  ShieldQuestionIcon,
-  SquareIcon,
-  WrenchIcon,
-} from "lucide-react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { CircleAlertIcon, FolderIcon, ShieldQuestionIcon } from "lucide-react";
 import { ClaudeLogo, CodexLogo } from "@grida/react-icons/logos";
-import {
-  Conversation,
-  ConversationContent,
-  ConversationScrollButton,
-} from "@app/ui/ai-elements/conversation";
+import { AcpTranscript, type AcpTranscriptHandle } from "./acp-transcript";
 import { Button } from "@app/ui/components/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@app/ui/components/dropdown-menu";
-import { Textarea } from "@app/ui/components/textarea";
 import { TooltipProvider } from "@app/ui/components/tooltip";
-import {
-  AgentPromptCard,
-  ChatMessageView,
-  PendingTurnIndicator,
-} from "@/kits/agent-chat";
-import type {
-  AcpBridge,
-  AcpMessage,
-  AcpView,
-} from "@/lib/agent-chat/acp-contract";
+import { AgentPromptCard } from "@/kits/agent-chat";
+import type { AcpBridge, AcpView } from "@/lib/agent-chat/acp-contract";
 import { AcpChatController } from "./acp-chat-controller";
-import { AcpModelPicker } from "./acp-model-picker";
+import { AcpComposer } from "./acp-composer";
 import { AcpChatHeader } from "./acp-chat-header";
 import layout from "./native-chat-layout.module.css";
 
@@ -127,17 +95,21 @@ function Chat({ controller, state, view }: ChatProps) {
       : !active?.available
         ? active?.reason || names[agent] + " is unavailable."
         : undefined);
-  const last = messages.at(-1);
+  const transcript = useRef<AcpTranscriptHandle>(null);
+  const pane = useRef<HTMLDivElement>(null);
   const running = status === "running";
   const statusText =
     permission && running ? "Needs approval" : statuses[status];
 
   return (
-    <>
+    <div ref={pane} className="relative flex min-h-0 flex-1 flex-col">
       <AcpChatHeader
         controller={controller}
         view={view}
         disabled={locked}
+        onFind={
+          messages.length ? () => transcript.current?.openFind() : undefined
+        }
         focusComposer={() => editing.current?.focus({ preventScroll: true })}
       />
       {!messages.length && status === "idle" ? (
@@ -148,38 +120,14 @@ function Chat({ controller, state, view }: ChatProps) {
           </div>
         </div>
       ) : (
-        <Conversation
+        <AcpTranscript
           key={chatId}
-          initial="instant"
-          resize={running ? "smooth" : "instant"}
-          className="min-h-0 flex-1"
-        >
-          <ConversationContent
-            scrollbar="custom"
-            scrollClassName="desktop-native-drag-scroll-viewport scroll-fade-y scroll-fade-4 scroll-py-5"
-            className={`gap-4 pb-4 ${layout.contentInset} ${layout.transcript}`}
-          >
-            {messages.map((message) => (
-              <Message
-                key={message.id}
-                message={message}
-                streaming={
-                  running && message === last && message.role === "assistant"
-                }
-              />
-            ))}
-            {running && !permission && (
-              <PendingTurnIndicator
-                progress={last?.text}
-                immediate={
-                  last?.role !== "assistant" ||
-                  (!last.text && !last.tools.length)
-                }
-              />
-            )}
-          </ConversationContent>
-          <ConversationScrollButton working={running} />
-        </Conversation>
+          ref={transcript}
+          pane={pane}
+          controller={controller}
+          state={state}
+          view={view}
+        />
       )}
       <div
         className={`flex max-h-[75%] shrink-0 flex-col gap-2 overflow-y-auto pt-2 pb-3 ${layout.contentInset}`}
@@ -252,7 +200,8 @@ function Chat({ controller, state, view }: ChatProps) {
             </div>
           </AgentPromptCard>
         )}
-        <Composer
+        <AcpComposer
+          key={chatId}
           editing={editing}
           controller={controller}
           state={state}
@@ -269,214 +218,6 @@ function Chat({ controller, state, view }: ChatProps) {
             </span>
           )}
         </div>
-      </div>
-    </>
-  );
-}
-
-// Snapshots arrive as cloned objects. Keep completed Markdown out of the
-// render path when a later turn streams or the user edits a draft.
-const Bubble = memo(function Bubble({
-  id,
-  role,
-  text,
-  streaming,
-}: Pick<AcpMessage, "id" | "role" | "text"> & { streaming: boolean }) {
-  return (
-    <ChatMessageView
-      message={{ id, role, parts: [{ type: "text", text }] }}
-      isStreaming={streaming}
-    />
-  );
-});
-
-function Message({
-  message,
-  streaming,
-}: {
-  message: AcpMessage;
-  streaming: boolean;
-}) {
-  return (
-    <>
-      {message.tools.length > 0 && (
-        <div className="grid gap-1.5 text-xs text-muted-foreground">
-          {message.tools.map((tool) => {
-            const active =
-              tool.status === "pending" || tool.status === "in_progress";
-            const failed = tool.status === "failed";
-            const Icon = failed
-              ? CircleAlertIcon
-              : active && streaming
-                ? LoaderCircleIcon
-                : WrenchIcon;
-            return (
-              <div key={tool.id} className="flex min-w-0 items-center gap-2">
-                <Icon
-                  aria-hidden
-                  className={
-                    active && streaming
-                      ? "size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
-                      : "size-3.5 shrink-0"
-                  }
-                />
-                <span className="truncate" title={tool.title}>
-                  {tool.title}
-                </span>
-                {failed && <span className="text-destructive">Failed</span>}
-                {active && !streaming && <span>Unconfirmed</span>}
-              </div>
-            );
-          })}
-        </div>
-      )}
-      {message.text && (
-        <Bubble
-          id={message.id}
-          role={message.role}
-          text={message.text}
-          streaming={streaming}
-        />
-      )}
-    </>
-  );
-}
-
-function Composer({
-  controller,
-  state,
-  view,
-  editing,
-}: ChatProps & { editing: React.RefObject<HTMLTextAreaElement | null> }) {
-  const { agent, chatId, status } = view;
-  const { dispatch } = controller;
-  const Logo = logos[agent];
-  const busy = AcpChatController.busy(view);
-  const canSend = AcpChatController.canSend(state);
-  const fresh = !view.messages.length && status !== "uncertain";
-  useEffect(() => {
-    editing.current?.focus({ preventScroll: true });
-  }, [chatId, editing]);
-
-  function send() {
-    if (canSend) void dispatch({ type: "send", chatId, text: view.draft });
-    editing.current?.focus({ preventScroll: true });
-  }
-
-  return (
-    <div className="rounded-xl border bg-background shadow-[0_1px_2px_rgb(0_0_0/0.03),0_4px_24px_rgb(0_0_0/0.04)] transition-colors focus-within:border-foreground/25 dark:bg-accent">
-      <Textarea
-        ref={editing}
-        aria-label="Message"
-        placeholder={`Message ${names[agent]}`}
-        className="max-h-48 min-h-12 resize-none border-none bg-transparent px-3 pt-2.5 text-sm leading-[23px] shadow-none focus-visible:ring-0 dark:bg-transparent"
-        value={view.draft}
-        readOnly={AcpChatController.locksDraft(state)}
-        onChange={(event) =>
-          void dispatch({
-            type: "draft",
-            chatId,
-            text: event.currentTarget.value,
-          })
-        }
-        onKeyDown={(event) => {
-          if (
-            event.key !== "Enter" ||
-            event.shiftKey ||
-            event.nativeEvent.isComposing ||
-            event.nativeEvent.keyCode === 229
-          )
-            return;
-          event.preventDefault();
-          if (!event.repeat) send();
-        }}
-      />
-      {AcpChatController.tooLong(view.draft) && (
-        <p role="alert" className="px-3 pb-1 text-xs text-destructive">
-          Shorten this message to 64 KiB or less to save and send it.
-        </p>
-      )}
-      <div className="flex min-w-0 items-center gap-1 px-2 pt-1 pb-2 [--accent:color-mix(in_oklab,var(--foreground)_8%,transparent)]">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              aria-label="Choose agent"
-              size="xs"
-              variant="ghost"
-              className="max-w-[58%] gap-1.5"
-              disabled={
-                busy || !!state.pending || AcpChatController.tooLong(view.draft)
-              }
-            >
-              <Logo aria-hidden className="size-3.5" />
-              <span className="truncate">{names[agent]}</span>
-              <ChevronDownIcon className="text-muted-foreground" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            side="top"
-            align="start"
-            className="w-60 max-w-[calc(100vw-2rem)]"
-          >
-            <DropdownMenuLabel>
-              {fresh ? "Choose agent" : "Start a new chat with"}
-            </DropdownMenuLabel>
-            {view.agents.map((entry) => {
-              const Mark = logos[entry.agent];
-              return (
-                <DropdownMenuItem
-                  key={entry.agent}
-                  disabled={!entry.available}
-                  onSelect={() =>
-                    void dispatch({
-                      type: fresh ? "select" : "new",
-                      agent: entry.agent,
-                    })
-                  }
-                >
-                  <Mark aria-hidden className="size-4" />
-                  <span className="min-w-0 flex-1">
-                    {names[entry.agent]}
-                    {!entry.available && (
-                      <span className="block text-xs wrap-anywhere text-muted-foreground">
-                        {entry.reason || "Unavailable"}
-                      </span>
-                    )}
-                  </span>
-                  {fresh && agent === entry.agent && <CheckIcon />}
-                </DropdownMenuItem>
-              );
-            })}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onSelect={() => void dispatch({ type: "refresh" })}
-            >
-              <RefreshCwIcon /> Check again
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <div className="ml-auto flex min-w-0 justify-end">
-          <AcpModelPicker
-            key={chatId + agent}
-            controller={controller}
-            state={state}
-            view={view}
-          />
-        </div>
-        <Button
-          aria-label={busy ? "Stop" : "Send"}
-          title={busy ? "Stop" : "Send (Enter)"}
-          size="icon-xs"
-          className="ml-1 size-7 rounded-full"
-          disabled={busy ? status === "stopping" || !!state.pending : !canSend}
-          onClick={busy ? () => void dispatch({ type: "stop" }) : send}
-        >
-          {busy ? (
-            <SquareIcon className="size-3 fill-current" />
-          ) : (
-            <ArrowUpIcon className="size-4" />
-          )}
-        </Button>
       </div>
     </div>
   );
