@@ -190,10 +190,157 @@ it("refreshes an unavailable CLI and sends model changes only when offered", asy
     },
   });
   await button("Choose model").click();
-  await menu("Large").click();
-  expect(dispatch).toHaveBeenLastCalledWith({ type: "model", id: "large" });
+  await page.getByRole("option", { name: "Large" }).click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "model",
+    id: "large",
+    chatId: "current",
+  });
   await expect.element(input).toHaveValue("Keep me");
   await expect.element(button("Send")).toBeEnabled();
+});
+
+it("loads local options only on demand and keeps the picker open through recovery", async () => {
+  const { dispatch, update } = setup({ draft: "Still writing" });
+  await expect.element(button("Choose model")).toBeEnabled();
+  expect(dispatch).not.toHaveBeenCalled();
+  await button("Choose model").click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "prepare",
+    chatId: "current",
+  });
+  update({ preparing: true });
+  await expect.element(page.getByText("Loading models…")).toBeVisible();
+  await expect.element(button("Stop")).toBeEnabled();
+  await expect.element(input).toHaveValue("Still writing");
+  update({ error: "Agent could not connect" });
+  await button("Retry").click();
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  update({ models: { selected: "", options: [] } });
+  await expect
+    .element(page.getByText("This agent doesn’t offer model choices."))
+    .toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await button("Choose model").click();
+  await expect
+    .element(page.getByText("This agent doesn’t offer model choices."))
+    .toBeVisible();
+  expect(dispatch).toHaveBeenCalledTimes(2);
+});
+
+it("uses the loaded agent's effort stops, speed opt-in and searchable model list", async () => {
+  const { dispatch, update } = setup({ agent: "claude", draft: "Review" });
+  await button("Choose model").click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "prepare",
+    chatId: "current",
+  });
+  const choices = {
+    models: {
+      selected: "sonnet",
+      options: [
+        { id: "opus", name: "Opus" },
+        { id: "sonnet", name: "Sonnet" },
+      ],
+    },
+    effort: {
+      selected: "high",
+      options: ["default", "high", "xhigh", "max"].map((id) => ({
+        id,
+        name: id,
+      })),
+    },
+    speed: {
+      selected: "off",
+      options: [
+        { id: "off", name: "Off" },
+        { id: "on", name: "On" },
+      ],
+    },
+  };
+  update(choices);
+  const slider = page.getByRole("slider", { name: "Effort" });
+  await expect.element(slider).toHaveAttribute("aria-valuemax", "3");
+  await slider.click();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "effort",
+    chatId: "current",
+    id: "xhigh",
+  });
+  update({ ...choices, effort: { ...choices.effort, selected: "xhigh" } });
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "Extra high");
+  await button("Reset effort").click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "effort",
+    chatId: "current",
+    id: "default",
+  });
+  await button("Response speed").click();
+  const fast = page.getByRole("menuitemradio", { name: /^Fast .*more usage/ });
+  await expect.element(fast).toHaveAttribute("aria-checked", "false");
+  expect(dispatch).toHaveBeenCalledTimes(3);
+  await fast.click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "speed",
+    chatId: "current",
+    id: "on",
+  });
+  update({ ...choices, speed: { ...choices.speed, selected: "on" } });
+  await button("Sonnet").click();
+  await button("Back to effort").click();
+  await expect.element(slider).toBeVisible();
+  await button("Sonnet").click();
+  await page.getByPlaceholder("Search all models…").fill("opus");
+  await expect
+    .element(page.getByRole("option", { name: "Sonnet" }))
+    .not.toBeInTheDocument();
+  await page.getByRole("option", { name: "Opus" }).click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "model",
+    chatId: "current",
+    id: "opus",
+  });
+  await expect.element(slider).toBeVisible();
+  await expect.element(input).toHaveValue("Review");
+});
+
+it("keeps the last effort when returning to the original stop before confirmation", async () => {
+  const effort = {
+    selected: "medium",
+    options: ["low", "medium", "high", "ultra"].map((id) => ({ id, name: id })),
+  };
+  const { dispatch, update } = setup({
+    models: { selected: "one", options: [{ id: "one", name: "One" }] },
+    effort,
+  });
+  let confirm!: () => void;
+  dispatch.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        confirm = resolve;
+      })
+  );
+  await button("Choose model").click();
+  const slider = page.getByRole("slider", { name: "Effort" });
+  await slider.click();
+  await userEvent.keyboard("{End}");
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "Ultra");
+  await userEvent.keyboard("{ArrowLeft}{ArrowLeft}");
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "Medium");
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "effort",
+    chatId: "current",
+    id: "ultra",
+  });
+  update({ effort: { ...effort, selected: "ultra" } });
+  confirm();
+  await expect.poll(() => dispatch.mock.calls.length).toBe(2);
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "effort",
+    chatId: "current",
+    id: "medium",
+  });
 });
 
 it("keeps New chat in the list and leaves the draft untouched on dismissal", async () => {

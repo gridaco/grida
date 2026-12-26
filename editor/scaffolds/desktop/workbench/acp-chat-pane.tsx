@@ -41,6 +41,7 @@ import type {
   AcpView,
 } from "@/lib/agent-chat/acp-contract";
 import { AcpChatController } from "./acp-chat-controller";
+import { AcpModelPicker } from "./acp-model-picker";
 import { AcpChatHeader } from "./acp-chat-header";
 import layout from "./native-chat-layout.module.css";
 
@@ -347,12 +348,9 @@ function Composer({
   view,
   editing,
 }: ChatProps & { editing: React.RefObject<HTMLTextAreaElement | null> }) {
-  const { agent, chatId, models, status } = view;
+  const { agent, chatId, status } = view;
   const { dispatch } = controller;
   const Logo = logos[agent];
-  const modelName = models?.options.find(
-    (model) => model.id === models.selected
-  )?.name;
   const busy = AcpChatController.busy(view);
   const canSend = AcpChatController.canSend(state);
   const fresh = !view.messages.length && status !== "uncertain";
@@ -457,44 +455,13 @@ function Composer({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <div className="ml-auto min-w-0">
-          {models && models.options.length > 0 && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="max-w-full text-muted-foreground"
-                  aria-label="Choose model"
-                  title={modelName}
-                  disabled={busy || !!state.pending || status === "uncertain"}
-                >
-                  <span className="truncate">{modelName || "Model"}</span>
-                  <ChevronDownIcon />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                side="top"
-                align="end"
-                className="max-w-[min(20rem,calc(100vw-2rem))]"
-              >
-                <DropdownMenuLabel>Model</DropdownMenuLabel>
-                {models.options.map((model) => (
-                  <DropdownMenuItem
-                    key={model.id}
-                    onSelect={() =>
-                      void dispatch({ type: "model", id: model.id })
-                    }
-                  >
-                    <span className="min-w-0 flex-1 wrap-anywhere">
-                      {model.name}
-                    </span>
-                    {models.selected === model.id && <CheckIcon />}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+        <div className="ml-auto flex min-w-0 justify-end">
+          <AcpModelPicker
+            key={chatId + agent}
+            controller={controller}
+            state={state}
+            view={view}
+          />
         </div>
         <Button
           aria-label={busy ? "Stop" : "Send"}
