@@ -138,11 +138,8 @@ export const OLLAMA_ENDPOINT_PRESET = {
 } as const;
 
 /**
- * A model discovered by probing an endpoint (`POST
- * /providers/endpoints/probe`). Carries only what the endpoint actually
- * REPORTS: Ollama's `/api/tags` exposes ids + capability tags,
- * `/api/ps` / `/api/show` expose the context window; a generic
- * OpenAI-compatible `/models` exposes ids only.
+ * A model discovered by `POST /providers/endpoints/probe`. Include only
+ * fields the endpoint reports so a refresh preserves earlier detections.
  */
 export type ProbedEndpointModel = {
   id: string;
@@ -150,10 +147,9 @@ export type ProbedEndpointModel = {
    *  when the endpoint doesn't expose capabilities. */
   tool_call?: boolean;
   /**
-   * Context window in tokens, when the endpoint reports one. For a
-   * LOADED Ollama model this is the server's actual allocation
-   * (`/api/ps` `context_length`); otherwise the model's maximum
-   * (`/api/show` `model_info`). Absent when neither reports.
+   * Context window in tokens, when reported. Ollama's loaded allocation
+   * (`/api/ps`) takes precedence over the model maximum (`/api/show`).
+   * OpenAI-compatible servers can include the window in each `/models` row.
    */
   contextWindow?: number;
 };
@@ -283,7 +279,7 @@ const MAX_MODELS = 64;
 const MAX_MODEL_ID_LEN = 128;
 const MAX_LABEL_LEN = 64;
 const MAX_BASE_URL_LEN = 2048;
-export const MAX_TOKEN_LIMIT = 100_000_000;
+const MAX_TOKEN_LIMIT = 100_000_000;
 const MAX_IMAGE_INPUT_MIMES = 16;
 const MAX_IMAGE_INPUT_MIME_LEN = 128;
 // RFC token characters, excluding `*`: this field declares exact media
@@ -511,6 +507,16 @@ function validateImageInputMimes(
   return { ok: true, value };
 }
 
+/** Discovery must only return token limits that a saved endpoint accepts. */
+export function isValidTokenLimit(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value > 0 &&
+    value <= MAX_TOKEN_LIMIT
+  );
+}
+
 function validateCapabilityFields(
   source: Record<string, unknown>,
   scope: string,
@@ -527,12 +533,7 @@ function validateCapabilityFields(
   for (const limit of limits) {
     const value = source[limit];
     if (value === undefined) continue;
-    if (
-      typeof value !== "number" ||
-      !Number.isInteger(value) ||
-      value <= 0 ||
-      value > MAX_TOKEN_LIMIT
-    ) {
+    if (!isValidTokenLimit(value)) {
       return {
         ok: false,
         error: `${scope} ${limit} must be a positive integer`,
