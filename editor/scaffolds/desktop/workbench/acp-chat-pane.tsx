@@ -9,7 +9,6 @@ import {
 } from "react";
 import {
   CircleAlertIcon,
-  FolderIcon,
   ShieldQuestionIcon,
   PanelLeftOpenIcon,
 } from "lucide-react";
@@ -21,19 +20,13 @@ import { TooltipProvider } from "@app/ui/components/tooltip";
 import { AgentPromptCard } from "@/kits/agent-chat";
 import type { AcpBridge, AcpView } from "@/lib/agent-chat/acp-contract";
 import { AcpChatController } from "./acp-chat-controller";
+import type { AgentComposerDraft } from "../shared/agent-composer-input";
 import { AcpComposer } from "./acp-composer";
 import { AcpChatHeader } from "./acp-chat-header";
 import layout from "./native-chat-layout.module.css";
 
 const names = { claude: "Claude", codex: "Codex" };
 const logos = { claude: ClaudeLogo, codex: CodexLogo };
-const statuses = {
-  idle: null,
-  connecting: "Connecting…",
-  running: null,
-  stopping: "Stopping…",
-  uncertain: "Unconfirmed",
-};
 
 export function AcpChatPane({ bridge }: { bridge: AcpBridge }) {
   const controller = useMemo(() => new AcpChatController(bridge), [bridge]);
@@ -146,9 +139,9 @@ type ChatProps = {
 
 function Chat({ controller, state, view, popOut }: ChatProps) {
   const { dispatch } = controller;
-  const { agent, chatId, messages, status, workspace } = view;
+  const { agent, chatId, messages, status } = view;
   const active = view.agents.find((entry) => entry.agent === agent);
-  const editing = useRef<HTMLTextAreaElement>(null);
+  const editing = useRef<AgentComposerDraft>(null);
   const locked =
     !!state.pending ||
     AcpChatController.busy(view) ||
@@ -166,9 +159,6 @@ function Chat({ controller, state, view, popOut }: ChatProps) {
         : undefined);
   const transcript = useRef<AcpTranscriptHandle>(null);
   const pane = useRef<HTMLDivElement>(null);
-  const running = status === "running";
-  const statusText =
-    permission && running ? "Needs approval" : statuses[status];
 
   return (
     <div ref={pane} className="relative flex min-h-0 flex-1 flex-col">
@@ -176,11 +166,11 @@ function Chat({ controller, state, view, popOut }: ChatProps) {
         popOut={popOut}
         controller={controller}
         view={view}
-        disabled={locked}
+        readOnly={locked}
         onFind={
           messages.length ? () => transcript.current?.openFind() : undefined
         }
-        focusComposer={() => editing.current?.focus({ preventScroll: true })}
+        focusComposer={() => editing.current?.focus()}
       />
       {!messages.length && status === "idle" ? (
         <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 py-4 text-center">
@@ -200,75 +190,84 @@ function Chat({ controller, state, view, popOut }: ChatProps) {
         />
       )}
       <div
-        className={`flex max-h-[75%] shrink-0 flex-col gap-2 overflow-y-auto pt-2 pb-3 ${layout.contentInset}`}
+        className={`flex max-h-[75%] shrink-0 flex-col gap-2 pt-2 pb-3 ${layout.contentInset}`}
       >
-        {error && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs leading-5"
-          >
-            <CircleAlertIcon aria-hidden className="mt-1 size-3.5 shrink-0" />
-            <p className="min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap">
-              {error}
-            </p>
-            {!locked && (
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() =>
-                  needsNewChat
-                    ? void dispatch({ type: "new", agent })
-                    : state.error
-                      ? void controller.reload()
-                      : void dispatch({ type: "refresh" })
-                }
+        {(error || permission) && (
+          <div className="flex min-h-0 flex-col gap-2 overflow-y-auto">
+            {error && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs leading-5"
               >
-                {needsNewChat ? "Start fresh" : "Check again"}
-              </Button>
+                <CircleAlertIcon
+                  aria-hidden
+                  className="mt-1 size-3.5 shrink-0"
+                />
+                <p className="min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap">
+                  {error}
+                </p>
+                {!locked && (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() =>
+                      needsNewChat
+                        ? void dispatch({ type: "new", agent })
+                        : state.error
+                          ? void controller.reload()
+                          : void dispatch({ type: "refresh" })
+                    }
+                  >
+                    {needsNewChat ? "Start fresh" : "Check again"}
+                  </Button>
+                )}
+              </div>
+            )}
+            {permission && (
+              <AgentPromptCard
+                role="group"
+                aria-label="Permission request"
+                className="min-w-0 shrink-0 p-3"
+              >
+                <div
+                  role="status"
+                  className="flex items-center gap-2 text-xs font-medium text-muted-foreground"
+                >
+                  <ShieldQuestionIcon aria-hidden className="size-4" />
+                  {names[agent]} asks for permission
+                  {view.permissions.length > 1 && (
+                    <span>· {view.permissions.length} pending</span>
+                  )}
+                </div>
+                <p className="max-h-32 overflow-y-auto wrap-anywhere whitespace-pre-wrap">
+                  {permission.title}
+                </p>
+                <div className="flex flex-wrap justify-end gap-1.5">
+                  {permission.options.map((option) => (
+                    <Button
+                      key={option.id}
+                      size="sm"
+                      title={option.kind.replaceAll("_", " ")}
+                      variant={
+                        option.kind === "allow_once" ? "default" : "outline"
+                      }
+                      className="h-auto max-w-full py-1.5 wrap-anywhere whitespace-normal"
+                      disabled={!!state.pending || status === "stopping"}
+                      onClick={() =>
+                        void dispatch({
+                          type: "answer",
+                          id: permission.id,
+                          option: option.id,
+                        })
+                      }
+                    >
+                      {option.label}
+                    </Button>
+                  ))}
+                </div>
+              </AgentPromptCard>
             )}
           </div>
-        )}
-        {permission && (
-          <AgentPromptCard
-            role="group"
-            aria-label="Permission request"
-            className="min-w-0 shrink-0 p-3"
-          >
-            <div
-              role="status"
-              className="flex items-center gap-2 text-xs font-medium text-muted-foreground"
-            >
-              <ShieldQuestionIcon aria-hidden className="size-4" />
-              {names[agent]} asks for permission
-              {view.permissions.length > 1 && (
-                <span>· {view.permissions.length} pending</span>
-              )}
-            </div>
-            <p className="max-h-32 overflow-y-auto wrap-anywhere whitespace-pre-wrap">
-              {permission.title}
-            </p>
-            <div className="flex flex-wrap justify-end gap-1.5">
-              {permission.options.map((option) => (
-                <Button
-                  key={option.id}
-                  size="sm"
-                  title={option.kind.replaceAll("_", " ")}
-                  variant={option.kind === "allow_once" ? "default" : "outline"}
-                  className="h-auto max-w-full py-1.5 wrap-anywhere whitespace-normal"
-                  disabled={!!state.pending || status === "stopping"}
-                  onClick={() =>
-                    void dispatch({
-                      type: "answer",
-                      id: permission.id,
-                      option: option.id,
-                    })
-                  }
-                >
-                  {option.label}
-                </Button>
-              ))}
-            </div>
-          </AgentPromptCard>
         )}
         <AcpComposer
           key={chatId}
@@ -277,17 +276,6 @@ function Chat({ controller, state, view, popOut }: ChatProps) {
           state={state}
           view={view}
         />
-        <div className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
-          <FolderIcon aria-hidden className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate" title={workspace}>
-            {workspace.split(/[\\/]/).filter(Boolean).at(-1) || workspace}
-          </span>
-          {statusText && (
-            <span role="status" className="shrink-0">
-              {statusText}
-            </span>
-          )}
-        </div>
       </div>
     </div>
   );

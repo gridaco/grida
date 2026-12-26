@@ -1,19 +1,23 @@
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { toast } from "sonner";
+import { Toaster } from "@app/ui/components/sonner";
 import type { AcpBridge, AcpView } from "@/lib/agent-chat/acp-contract";
 import { AcpChatPane } from "./acp-chat-pane";
 import "@/app/ui.css";
 
 let root: Root;
 afterEach(() => {
+  toast.dismiss();
   root.unmount();
   document.body.replaceChildren();
 });
 
 function setup(
   initial: Partial<AcpView> = {},
-  placement?: AcpBridge["window"]
+  placement?: AcpBridge["window"],
+  copyWorkingDirectory?: AcpBridge["copyWorkingDirectory"]
 ) {
   const view: AcpView = {
     workspace: "/project",
@@ -34,6 +38,7 @@ function setup(
   let update!: (view: AcpView) => void;
   const bridge: AcpBridge = {
     window: placement,
+    copyWorkingDirectory,
     read: async () => view,
     subscribe(listener) {
       update = listener;
@@ -45,7 +50,12 @@ function setup(
   container.style.cssText = "width: 300px; height: 560px;";
   document.body.append(container);
   root = createRoot(container);
-  root.render(<AcpChatPane bridge={bridge} />);
+  root.render(
+    <>
+      <AcpChatPane bridge={bridge} />
+      <Toaster />
+    </>
+  );
   return {
     view,
     dispatch,
@@ -57,31 +67,58 @@ function setup(
 const button = (name: string) =>
   page.getByRole("button", { name, exact: true });
 const menu = (name: string) => page.getByRole("menuitem", { name });
-const input = page.getByRole("textbox", { name: "Message" });
+const input = page.getByRole("textbox", { name: "Message", exact: true });
 const sidebar = page.getByRole("dialog", { name: "Chat list" });
 const chatList = sidebar.getByRole("listbox", { name: "Chats" });
 
-it("keeps an installed agent's empty state and running footer minimal", async () => {
+it("shows file names in the header and sidebar even if a mention was clipped", async () => {
+  const { container } = setup({
+    chats: [
+      {
+        id: "current",
+        agent: "codex",
+        title: 'Read [welcome.md](<./welcome.md> "Workspace file") please',
+      },
+      {
+        id: "other",
+        agent: "claude",
+        title: "Edit [index.ts](<./long-folder/…",
+      },
+    ],
+  });
+  await expect.element(page.getByText("Read welcome.md please")).toBeVisible();
+  await button("Open chat list").click();
+  await expect.element(chatList.getByText("Edit index.ts…")).toBeVisible();
+  expect(container.innerText).not.toContain("Workspace file");
+});
+
+it("uses the shared composer prompt without duplicating the workspace or status", async () => {
   const { container, update } = setup();
   await expect.element(input).toBeVisible();
   update({ agent: "claude" });
   await expect
     .element(page.getByRole("heading", { name: "Claude", exact: true }))
     .toBeVisible();
-  await expect.element(input).toHaveAttribute("placeholder", "Message Claude");
+  await expect
+    .poll(() =>
+      container
+        .querySelector("[data-placeholder]")
+        ?.getAttribute("data-placeholder")
+    )
+    .toBe("Ask anything…");
   expect(container.innerText).not.toMatch(
     /Claude Code|Runs with your local sign-in|Local CLI|\bACP\b/
   );
-  await expect
-    .element(page.getByText("project", { exact: true }))
-    .toBeVisible();
+  expect(container.innerText).not.toContain("project");
   update({
     agent: "claude",
     status: "running",
     messages: [{ id: "1", role: "user", text: "Hello", tools: [] }],
   });
   await expect.element(button("Stop")).toBeVisible();
-  expect(container.innerText).not.toMatch(/\bWorking\b|\bACP\b|Claude Code/);
+  expect(container.innerText).not.toMatch(
+    /project|\bWorking\b|\bACP\b|Claude Code/
+  );
 });
 
 it("keeps text across agent selection, sends with Enter, and accepts only the active agent's permission choices", async () => {
@@ -95,7 +132,7 @@ it("keeps text across agent selection, sends with Enter, and accepts only the ac
     agent: "claude",
   });
   update({ agent: "claude" });
-  await expect.element(input).toHaveValue("Review");
+  await expect.element(input).toHaveTextContent("Review");
   await input.click();
   await userEvent.keyboard("{End}{Shift>}{Enter}{/Shift}README{Enter}");
   expect(dispatch).toHaveBeenLastCalledWith({
@@ -132,8 +169,10 @@ it("keeps text across agent selection, sends with Enter, and accepts only the ac
   await expect.element(page.getByText("Open README")).toBeVisible();
   await expect.element(button("Choose agent")).toBeDisabled();
   await expect.element(button("Choose model")).toBeDisabled();
-  await expect.element(button("Open chat list")).toBeDisabled();
-  await expect.element(input).toHaveValue("");
+  await expect.element(button("Open chat list")).toBeEnabled();
+  await expect.element(page.getByText("Input needed")).toBeVisible();
+  expect(container.innerText).not.toContain("Needs approval");
+  await expect.element(input).toHaveTextContent(/^$/);
   await input.fill("Next");
   await userEvent.keyboard("{Enter}");
   expect(dispatch).toHaveBeenLastCalledWith({
@@ -166,7 +205,7 @@ it("shows saved chats and requires a new chat to change agent after the first se
     draft: "Do not resend",
   });
   await expect.element(button("Send")).toBeDisabled();
-  await expect.element(input).toHaveValue("Do not resend");
+  await expect.element(input).toHaveTextContent("Do not resend");
   await button("Choose agent").click();
   await menu("Codex").click();
   expect(dispatch).toHaveBeenLastCalledWith({ type: "new", agent: "codex" });
@@ -200,7 +239,7 @@ it("refreshes an unavailable CLI and sends model changes only when offered", asy
     id: "large",
     chatId: "current",
   });
-  await expect.element(input).toHaveValue("Keep me");
+  await expect.element(input).toHaveTextContent("Keep me");
   await expect.element(button("Send")).toBeEnabled();
 });
 
@@ -216,7 +255,7 @@ it("loads local options only on demand and keeps the picker open through recover
   update({ preparing: true });
   await expect.element(page.getByText("Loading models…")).toBeVisible();
   await expect.element(button("Stop")).toBeEnabled();
-  await expect.element(input).toHaveValue("Still writing");
+  await expect.element(input).toHaveTextContent("Still writing");
   update({ error: "Agent could not connect" });
   await button("Retry").click();
   expect(dispatch).toHaveBeenCalledTimes(2);
@@ -230,6 +269,35 @@ it("loads local options only on demand and keeps the picker open through recover
     .element(page.getByText("This agent doesn’t offer model choices."))
     .toBeVisible();
   expect(dispatch).toHaveBeenCalledTimes(2);
+});
+
+it("shows Ultracode only on supported Claude models and waits for confirmation", async () => {
+  const models = { selected: "a", options: [{ id: "a", name: "Model A" }] };
+  const ultracode = {
+    selected: "off",
+    options: [
+      { id: "on", name: "On" },
+      { id: "off", name: "Off" },
+    ],
+  };
+  const { dispatch, update } = setup({ agent: "claude", models, ultracode });
+  await button("Choose model").click();
+  const toggle = page.getByRole("switch", { name: "Ultracode" });
+  await toggle.click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "ultracode",
+    chatId: "current",
+    id: "on",
+  });
+  await expect.element(toggle).not.toBeChecked();
+  update({
+    agent: "claude",
+    models,
+    ultracode: { ...ultracode, selected: "on" },
+  });
+  await expect.element(toggle).toBeChecked();
+  update({ agent: "claude", models, ultracode: undefined });
+  await expect.element(toggle).not.toBeInTheDocument();
 });
 
 it("uses the loaded agent's effort stops, speed opt-in and searchable model list", async () => {
@@ -306,7 +374,7 @@ it("uses the loaded agent's effort stops, speed opt-in and searchable model list
     id: "opus",
   });
   await expect.element(slider).toBeVisible();
-  await expect.element(input).toHaveValue("Review");
+  await expect.element(input).toHaveTextContent("Review");
 });
 
 it("keeps the last effort when returning to the original stop before confirmation", async () => {
@@ -349,14 +417,14 @@ it("keeps the last effort when returning to the original stop before confirmatio
 
 it("keeps New chat in the list and leaves the draft untouched on dismissal", async () => {
   const { dispatch } = setup({ draft: "Still writing", agent: "claude" });
-  await expect.element(input).toHaveValue("Still writing");
+  await expect.element(input).toHaveTextContent("Still writing");
   await expect.element(button("New chat")).not.toBeInTheDocument();
   await button("Open chat list").click();
   const newChat = sidebar.getByRole("button", { name: "New chat" });
   await expect.element(newChat).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(sidebar).not.toBeInTheDocument();
-  await expect.element(input).toHaveValue("Still writing");
+  await expect.element(input).toHaveTextContent("Still writing");
   expect(dispatch).not.toHaveBeenCalled();
 
   await button("Open chat list").click();
@@ -424,6 +492,88 @@ async function openEarlierProjectOptions() {
   await button("Options for Earlier project").click();
 }
 
+it("keeps Find, Copy and chat search available during a reply without switching or changing chats", async () => {
+  const copyDirectory = vi
+    .fn<NonNullable<AcpBridge["copyWorkingDirectory"]>>()
+    .mockResolvedValue();
+  const { dispatch, update } = setup(
+    {
+      chats: [
+        { id: "current", title: "Current", agent: "codex" },
+        { id: "old", title: "Earlier project", agent: "claude" },
+      ],
+      parentChatId: "old",
+      messages: [
+        { id: "question", role: "user", text: "Inspect the file", tools: [] },
+      ],
+      status: "running",
+    },
+    undefined,
+    copyDirectory
+  );
+  await button("Chat options").click();
+  for (const name of [
+    "Rename",
+    "Mark as unread",
+    "Archive",
+    "Delete local chat",
+    "Open original chat",
+  ]) {
+    await expect.element(menu(name)).toHaveAttribute("aria-disabled", "true");
+  }
+  await menu("Find in chat").click();
+  const find = page.getByRole("textbox", { name: "Find in chat" });
+  await expect.element(find).toHaveFocus();
+  await find.fill("Inspect");
+  await expect.element(page.getByText("1 / 1 result")).toBeVisible();
+  await button("Close find").click();
+  await button("Chat options").click();
+  await menu("Copy").click();
+  await menu("Copy working directory").click();
+  expect(copyDirectory).toHaveBeenCalledExactlyOnceWith("current");
+  await expect
+    .element(page.getByText("Working directory copied"))
+    .toBeVisible();
+
+  await button("Open chat list").click();
+  await expect.element(button("New chat")).toBeDisabled();
+  const previous = chatList.getByRole("option", { name: "Earlier project" });
+  await expect.element(previous).toHaveAttribute("aria-disabled", "true");
+  await expect.element(button("Options for Earlier project")).toBeEnabled();
+  await button("Search chats").click();
+  const palette = page.getByRole("dialog", { name: "Search chats" });
+  await palette.getByPlaceholder("Search chats…").fill("Earlier");
+  const match = palette.getByRole("option", { name: "Earlier project" });
+  await expect.element(match).toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(palette).toBeVisible();
+  expect(dispatch).not.toHaveBeenCalled();
+  update({ status: "idle" });
+  await match.click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "open", id: "old" });
+});
+
+it("offers chat ID only when the host does not support copying the directory", async () => {
+  setup();
+  await openEarlierProjectOptions();
+  await menu("Copy").click();
+  await expect.element(menu("Copy chat ID")).toBeVisible();
+  await expect.element(menu("Copy working directory")).not.toBeInTheDocument();
+});
+
+it("shows a clipboard error when the host refuses to copy the working directory", async () => {
+  const copyDirectory = vi
+    .fn<NonNullable<AcpBridge["copyWorkingDirectory"]>>()
+    .mockRejectedValue(new Error("Inactive workspace"));
+  setup({}, undefined, copyDirectory);
+  await openEarlierProjectOptions();
+  await menu("Copy").click();
+  await menu("Copy working directory").click();
+  await expect
+    .element(page.getByText("Couldn't copy to the clipboard."))
+    .toBeVisible();
+});
+
 it("renames an inactive chat without opening it or replacing the current draft", async () => {
   const { dispatch } = setup({ draft: "Current draft" });
   await openEarlierProjectOptions();
@@ -439,7 +589,7 @@ it("renames an inactive chat without opening it or replacing the current draft",
     id: "old",
     title: "Storyboard",
   });
-  await expect.element(input).toHaveValue("Current draft");
+  await expect.element(input).toHaveTextContent("Current draft");
 });
 
 it.each([
@@ -449,7 +599,7 @@ it.each([
   const { dispatch } = setup();
   await openEarlierProjectOptions();
   await menu(label).click();
-  expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type, id: "old" });
+  await expect.poll(() => dispatch.mock.calls).toEqual([[{ type, id: "old" }]]);
 });
 
 it("renames the active chat inline and keeps focus on the title until Enter", async () => {
@@ -486,6 +636,76 @@ it("keeps archived chats reachable without mixing them with current chats", asyn
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({
     type: "restore",
     id: "old",
+  });
+  await expect.element(page.getByText("Chat unarchived")).toBeVisible();
+});
+
+it.each(["empty", "edited", "different", "agent changed"] as const)(
+  "restores the archive and only reopens it from the untouched draft (%s)",
+  async (state) => {
+    const source = { id: "current", title: "Source", agent: "codex" } as const;
+    const { dispatch, update } = setup({
+      chats: [source],
+      draft: "Source draft",
+    });
+    const archived = { ...source, archived: true };
+    const blank = {
+      id: "new",
+      title: "",
+      agent: "codex",
+      draftOnly: true,
+    } as const;
+    dispatch.mockImplementationOnce(async () => update({ chats: [archived] }));
+    dispatch.mockImplementationOnce(async () =>
+      update({ chats: [blank, archived], chatId: "new", draft: "" })
+    );
+    await button("Chat options").click();
+    await menu("Archive").click();
+    await expect.element(page.getByText("Chat archived")).toBeVisible();
+    expect(dispatch.mock.calls).toEqual([
+      [{ type: "archive", id: "current" }],
+      [{ type: "new", agent: "codex" }],
+    ]);
+    const draft: Partial<AcpView> = {
+      chats: [blank, source],
+      chatId: state === "different" ? "other" : "new",
+      draft: state === "edited" ? "Keep this" : "",
+      agent: state === "agent changed" ? "claude" : "codex",
+    };
+    update({ ...draft, chats: [blank, archived] });
+    dispatch.mockClear();
+    dispatch.mockImplementationOnce(async () => update(draft));
+    await button("Undo").click();
+    expect(dispatch.mock.calls).toEqual([
+      [{ type: "restore", id: "current" }],
+      ...(state === "empty" ? [[{ type: "open", id: "current" }]] : []),
+    ]);
+  }
+);
+
+it("views the archived chat from its confirmation without changing another row", async () => {
+  const { dispatch } = setup();
+  await openEarlierProjectOptions();
+  await menu("Archive").click();
+  await button("View").click();
+  expect(dispatch.mock.calls).toEqual([
+    [{ type: "archive", id: "old" }],
+    [{ type: "open", id: "old" }],
+  ]);
+});
+
+it("keeps the current chat on a failed archive without offering Undo", async () => {
+  const { dispatch } = setup({
+    chats: [{ id: "current", title: "Source", agent: "codex" }],
+  });
+  dispatch.mockRejectedValueOnce(new Error("Save failed"));
+  await button("Chat options").click();
+  await menu("Archive").click();
+  await expect.element(page.getByRole("alert")).toBeVisible();
+  await expect.element(button("Undo")).not.toBeInTheDocument();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "archive",
+    id: "current",
   });
 });
 
@@ -617,7 +837,7 @@ it("finds text inside collapsed work, reveals its highlight and restores compose
     .toEqual(["I’ll check"]);
   await userEvent.keyboard("{Escape}");
   await expect.element(input).toHaveFocus();
-  await expect.element(input).toHaveValue("Preserve draft");
+  await expect.element(input).toHaveTextContent("Preserve draft");
   await expect
     .element(button("Worked for 12s"))
     .toHaveAttribute("aria-expanded", "false");
@@ -644,7 +864,7 @@ it("rewinds before the prompt or forks after the reply without sending the sourc
     chatId: "current",
     messageId: "reply",
   });
-  await expect.element(input).toHaveValue("Unsent");
+  await expect.element(input).toHaveTextContent("Unsent");
 });
 
 it("edits in place, preserves the source draft and suppresses concurrent resubmission", async () => {
@@ -665,9 +885,7 @@ it("edits in place, preserves the source draft and suppresses concurrent resubmi
   await replacement.fill("Check the tests");
   await userEvent.keyboard("{Enter}{Enter}");
   await expect.element(replacement).toHaveAttribute("readonly");
-  await expect
-    .element(page.getByRole("textbox", { name: "Message", exact: true }))
-    .toHaveValue("Keep this");
+  await expect.element(input).toHaveTextContent("Keep this");
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({
     type: "fork",
     chatId: "current",
@@ -726,7 +944,7 @@ it("opens Find from chat options and forks the entire current chat without a mes
     type: "fork",
     chatId: "current",
   });
-  await expect.element(input).toHaveValue("Unsent");
+  await expect.element(input).toHaveTextContent("Unsent");
   update({ parentChatId: "old", canFork: false });
   await expect.element(button("Fork chat")).not.toBeInTheDocument();
   await button("Chat options").click();
@@ -828,7 +1046,7 @@ it("pops out an unsent or running local chat without resending or stopping it", 
   );
   await button("Pop out chat").click();
   expect(popOut).toHaveBeenCalledExactlyOnceWith("current");
-  await expect.element(input).toHaveValue("Unsent");
+  await expect.element(input).toHaveTextContent("Unsent");
   await button("Chat options").click();
   await menu("Pop out chat").click();
   expect(popOut).toHaveBeenCalledTimes(2);
@@ -866,7 +1084,7 @@ it("keeps a failed pop-out in the workspace with its existing draft", async () =
   );
   await button("Pop out chat").click();
   await expect.element(button("Pop out chat")).toBeEnabled();
-  await expect.element(input).toHaveValue("Keep this");
+  await expect.element(input).toHaveTextContent("Keep this");
   expect(dispatch).not.toHaveBeenCalled();
 });
 
@@ -902,8 +1120,9 @@ it("keeps streaming, approvals, history and drafts available in the detached cha
   await expect
     .element(page.getByRole("heading", { name: "Project" }))
     .toBeVisible();
+  expect(container.innerText.match(/\bProject\b/g)).toHaveLength(1);
   await expect.element(button("Pop out chat")).not.toBeInTheDocument();
-  await expect.element(input).toHaveValue("Next");
+  await expect.element(input).toHaveTextContent("Next");
   await button("Allow access").click();
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({
     type: "answer",
@@ -923,8 +1142,12 @@ it("keeps streaming, approvals, history and drafts available in the detached cha
     permissions: [],
     draft: "Earlier draft",
   });
-  await expect.element(input).toHaveValue("Earlier draft");
-  await input.fill("Revised");
+  await expect.element(input).toHaveTextContent("Earlier draft");
+  await expect.element(sidebar).not.toBeInTheDocument();
+  await input.click();
+  const mod = /Mac/.test(navigator.platform) ? "Meta" : "Control";
+  await userEvent.keyboard(`{${mod}>}a{/${mod}}`);
+  await userEvent.keyboard("Revised");
   expect(dispatch).toHaveBeenLastCalledWith({
     type: "draft",
     chatId: "old",
@@ -932,5 +1155,9 @@ it("keeps streaming, approvals, history and drafts available in the detached cha
   });
   await button("Return to main window").click();
   expect(returnToMainWindow).toHaveBeenCalledOnce();
-  expect(dispatch).toHaveBeenCalledTimes(3);
+  expect(
+    dispatch.mock.calls
+      .slice(2)
+      .every(([action]) => action.type === "draft" && action.chatId === "old")
+  ).toBe(true);
 });

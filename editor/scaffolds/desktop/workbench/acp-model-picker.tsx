@@ -12,6 +12,7 @@ import {
   ZapIcon,
 } from "lucide-react";
 import { ClaudeLogo, CodexLogo } from "@grida/react-icons/logos";
+import { Switch } from "@app/ui/components/switch";
 import { Button } from "@app/ui/components/button";
 import {
   Command,
@@ -111,7 +112,11 @@ export function AcpModelPicker({
     speed?.options.filter(({ id }) => id === "off" || id === "on") ?? [];
   const hasSpeed = speeds.length > 1;
   const fast = hasSpeed && speed?.selected === "on";
-  const settings = hasEffort || hasSpeed;
+  const ultracode =
+    agent === "claude" && view.ultracode?.options.length === 2
+      ? view.ultracode
+      : undefined;
+  const settings = hasEffort || hasSpeed || !!ultracode;
   const editing = settings && !showModels;
   const prepare = () => void controller.dispatch({ type: "prepare", chatId });
   const changeEffort = (id: string) => {
@@ -148,6 +153,7 @@ export function AcpModelPicker({
               label,
               hasEffort && labels[index],
               fast && "Fast response speed",
+              ultracode?.selected === "on" && "Ultracode",
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -263,7 +269,13 @@ export function AcpModelPicker({
                   )}
                   <div className="flex min-w-0 flex-col items-center gap-0.5">
                     <span className="text-sm font-medium text-primary">
-                      {hasEffort ? labels[index] : fast ? "Fast" : "Standard"}
+                      {hasEffort
+                        ? labels[index]
+                        : fast
+                          ? "Fast"
+                          : hasSpeed
+                            ? "Standard"
+                            : "Model"}
                     </span>
                     {!!models?.options.length && (
                       <button
@@ -299,6 +311,28 @@ export function AcpModelPicker({
                     value={index}
                     onValueChange={(next) => changeEffort(stops[next].id)}
                   />
+                )}
+                {ultracode && (
+                  <label className="flex items-center justify-between gap-3 border-t pt-2 text-xs">
+                    <span>
+                      Ultracode
+                      <span className="block text-muted-foreground">
+                        Use dynamic workflows on every task
+                      </span>
+                    </span>
+                    <Switch
+                      aria-label="Ultracode"
+                      disabled={disabled}
+                      checked={ultracode.selected === "on"}
+                      onCheckedChange={(on) =>
+                        void controller.dispatch({
+                          type: "ultracode",
+                          chatId,
+                          id: on ? "on" : "off",
+                        })
+                      }
+                    />
+                  </label>
                 )}
               </div>
             ) : models?.options.length ? (

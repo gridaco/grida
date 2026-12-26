@@ -18,11 +18,8 @@ import { isSameDay } from "date-fns";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
-  CircleAlertIcon,
   GitForkIcon,
-  LoaderCircleIcon,
   RotateCcwIcon,
-  WrenchIcon,
 } from "lucide-react";
 import {
   Conversation,
@@ -31,13 +28,8 @@ import {
   useConversationContext,
 } from "@app/ui/ai-elements/conversation";
 import { MessageAction } from "@app/ui/ai-elements/message";
-import { Shimmer } from "@app/ui/ai-elements/shimmer";
 import type { NativeChatMessage } from "@grida/desktop-bridge";
-import {
-  ActivityGroupView,
-  ChatMessageView,
-  PendingTurnIndicator,
-} from "@/kits/agent-chat";
+import { ChatMessageView, PendingTurnIndicator } from "@/kits/agent-chat";
 import type {
   AcpMessage,
   AcpTool,
@@ -46,6 +38,7 @@ import type {
 import { NativeChatFindHistory } from "@/lib/agent-chat/native-chat-find-history";
 import { NativeChatOutline } from "@/lib/agent-chat/native-chat-outline";
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
+import { AcpToolActivity } from "./acp-tool-activity";
 import { AcpChatController } from "./acp-chat-controller";
 import { ConversationNavigator } from "./conversation-navigator";
 import { DeferredTranscript } from "./deferred-transcript";
@@ -449,7 +442,7 @@ function TranscriptMessage({
         if (!open && index !== rows.length - 1) return null;
         if (row.kind === "tools")
           return (
-            <ToolRows
+            <AcpToolActivity
               key={"tool:" + row.tools[0].id}
               tools={row.tools}
               active={active}
@@ -561,88 +554,3 @@ const Bubble = memo(function Bubble({
     />
   );
 });
-
-const gridaActivity = new Map([
-  ["workbench_show", "Show in workbench"],
-  ["workbench_list_tabs", "List open tabs"],
-  ["workbench_close_tab", "Close tab"],
-  ["read_skill", "Read skill"],
-  ["browser_action", "Interact with page"],
-  ["browser_help", "Read browser help"],
-  ["browser_snapshot", "Read page"],
-  ["browser_open", "Open browser page"],
-  ["browser_navigate", "Navigate browser"],
-  ["browser_close", "Close page"],
-  ["browser_evaluate", "Run JavaScript on page"],
-  ["browser_wait", "Wait for page"],
-  ["browser_diagnostics", "Read browser diagnostics"],
-  ["browser_capture", "Capture page"],
-  ["svg_inspect_selection", "Inspect selection"],
-  ["svg_read_selected_text", "Read selected text"],
-  ["svg_replace_selected_text", "Replace selected text"],
-  ["svg_set_selection_opacity", "Set selection opacity"],
-]);
-
-function activityTitle(title: string) {
-  const name = /^(?:mcp\.grida\.|mcp__grida__)(\w+)$/.exec(title)?.[1];
-  return name && gridaActivity.has(name) ? gridaActivity.get(name)! : title;
-}
-
-function ToolRows({ tools, active }: { tools: AcpTool[]; active: boolean }) {
-  const pending = (tool: AcpTool) =>
-    tool.status === "pending" || tool.status === "in_progress";
-  const failed = tools.filter((tool) => tool.status === "failed").length;
-  const rows = tools.map((tool) => {
-    const title = activityTitle(tool.title);
-    const running = active && pending(tool);
-    const failed = tool.status === "failed";
-    const Icon = failed
-      ? CircleAlertIcon
-      : running
-        ? LoaderCircleIcon
-        : WrenchIcon;
-    return (
-      <div
-        key={tool.id}
-        className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"
-        title={title}
-      >
-        <Icon
-          aria-hidden
-          className={
-            running
-              ? "size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
-              : "size-3.5 shrink-0"
-          }
-        />
-        {running ? (
-          <Shimmer as="span" className="min-w-0 truncate">
-            {title}
-          </Shimmer>
-        ) : (
-          <span className="min-w-0 truncate">{title}</span>
-        )}
-        {failed && <span className="text-destructive">Failed</span>}
-        {pending(tool) && !active && <span>Unconfirmed</span>}
-      </div>
-    );
-  });
-  return tools.length === 1 ? (
-    rows[0]
-  ) : (
-    <ActivityGroupView
-      icon={WrenchIcon}
-      title={tools.length + " tool calls"}
-      shimmer={active && tools.some(pending)}
-      status={
-        failed > 0 ? (
-          <span className="shrink-0 text-destructive">{failed} failed</span>
-        ) : !active && tools.some(pending) ? (
-          <span>Unconfirmed</span>
-        ) : undefined
-      }
-    >
-      {rows}
-    </ActivityGroupView>
-  );
-}

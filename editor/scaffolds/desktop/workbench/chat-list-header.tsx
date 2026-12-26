@@ -224,6 +224,7 @@ export function ChatListHeader({
   state,
   activityFor,
   disabled = false,
+  readOnly = false,
   onChatSelected,
   renderOptions,
   testId,
@@ -233,6 +234,8 @@ export function ChatListHeader({
   openRef,
 }: ChatListData & {
   disabled?: boolean;
+  /** Allow browsing, search and row menus while a chat cannot be switched. */
+  readOnly?: boolean;
   onChatSelected?: () => void;
   renderOptions: (
     id: string,
@@ -250,6 +253,7 @@ export function ChatListHeader({
     "closed" | "preview" | "open" | "swipe"
   >("closed");
   const open = presentation === "open" || presentation === "swipe";
+  const selectionDisabled = readOnly || state.profileBusy;
   const previewing = presentation === "preview";
   const pickerPreview = useRef(false);
   const returnFocusToTrigger = useRef(true);
@@ -327,6 +331,7 @@ export function ChatListHeader({
   );
 
   function selectChatFromList(sessionId: string | null) {
+    if (selectionDisabled) return;
     selecting.current = true;
     void controller.select(sessionId);
     closeChatList();
@@ -410,7 +415,7 @@ export function ChatListHeader({
                 shouldFilter={false}
                 disablePointerSelection
                 defaultValue={
-                  !state.profileBusy &&
+                  !selectionDisabled &&
                   state.selected &&
                   state.sessions.includes(state.selected)
                     ? state.selected
@@ -418,7 +423,7 @@ export function ChatListHeader({
                 }
               >
                 <ChatListNewChatButton
-                  disabled={disabled || state.profileBusy}
+                  disabled={disabled || selectionDisabled}
                   onKeyDown={(event) => event.stopPropagation()}
                   onClick={() => selectChatFromList(null)}
                 />
@@ -448,7 +453,7 @@ export function ChatListHeader({
                             const row = (
                               <CommandPrimitive.Item
                                 value={id}
-                                disabled={state.profileBusy}
+                                disabled={selectionDisabled}
                                 aria-current={activeRow ? "true" : undefined}
                                 className={cn(
                                   chatListRowClassName,
@@ -477,6 +482,7 @@ export function ChatListHeader({
                                     </ContextMenuTrigger>
                                     <ContextMenuContent>
                                       <ContextMenuItem
+                                        disabled={readOnly}
                                         onSelect={() =>
                                           void controller.markChatUnread(id)
                                         }
@@ -566,7 +572,7 @@ export function ChatListHeader({
                         <CommandItem
                           key={id}
                           value={`${id} ${title}`}
-                          disabled={state.profileBusy}
+                          disabled={selectionDisabled}
                           onSelect={() => selectChatFromList(id)}
                         >
                           <span className="min-w-0 flex-1 truncate">

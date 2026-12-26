@@ -1105,7 +1105,7 @@ export function ToolCallGroupView({
   );
   return (
     <ActivityGroupView
-      icon={iconForAction(action)}
+      action={action}
       title={summary}
       shimmer={entries.some(isToolRunning)}
       status={
@@ -1130,20 +1130,36 @@ export function ToolCallGroupView({
 }
 
 export function ActivityGroupView({
-  icon,
+  action,
+  icon = action && iconForAction(action),
   leading,
   title,
   shimmer,
   status,
   children,
 }: {
+  action?: ToolDisplayDescription["action"];
   icon?: LucideIcon;
   leading?: ReactNode;
   title: string;
   shimmer?: boolean;
   status?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
+  // Some hosts can report activity without a body to inspect.
+  if (children == null) {
+    return (
+      <div className={activityRowClassName} title={title}>
+        <ActivityLabel
+          icon={icon}
+          leading={leading}
+          title={title}
+          shimmer={shimmer}
+        />
+        {status}
+      </div>
+    );
+  }
   return (
     <Task defaultOpen={false} className="w-full">
       <TaskTrigger title={title}>

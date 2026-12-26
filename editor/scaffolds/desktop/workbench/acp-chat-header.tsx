@@ -8,6 +8,7 @@ import {
   EllipsisVerticalIcon,
   EyeOffIcon,
   ExternalLinkIcon,
+  FolderIcon,
   GitForkIcon,
   HashIcon,
   SearchIcon,
@@ -36,8 +37,10 @@ import {
   DropdownMenuSubContent,
 } from "@app/ui/components/dropdown-menu";
 import { Input } from "@app/ui/components/input";
+import { WorkspaceMention } from "@/kits/composer/workspace-mention";
 import type { AcpView } from "@/lib/agent-chat/acp-contract";
 import { AcpChatController } from "./acp-chat-controller";
+import { ChatActivityIndicators } from "./chat-activity-indicators";
 import { ChatListHeader, ChatTitleInput, selectAll } from "./chat-list-header";
 
 type Row = AcpView["chats"][number];
@@ -46,14 +49,14 @@ type Edit = { kind: "rename" | "delete"; row: Row };
 export function AcpChatHeader({
   controller,
   view,
-  disabled,
+  readOnly,
   focusComposer,
   onFind,
   popOut,
 }: {
   controller: AcpChatController;
   view: AcpView;
-  disabled: boolean;
+  readOnly: boolean;
   focusComposer: () => void;
   onFind?: () => void;
   popOut?: { open: () => void; disabled: boolean; moving: boolean };
@@ -67,7 +70,16 @@ export function AcpChatHeader({
   const [title, setTitle] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const rows = useMemo(
-    () => new Map(chats.map((chat) => [chat.id, chat])),
+    () =>
+      new Map(
+        chats.map((chat) => [
+          chat.id,
+          {
+            ...chat,
+            title: WorkspaceMention.previewText(chat.title),
+          },
+        ])
+      ),
     [chats]
   );
   const current = rows.get(chatId);
@@ -98,7 +110,7 @@ export function AcpChatHeader({
     setEditing({ kind, row });
   }
   function save() {
-    if (!editing || disabled) return;
+    if (!editing || readOnly) return;
     const id = editing.row.id;
     if (editing.kind === "delete") void dispatch({ type: "delete", id });
     else if (title.trim() !== editing.row.title)
@@ -107,6 +119,54 @@ export function AcpChatHeader({
   }
   function cancel() {
     setEditing(undefined);
+  }
+
+  async function showChat(id: string) {
+    if (await dispatch({ type: "open", id }))
+      requestAnimationFrame(focusComposer);
+    else toast.error("Couldn't open this chat.");
+  }
+
+  async function restore(id: string, replacement?: string) {
+    if (!(await dispatch({ type: "restore", id }))) {
+      toast.error("Couldn't unarchive this chat.");
+      return;
+    }
+    toast("Chat unarchived", {
+      id: `archive-${id}`,
+      icon: <ArchiveRestoreIcon aria-hidden className="size-4" />,
+    });
+    // Undo can outlive the draft that archiving opened. Never navigate away
+    // from a different chat or a draft the user has started editing.
+    const latest = controller.read().view;
+    if (
+      replacement &&
+      latest?.chatId === replacement &&
+      latest.agent === agent &&
+      !latest.draft &&
+      !latest.messages.length
+    )
+      await showChat(id);
+  }
+
+  async function archive(id: string) {
+    if (!(await dispatch({ type: "archive", id }))) return;
+    let replacement: string | undefined;
+    if (
+      id === chatId &&
+      controller.read().view?.chatId === id &&
+      (await dispatch({ type: "new", agent }))
+    ) {
+      replacement = controller.read().view?.chatId;
+      requestAnimationFrame(focusComposer);
+    }
+    toast("Chat archived", {
+      id: `archive-${id}`,
+      icon: <ArchiveIcon aria-hidden className="size-4" />,
+      cancel: { label: "View", onClick: () => void showChat(id) },
+      actionButtonStyle: { marginInlineStart: 0 },
+      action: { label: "Undo", onClick: () => void restore(id, replacement) },
+    });
   }
 
   function actions(row: Row, afterClose: (action: () => void) => void) {
@@ -127,12 +187,16 @@ export function AcpChatHeader({
           </>
         )}
         <DropdownMenuItem
+          disabled={readOnly}
           onSelect={() => afterClose(() => begin("rename", row))}
         >
           <PencilIcon aria-hidden />
           Rename
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void list.markChatUnread(id)}>
+        <DropdownMenuItem
+          disabled={readOnly}
+          onSelect={() => void list.markChatUnread(id)}
+        >
           <EyeOffIcon aria-hidden />
           Mark as unread
         </DropdownMenuItem>
@@ -140,6 +204,7 @@ export function AcpChatHeader({
         {id === chatId && AcpChatController.canFork(view) && (
           <>
             <DropdownMenuItem
+              disabled={readOnly}
               onSelect={() => void dispatch({ type: "fork", chatId })}
             >
               <GitForkIcon aria-hidden />
@@ -150,6 +215,7 @@ export function AcpChatHeader({
         )}
         {id === chatId && view.parentChatId && rows.has(view.parentChatId) && (
           <DropdownMenuItem
+            disabled={readOnly}
             onSelect={() =>
               void dispatch({ type: "open", id: view.parentChatId! })
             }
@@ -164,7 +230,10 @@ export function AcpChatHeader({
             Copy
           </DropdownMenuSubTrigger>
           <DropdownMenuPortal>
-            <DropdownMenuSubContent sideOffset={8}>
+            <DropdownMenuSubContent
+              sideOffset={8}
+              className="w-max max-w-(--radix-dropdown-menu-content-available-width)"
+            >
               <DropdownMenuItem
                 onSelect={() =>
                   void navigator.clipboard.writeText(id).then(
@@ -176,28 +245,42 @@ export function AcpChatHeader({
                 <HashIcon aria-hidden />
                 Copy chat ID
               </DropdownMenuItem>
+              {controller.canCopyWorkingDirectory && (
+                <DropdownMenuItem
+                  onSelect={() =>
+                    void controller.copyWorkingDirectory().then(
+                      () => toast.success("Working directory copied"),
+                      () => toast.error("Couldn't copy to the clipboard.")
+                    )
+                  }
+                >
+                  <FolderIcon aria-hidden />
+                  Copy working directory
+                </DropdownMenuItem>
+              )}
             </DropdownMenuSubContent>
           </DropdownMenuPortal>
         </DropdownMenuSub>
         <DropdownMenuSeparator />
         {row.archived ? (
           <DropdownMenuItem
-            onSelect={() => void dispatch({ type: "restore", id })}
+            disabled={readOnly}
+            onSelect={() => void restore(id)}
           >
             <ArchiveRestoreIcon aria-hidden />
             Unarchive
           </DropdownMenuItem>
         ) : (
           <DropdownMenuItem
-            disabled={uncertain}
-            onSelect={() => void dispatch({ type: "archive", id })}
+            disabled={readOnly || uncertain}
+            onSelect={() => afterClose(() => void archive(id))}
           >
             <ArchiveIcon aria-hidden />
             Archive
           </DropdownMenuItem>
         )}
         <DropdownMenuItem
-          disabled={uncertain}
+          disabled={readOnly || uncertain}
           onSelect={() => afterClose(() => begin("delete", row))}
         >
           <Trash2Icon aria-hidden />
@@ -217,13 +300,13 @@ export function AcpChatHeader({
         sessions: visible.map((row) => row.id),
         selected: chatId,
         hasUnreadChats: chats.some((chat) => !chat.archived && chat.unread),
-        profileBusy: disabled,
       }}
       activityFor={(id) => ({
         running: id === chatId && AcpChatController.busy(view),
         inputNeeded: id === chatId && view.permissions.length > 0,
       })}
-      disabled={disabled || !!editing}
+      disabled={!!editing}
+      readOnly={readOnly}
       onChatSelected={focusComposer}
       renderOptions={(id, afterClose) => {
         const row = rows.get(id);
@@ -248,7 +331,7 @@ export function AcpChatHeader({
           inputRef={titleInput}
           focusOnMount
           value={title}
-          disabled={disabled}
+          disabled={readOnly}
           onChange={setTitle}
           onCommit={save}
           onCancel={cancel}
@@ -258,13 +341,17 @@ export function AcpChatHeader({
           className="min-w-0 flex-1 truncate text-muted-foreground"
           title={activeTitle}
           onDoubleClick={() => {
-            if (current?.title && !disabled) begin("rename", current);
+            if (current?.title && !readOnly) begin("rename", current);
           }}
         >
           {activeTitle}
           {current?.archived && " · Archived"}
         </span>
       )}
+      <ChatActivityIndicators
+        running={false}
+        inputNeeded={view.permissions.length > 0}
+      />
       {popOut && !editing && (
         <Button
           type="button"
@@ -286,7 +373,6 @@ export function AcpChatHeader({
               type="button"
               variant="ghost"
               size="icon-xs"
-              disabled={disabled}
               aria-label="Chat options"
               title="Chat options"
             >
@@ -372,7 +458,7 @@ export function AcpChatHeader({
                 <Button
                   type="submit"
                   variant={deleting ? "destructive" : "default"}
-                  disabled={disabled}
+                  disabled={readOnly}
                 >
                   {deleting ? "Delete local chat" : "Rename"}
                 </Button>
