@@ -38,7 +38,8 @@ const session = methods.agent.session;
 const disconnected = "The local agent disconnected. Reconnect to continue.";
 
 // Only locally authored explanations may cross into the renderer.
-class ClientError extends Error {}
+export class ClientError extends Error {}
+export class LoginRequired extends ClientError {}
 
 function validId(value: unknown): value is string {
   return (
@@ -312,7 +313,7 @@ export class AcpClient {
     ) {
       const login =
         this.agent === "codex" ? "codex login" : "claude auth login";
-      return new ClientError(
+      return new LoginRequired(
         "Sign in with " + login + " in a terminal, then reconnect."
       );
     }
