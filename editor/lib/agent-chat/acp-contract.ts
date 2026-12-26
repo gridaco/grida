@@ -23,7 +23,14 @@ export type AcpMessage = {
 export type AcpView = {
   workspace: string;
   agents: { agent: AcpAgent; available: boolean; reason?: string }[];
-  chats: { id: string; agent: AcpAgent; title: string }[];
+  chats: {
+    id: string;
+    agent: AcpAgent;
+    title: string;
+    updatedAtMs?: number;
+    archived?: boolean;
+    unread?: boolean;
+  }[];
   chatId: string;
   agent: AcpAgent;
   draft: string;
@@ -36,6 +43,8 @@ export type AcpView = {
 export type AcpAction =
   | { type: "new" | "select"; agent: AcpAgent }
   | { type: "open" | "model"; id: string }
+  | { type: "rename"; id: string; title: string }
+  | { type: "archive" | "restore" | "unread" | "delete"; id: string }
   | { type: "draft" | "send"; text: string; chatId: string }
   | { type: "answer"; id: string; option: string }
   | { type: "stop" | "refresh" };

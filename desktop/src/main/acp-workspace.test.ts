@@ -1,4 +1,10 @@
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -517,5 +523,209 @@ describe("AcpWorkspace", () => {
       messages: [],
     });
     expect(w.view().error).toMatch(/previous agent/);
+  });
+});
+
+describe("AcpWorkspace local chat list", () => {
+  it("keeps existing drafts and named empty chats, reusing only an unused chat on New", async () => {
+    const { w, open, launch } = fixture();
+    const initial = w.view().chatId;
+    await w.dispatch({ type: "new", agent: "claude" });
+    expect(w.view()).toMatchObject({ chatId: initial, agent: "claude" });
+    await draft(w, "unfinished");
+    await w.dispatch({ type: "new", agent: "codex" });
+    const named = w.view().chatId;
+    await w.dispatch({ type: "rename", id: named, title: " Future project " });
+    await w.dispatch({ type: "new", agent: "codex" });
+    const unused = w.view().chatId;
+    await w.dispatch({ type: "new", agent: "codex" });
+    expect(w.view().chatId).toBe(unused);
+    expect(w.view().chats).toHaveLength(3);
+    await w.dispatch({ type: "open", id: initial });
+    expect(w.view().draft).toBe("unfinished");
+    await w.dispatch({ type: "new", agent: "claude" });
+    expect(w.view()).toMatchObject({
+      chatId: unused,
+      agent: "claude",
+      draft: "",
+    });
+    await w.close();
+    const restored = open();
+    expect(restored.view().chats).toEqual(w.view().chats);
+    await restored.dispatch({ type: "open", id: initial });
+    expect(restored.view().draft).toBe("unfinished");
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("persists title, archive and unread locally without disconnecting or moving the selected chat", async () => {
+    const { w, open } = fixture();
+    const id = w.view().chatId;
+    const peer = agent();
+    await send(w, "First   question");
+    const time = w.view().chats[0].updatedAtMs;
+    await w.dispatch({
+      type: "rename",
+      id,
+      title: "   " + "🎨".repeat(260) + "  ",
+    });
+    await w.dispatch({ type: "archive", id });
+    await w.dispatch({ type: "unread", id });
+    expect(w.view().chatId).toBe(id);
+    expect(w.view().chats[0]).toMatchObject({
+      title: "🎨".repeat(256),
+      archived: true,
+      unread: true,
+      updatedAtMs: time,
+    });
+    expect(peer.close).not.toHaveBeenCalled();
+    expect(peer.prompt).toHaveBeenCalledOnce();
+    await w.close();
+    const restored = open();
+    expect(restored.view().chats).toEqual(w.view().chats);
+    await restored.dispatch({ type: "open", id });
+    expect(restored.view().chats[0]).toMatchObject({
+      unread: false,
+      archived: true,
+    });
+    await restored.dispatch({ type: "restore", id });
+    await restored.dispatch({ type: "rename", id, title: "  " });
+    expect(restored.view().chats[0]).toMatchObject({
+      title: "First question",
+      archived: false,
+      updatedAtMs: time,
+    });
+  });
+
+  it("sorts by draft and turn activity independently of navigation or metadata, leaving legacy chats undated", async () => {
+    const { host, open } = fixture();
+    const file = host.file + ".legacy";
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        chats: [{ id: "legacy", agent: "codex", draft: "old", messages: [] }],
+      }),
+      { mode: 0o600 }
+    );
+    const w = open(file);
+    await w.dispatch({ type: "rename", id: "legacy", title: "Older" });
+    expect(w.view().chats[0].updatedAtMs).toBeUndefined();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+    onTestFinished(() => {
+      clock.mockRestore();
+    });
+    await w.dispatch({ type: "new", agent: "codex" });
+    const first = w.view().chatId;
+    await draft(w, "draft");
+    clock.mockReturnValue(2000);
+    await w.dispatch({ type: "new", agent: "claude" });
+    const second = w.view().chatId;
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "reply");
+    expect(w.view().chats[0].updatedAtMs).toBe(2000);
+    clock.mockReturnValue(3000);
+    turn.resolve("completed");
+    await setImmediate();
+    clock.mockReturnValue(4000);
+    await w.dispatch({ type: "unread", id: first });
+    await w.dispatch({ type: "open", id: first });
+    expect(w.view().chatId).toBe(first);
+    expect(w.view().chats.map((c) => [c.id, c.updatedAtMs])).toEqual([
+      [second, 3000],
+      [first, 1000],
+      ["legacy", undefined],
+    ]);
+    expect(w.view().chats[1].unread).toBe(false);
+    await draft(w, "updated draft");
+    expect(w.view().chats[0]).toMatchObject({ id: first, updatedAtMs: 4000 });
+    await w.close();
+    expect(open(file).view().chats).toEqual(w.view().chats);
+  });
+
+  it("deletes only the requested local record and keeps the current draft or selects an unarchived replacement", async () => {
+    const { w, launch, open } = fixture();
+    const old = w.view().chatId;
+    await draft(w, "old");
+    await w.dispatch({ type: "new", agent: "claude" });
+    const keep = w.view().chatId;
+    await draft(w, "keep this");
+    await w.dispatch({ type: "archive", id: old });
+    await w.dispatch({ type: "new", agent: "codex" });
+    const active = w.view().chatId;
+    const peer = agent();
+    await send(w, "sent");
+    await w.dispatch({ type: "rename", id: keep, title: "Updated" });
+    await w.dispatch({ type: "delete", id: old });
+    expect(w.view().chatId).toBe(active);
+    expect(peer.close).not.toHaveBeenCalled();
+    await w.dispatch({ type: "delete", id: active });
+    expect(peer.close).toHaveBeenCalledOnce();
+    expect(w.view()).toMatchObject({
+      chatId: keep,
+      draft: "keep this",
+      chats: [{ id: keep, title: "Updated" }],
+    });
+    await w.close();
+    const restored = open();
+    expect(restored.view().chats).toEqual(w.view().chats);
+    await restored.dispatch({ type: "delete", id: keep });
+    expect(restored.view().chatId).not.toBe(keep);
+    expect(restored.view()).toMatchObject({
+      agent: "claude",
+      draft: "",
+      messages: [],
+      chats: [{ title: "" }],
+    });
+    await expect(restored.dispatch({ type: "open", id: old })).rejects.toThrow(
+      "Unknown chat"
+    );
+    expect(launch).toHaveBeenCalledOnce();
+    expect(peer.prompt).toHaveBeenCalledOnce();
+  });
+
+  it("does not hide or discard unresolved work, even after a switch", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    const id = w.view().chatId;
+    await send(w, "try");
+    await expect(w.dispatch({ type: "delete", id })).rejects.toThrow(
+      "Agent busy"
+    );
+    turn.reject(new Error("peer lost"));
+    await setImmediate();
+    expect(w.view().status).toBe("uncertain");
+    await expect(w.dispatch({ type: "archive", id })).rejects.toThrow(
+      "Keep this chat"
+    );
+    await w.dispatch({ type: "new", agent: "claude" });
+    await expect(w.dispatch({ type: "delete", id })).rejects.toThrow(
+      "Keep this chat"
+    );
+    await w.dispatch({ type: "open", id });
+    expect(w.view().status).toBe("uncertain");
+  });
+
+  it("keeps the selected chat, title and draft if the changed list cannot be saved", async () => {
+    const { host, open } = fixture();
+    const w = open(join(host.file, "missing", "history.json"));
+    await draft(w, "unsaved");
+    const { chatId: id, chats } = w.view();
+    await expect(
+      w.dispatch({ type: "rename", id, title: "Another" })
+    ).rejects.toThrow("Could not save");
+    await expect(w.dispatch({ type: "delete", id })).rejects.toThrow(
+      "Could not save"
+    );
+    await expect(w.dispatch({ type: "new", agent: "claude" })).rejects.toThrow(
+      "Could not save"
+    );
+    expect(w.view()).toMatchObject({
+      chatId: id,
+      chats,
+      draft: "unsaved",
+      error: expect.stringMatching(/save/),
+    });
   });
 });

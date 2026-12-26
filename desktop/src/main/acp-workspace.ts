@@ -18,6 +18,10 @@ type Chat = {
   messages: AcpMessage[];
   peer?: string;
   outstanding?: boolean;
+  title?: string;
+  updatedAtMs?: number;
+  archived?: boolean;
+  unread?: boolean;
 };
 type Host = {
   root: string;
@@ -29,6 +33,22 @@ type Host = {
 };
 
 const limit = 16 * 1024 * 1024;
+const saveFailure =
+  "Could not save local history. Check available storage before continuing.";
+
+function recentFirst(a: Chat, b: Chat) {
+  return (b.updatedAtMs ?? -1) - (a.updatedAtMs ?? -1);
+}
+
+function reusable(chat: Chat) {
+  return (
+    !chat.archived &&
+    !chat.title &&
+    !chat.draft &&
+    !chat.outstanding &&
+    !chat.messages.length
+  );
+}
 function blank(agent: AcpAgent): Chat {
   return { id: randomUUID(), agent, draft: "", messages: [] };
 }
@@ -69,10 +89,20 @@ function load(file: string): Chat[] {
         agentName(c.agent) &&
         typeof c.id === "string" &&
         typeof c.draft === "string" &&
+        (c.title === undefined ||
+          (typeof c.title === "string" && Array.from(c.title).length <= 256)) &&
+        (c.updatedAtMs === undefined ||
+          (Number.isSafeInteger(c.updatedAtMs) &&
+            c.updatedAtMs >= 0 &&
+            c.updatedAtMs <= 8.64e15)) &&
+        (c.archived === undefined || typeof c.archived === "boolean") &&
+        (c.unread === undefined || typeof c.unread === "boolean") &&
+        (c.outstanding === undefined || typeof c.outstanding === "boolean") &&
         (c.peer === undefined || typeof c.peer === "string") &&
         Array.isArray(c.messages) &&
         c.messages.every(validMessage)
-    )
+    ) ||
+    new Set(data.chats.map((chat: Chat) => chat.id)).size !== data.chats.length
   )
     throw new Error("Cannot read local chats");
   return data.chats;
@@ -80,7 +110,8 @@ function load(file: string): Chat[] {
 
 /** Private to the development harness. Each instance has one workspace grant and one active chat. */
 export class AcpWorkspace {
-  private readonly chats: Chat[];
+  // Storage keeps the active chat first. Sidebar ordering is independent.
+  private chats: Chat[];
   private agents: AcpView["agents"];
   private readonly installations = new Map<AcpAgent, AcpInstall>();
   private connection?: ReturnType<typeof AcpProcess.launch>;
@@ -136,13 +167,18 @@ export class AcpWorkspace {
       agent,
       draft,
       messages,
-      chats: this.chats.map((c) => ({
+      chats: this.chats.toSorted(recentFirst).map((c) => ({
         id: c.id,
         agent: c.agent,
-        title: (c.messages[0]?.text || c.draft)
-          .trim()
-          .replace(/\s+/g, " ")
-          .slice(0, 70),
+        updatedAtMs: c.updatedAtMs,
+        archived: c.archived,
+        unread: c.unread,
+        title:
+          c.title ??
+          (c.messages[0]?.text || c.draft)
+            .trim()
+            .replace(/\s+/g, " ")
+            .slice(0, 70),
       })),
       agents: this.agents,
       status: this.status,
@@ -161,23 +197,52 @@ export class AcpWorkspace {
     this.timer = undefined;
     this.host.publish(this.view());
   }
-  private save() {
+  private save(chats = this.chats) {
     clearTimeout(this.saving);
     this.saving = undefined;
     const temp = this.host.file + "." + randomUUID();
     try {
-      const text = JSON.stringify({ version: 1, chats: this.chats });
+      const text = JSON.stringify({ version: 1, chats });
       if (Buffer.byteLength(text) > limit)
         throw new Error("Local history full");
       writeFileSync(temp, text, { flag: "wx", mode: 0o600, flush: true });
       renameSync(temp, this.host.file);
+      if (this.error === saveFailure) this.error = undefined;
       return true;
     } catch {
-      this.error =
-        "Could not save local history. Check available storage before continuing.";
+      this.error = saveFailure;
       return false;
     }
   }
+  // Never withdraw a live session or discard a draft before the replacement
+  // list is committed. Local list actions do not alter the agent's own history.
+  private commitList(next: Chat[]) {
+    if (!this.save(next)) {
+      this.publish();
+      throw new ClientError(saveFailure);
+    }
+    const previous = this.chat;
+    this.chats = next;
+    if (
+      previous.id !== this.chat.id ||
+      previous.agent !== this.chat.agent ||
+      previous.peer !== this.chat.peer
+    ) {
+      this.generation++;
+      this.disconnect();
+      this.status = this.chat.outstanding ? "uncertain" : "idle";
+      this.error = undefined;
+    }
+    this.publish();
+  }
+
+  private activate(chat: Chat, chats = this.chats) {
+    this.commitList([
+      { ...chat, unread: false },
+      ...chats.filter((c) => c.id !== chat.id),
+    ]);
+  }
+
   private disconnect() {
     const previous = this.connection;
     this.connection = undefined;
@@ -236,7 +301,10 @@ export class AcpWorkspace {
         throw new Error("Invalid draft");
       if (action.type === "draft") {
         if (this.status === "connecting") throw new Error("Already sending");
+        if (chat.draft === action.text) return;
         chat.draft = action.text;
+        if (chat.draft.trim()) chat.updatedAtMs = Date.now();
+        this.publish(false);
         this.saving ??= setTimeout(() => {
           if (!this.save()) this.publish();
         }, 150);
@@ -312,29 +380,64 @@ export class AcpWorkspace {
       case "select":
         if (!agentName(action.agent) || chat.messages.length)
           throw new Error("Start a new chat");
-        chat.agent = action.agent;
-        chat.peer = undefined;
-        break;
-      case "open": {
-        const index = this.chats.findIndex((c) => c.id === action.id);
-        if (index < 0) throw new Error("Unknown chat");
-        if (!index) return;
-        this.chats.unshift(...this.chats.splice(index, 1));
-        break;
-      }
-      case "new":
+        this.activate({ ...chat, agent: action.agent, peer: undefined });
+        return;
+      case "new": {
         if (!agentName(action.agent)) throw new Error("Unknown agent");
-        this.chats.unshift(blank(action.agent));
-        break;
+        const empty = this.chats.find(reusable);
+        this.activate(
+          empty
+            ? { ...empty, agent: action.agent, peer: undefined }
+            : blank(action.agent)
+        );
+        return;
+      }
+      case "open":
+      case "rename":
+      case "archive":
+      case "restore":
+      case "unread":
+      case "delete": {
+        const row = this.chats.find((c) => c.id === action.id);
+        if (!row) throw new Error("Unknown chat");
+        if (action.type === "open") {
+          if (row !== chat || row.unread) this.activate(row);
+          return;
+        }
+        if (
+          row.outstanding &&
+          (action.type === "delete" || action.type === "archive")
+        )
+          throw new ClientError(
+            "Keep this chat until the agent's result is confirmed."
+          );
+        if (action.type === "delete") {
+          const remaining = this.chats.filter((c) => c !== row);
+          if (chat !== row) this.commitList(remaining);
+          else {
+            const next = remaining
+              .filter((c) => !c.archived)
+              .sort(recentFirst)[0];
+            this.activate(next ?? blank(chat.agent), remaining);
+          }
+          return;
+        }
+        const updated = { ...row };
+        if (action.type === "rename") {
+          if (typeof action.title !== "string")
+            throw new Error("Invalid chat title");
+          updated.title =
+            Array.from(action.title.trim().slice(0, 512))
+              .slice(0, 256)
+              .join("") || undefined;
+        } else if (action.type === "unread") updated.unread = true;
+        else updated.archived = action.type === "archive";
+        this.commitList(this.chats.map((c) => (c === row ? updated : c)));
+        return;
+      }
       default:
         throw new Error("Unsupported action");
     }
-    this.generation++;
-    this.disconnect();
-    this.status = this.chat.outstanding ? "uncertain" : "idle";
-    this.error = undefined;
-    this.save();
-    this.publish();
   }
 
   private async send(chat: Chat, text: string, revision: number) {
@@ -372,6 +475,9 @@ export class AcpWorkspace {
       // Record the handoff before sending. An unfinished dispatch can only
       // be inspected after restart. Never repeat it as part of recovery.
       chat.outstanding = true;
+      const { updatedAtMs, unread } = chat;
+      chat.updatedAtMs = Date.now();
+      chat.unread = false;
       chat.draft = "";
       chat.messages.push(
         { id: randomUUID(), role: "user", text, tools: [] },
@@ -379,6 +485,8 @@ export class AcpWorkspace {
       );
       if (!this.save()) {
         chat.messages.splice(-2);
+        chat.updatedAtMs = updatedAtMs;
+        chat.unread = unread;
         chat.draft = text;
         chat.outstanding = false;
         return;
@@ -388,6 +496,7 @@ export class AcpWorkspace {
       const outcome = await this.connection.client.prompt(text);
       if (!current()) return;
       chat.outstanding = false;
+      chat.updatedAtMs = Date.now();
       if (outcome === "cancelled") {
         const last = chat.messages.at(-1)!;
         last.text += "\n\n_Stopped._";
