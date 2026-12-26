@@ -99,7 +99,10 @@ function collaboration(currentValue: string) {
 
 // Exercise the SDK and NDJSON framing over real byte streams without touching
 // a CLI installation or using the user's account.
-function peer(agent: "claude" | "codex" = "codex") {
+function peer(
+  agent: "claude" | "codex" = "codex",
+  beforeSession?: () => Promise<void>
+) {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const stderr = new PassThrough();
@@ -117,7 +120,12 @@ function peer(agent: "claude" | "codex" = "codex") {
     stdio,
   });
   const events: AcpClientEvent[] = [];
-  const client = new AcpClient(child, agent, (event) => events.push(event));
+  const client = new AcpClient(
+    child,
+    agent,
+    (event) => events.push(event),
+    beforeSession
+  );
   clients.add(client);
   const lines = createInterface({ input: stdin })[Symbol.asyncIterator]();
   const read = async () =>
@@ -221,6 +229,28 @@ function text(value: string) {
 }
 
 describe("AcpClient", () => {
+  it("waits for signature verification before opening a session and honors cancellation", async () => {
+    const check = Promise.withResolvers<void>();
+    const p = peer("claude", () => check.promise);
+    const write = vi.spyOn(p.child.stdin, "write");
+    const startup = p.client.start(cwd);
+    await Promise.resolve();
+    expect(write).not.toHaveBeenCalled();
+    p.client.dispose();
+    check.resolve();
+    await expect(startup).rejects.toThrow("The local agent disconnected");
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unverified executable before protocol initialization", async () => {
+    const p = peer("claude", async () => {
+      throw new Error("Signature rejected");
+    });
+    const write = vi.spyOn(p.child.stdin, "write");
+    await expect(p.client.start(cwd)).rejects.toThrow("Signature rejected");
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it.each(["codex", "claude"] as const)(
     "reads %s account usage alongside preview without starting a session",
     async (name) => {
@@ -375,7 +405,22 @@ describe("AcpClient", () => {
       const request = await p.read();
       expect(request.method).toBe("session/options");
       expect(request.params).toEqual(
-        name === "claude" ? { cwd, sessionId } : { cwd }
+        name === "claude"
+          ? {
+              cwd,
+              sessionId,
+              _meta: {
+                claudeCode: {
+                  options: {
+                    allowDangerouslySkipPermissions: false,
+                    strictMcpConfig: true,
+                    settingSources: [],
+                    extraArgs: { restricted: null },
+                  },
+                },
+              },
+            }
+          : { cwd }
       );
       p.send({
         id: request.id,
@@ -1294,6 +1339,21 @@ describe("AcpClient", () => {
         cwd,
         mcpServers: [],
         cursorId: "opaque",
+        ...(agent === "claude"
+          ? {
+              _meta: {
+                claudeCode: {
+                  options: {
+                    allowDangerouslySkipPermissions: false,
+                    strictMcpConfig: true,
+                    settingSources: [],
+                    extraArgs: { restricted: null },
+                    persistSession: false,
+                  },
+                },
+              },
+            }
+          : {}),
       });
       p.send({ id: request.id, result: { sessionId: "new-chat" } });
       await expect(branch).resolves.toBe("new-chat");
@@ -1710,7 +1770,7 @@ describe("AcpClient", () => {
     ["codex", "Sign in with codex login in a terminal, then reconnect."],
     [
       "claude",
-      "Claude couldn’t use your sign-in. This build can’t access macOS Keychain.",
+      "Claude couldn’t use your sign-in. Check your Claude account in Terminal.",
     ],
   ] as const)(
     "explains %s auth refusals without forwarding details or assuming a missing Keychain login",

@@ -1098,7 +1098,9 @@ actions.
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-004 .` to enumerate.
 
 - The opt-in development harness binds the [active chat window](desktop/scripts/acp-chat-windows.ts),
-  [workspace and turn](desktop/src/main/acp-workspace.ts), [sandboxed local process](desktop/src/main/acp-process.ts),
+  [workspace and turn](desktop/src/main/acp-workspace.ts), [sandboxed adapters](desktop/src/main/acp-process.ts),
+  [Claude session launcher](desktop/src/main/acp-claude-session.ts),
+  [SDK session transport](desktop/scripts/acp-claude-sdk.ts),
   [private tool registration](desktop/src/main/acp-mcp.ts),
   [Desktop tool grants](desktop/src/main/acp-desktop-tools.ts) and
   [current editor frame](desktop/src/main/acp-selection-host.ts). Only the project
@@ -1106,6 +1108,18 @@ actions.
   request. Main rechecks the chat frame and workspace before copying its
   directory to the clipboard. The external CLI retains its own sign-in and
   network policy. Both adapters discover tools over their private ACP connection.
+  On macOS the adapter, its probes and Codex run under the project profile.
+  For a live Claude session, Main verifies the native executable against
+  Anthropic's signing identity, rechecks the installation and project, then
+  starts it separately in Claude's restricted mode. The signed CLI handles
+  its own Keychain login. Grida never reads credentials or grants the
+  adapter access to Keychain files. The private session pipe carries
+  validated session identifiers, settings and SDK traffic. The launcher
+  fixes the working directory, command, environment and tools. Shell tools,
+  permission bypass and external MCP configurations are disabled. This
+  relies on Claude's file restrictions for the signed process. The
+  [launch and control tests](desktop/src/main/acp-claude-session.test.ts)
+  cover rejected executables, unexpected controls and session mismatches.
   This entry point stays outside the packaged app.
 - The private [chat protocol](crates/grida-agent/src/acp/extensions/chats.rs)
   binds [workspace access](crates/grida-agent/src/host/chats.rs),

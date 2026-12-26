@@ -54,6 +54,7 @@ export async function buildAcpAdapters() {
   // Codex publishes a self-contained module. Claude publishes a JS tree
   // with dependencies that use require() for Node builtins.
   await copyFile(join(codex, "dist/index.js"), join(output, "codex.mjs"));
+  let wrapped = false;
   const { metafile } = await build({
     absWorkingDir: desktop,
     entryPoints: [join(claude, "dist/index.js")],
@@ -63,10 +64,26 @@ export async function buildAcpAdapters() {
     format: "esm",
     bundle: true,
     metafile: true,
+    plugins: [
+      {
+        name: "claude-session-process",
+        setup(builder) {
+          builder.onResolve(
+            { filter: /^@anthropic-ai\/claude-agent-sdk$/ },
+            ({ importer }) => {
+              if (!importer.endsWith("/dist/v1/acp-agent.js")) return;
+              wrapped = true;
+              return { path: join(desktop, "scripts/acp-claude-sdk.ts") };
+            }
+          );
+        },
+      },
+    ],
     banner: {
       js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);',
     },
   });
+  assert(wrapped, "Expected the Claude session SDK entry");
   const packages = new Set([
     codex,
     ...Object.keys(metafile.inputs).map(packageDirectory).filter(Boolean),

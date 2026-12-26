@@ -956,7 +956,8 @@ export class AcpWorkspace {
             if (this.connection === owner) this.receive(event, revision);
           },
           undefined,
-          extensions
+          extensions,
+          { resumeId: chat.peer }
         );
       } catch (error) {
         extensions?.close();

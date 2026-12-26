@@ -1,4 +1,7 @@
-import { spawn } from "node:child_process";
+// GRIDA-SEC-004 — Bind local launches to verified installations and a project.
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { Duplex } from "node:stream";
+import { ClaudeSession } from "./acp-claude-session";
 import {
   accessSync,
   constants,
@@ -143,7 +146,8 @@ export namespace AcpProcess {
     workspace: string,
     onEvent: (event: AcpClientEvent) => void,
     executable = process.execPath,
-    extensions?: AcpExtensions.Grant
+    extensions?: AcpExtensions.Grant,
+    session?: { resumeId?: string }
   ) {
     const root = realpathSync.native(workspace);
     const current = discover(install.agent, bundle, root);
@@ -152,6 +156,12 @@ export namespace AcpProcess {
         "The installation changed before the agent started."
       );
     const { agent, cli, adapter } = current;
+    const signed =
+      agent === "claude" && session
+        ? lstatSync(root, { bigint: true })
+        : undefined;
+    const verification = signed ? new AbortController() : undefined;
+    let verifiedSession = false;
     const programs =
       extensions &&
       AcpExtensions.programs(extensions, realpathSync.native(bundle), root);
@@ -173,8 +183,8 @@ export namespace AcpProcess {
       ADAPTER: adapter,
       CONFIG: state + ".json",
     };
-    // Seatbelt applies to the adapter, CLI and all descendants. Use parameters
-    // so paths never become profile syntax. Never retry without this profile.
+    // Seatbelt covers the adapter and all descendants, including CLI probes.
+    // Live Claude queries use the separately verified restricted session below.
     const policy = [
       "(version 1)",
       "(allow default)",
@@ -234,7 +244,9 @@ export namespace AcpProcess {
       "/usr/bin/sandbox-exec",
       [...args, "-p", policy.join("\n"), runtime, adapter],
       {
-        stdio: ["pipe", "pipe", "pipe"],
+        stdio: signed
+          ? ["pipe", "pipe", "pipe", "pipe"]
+          : ["pipe", "pipe", "pipe"],
         cwd: root,
         detached: true,
         env: {
@@ -253,9 +265,38 @@ export namespace AcpProcess {
         },
       }
     );
-    const client = new AcpClient(child, agent, onEvent);
+    const stopClaude = signed
+      ? ClaudeSession.bind(child.stdio[3] as Duplex, {
+          cli,
+          root,
+          scratch,
+          resumeId: session?.resumeId,
+          current: () => {
+            if (!verifiedSession) return false;
+            const now = lstatSync(root, { bigint: true });
+            return (
+              now.dev === signed.dev &&
+              now.ino === signed.ino &&
+              realpathSync.native(root) === root &&
+              discover(agent, bundle, root)?.identity === current.identity
+            );
+          },
+        })
+      : undefined;
+    child.once("exit", () => stopClaude?.("SIGTERM"));
+    const client = new AcpClient(
+      child as ChildProcessWithoutNullStreams,
+      agent,
+      onEvent,
+      verification
+        ? async () => {
+            await ClaudeSession.verify(cli, verification.signal);
+            verifiedSession = !verification.signal.aborted;
+          }
+        : undefined
+    );
     let closing: Promise<boolean> | undefined;
-    const signal = (name: NodeJS.Signals | 0) => {
+    const signalAdapter = (name: NodeJS.Signals | 0) => {
       if (!child.pid) return false;
       try {
         process.kill(-child.pid, name);
@@ -264,7 +305,12 @@ export namespace AcpProcess {
         return (e as NodeJS.ErrnoException).code !== "ESRCH";
       }
     };
+    const signal = (name: NodeJS.Signals | 0) => {
+      const live = stopClaude?.(name);
+      return signalAdapter(name) || !!live;
+    };
     async function drain() {
+      verification?.abort();
       client.dispose();
       child.stdin.destroy();
       signal("SIGTERM");
