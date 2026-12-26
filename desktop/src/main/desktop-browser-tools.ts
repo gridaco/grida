@@ -19,6 +19,7 @@ import {
 } from "./browser-automation";
 import type {
   BrowserAutomationScope,
+  BrowserAutomationTarget,
   DesktopBrowserHost,
 } from "./browser-host";
 import type { FxViewer, FxViewerFileOutcome } from "./fx-viewer";
@@ -56,6 +57,14 @@ export type BrowserWorkbenchTab = Readonly<{
 
 export type DesktopBrowserToolLease = Readonly<{
   ready(): boolean;
+  /** A review can outlive its page, even when the destination has the same origin. */
+  reviewPage?(target: BrowserAutomationTarget):
+    | {
+        origin?: string;
+        current(): boolean;
+        release(): void;
+      }
+    | undefined;
   invoke(
     operation: string,
     args: unknown,
@@ -325,6 +334,37 @@ export class DesktopBrowserTools {
     const scope: BrowserAutomationScope = { id, sender, frame, live };
     return {
       ready: live,
+      reviewPage: (target) => {
+        if (!live()) return;
+        try {
+          const page = this.browser.resolveAutomationPage(scope, target);
+          const contents = page.contents();
+          const frame = contents?.mainFrame;
+          const url = page.snapshot().url;
+          const origin =
+            url && /^https?:/i.test(url) ? new URL(url).origin : undefined;
+          let changed = false;
+          const navigated = (event: { isMainFrame: boolean }) => {
+            if (event.isMainFrame) changed = true;
+          };
+          contents?.on("did-start-navigation", navigated);
+          return {
+            origin,
+            current: () =>
+              live() &&
+              !changed &&
+              page.current() &&
+              page.contents() === contents &&
+              (!contents ||
+                (!contents.isDestroyed() && contents.mainFrame === frame)) &&
+              page.snapshot().url === url,
+            release: () =>
+              contents?.removeListener("did-start-navigation", navigated),
+          };
+        } catch {
+          return;
+        }
+      },
       workbench: {
         tabs: () => (live() ? this.browserTabs(scope) : null),
         show: (target, focus) => {
