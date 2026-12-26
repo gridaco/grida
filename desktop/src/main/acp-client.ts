@@ -25,8 +25,16 @@ export type AcpClientEvent =
   | { type: "tool"; tool: AcpTool }
   | { type: "permission"; permission: AcpPermission }
   | { type: "permissionClosed"; id: string }
-  | { type: "models"; models: AcpModels }
+  | { type: "models"; models: AcpModels; effort?: AcpModels; speed?: AcpModels }
   | { type: "disconnected"; message: string };
+
+// Only these provider settings can be changed from Desktop. Categories alone
+// cannot identify the operation a peer will perform for a given config ID.
+const configIds = {
+  codex: { model: "model", effort: "reasoning_effort", speed: "fast-mode" },
+  claude: { model: "model", effort: "effort", speed: "fast" },
+} as const;
+type Picker = keyof (typeof configIds)[AcpAgent];
 
 type Review = {
   options: Set<string>;
@@ -50,12 +58,57 @@ function validId(value: unknown): value is string {
   );
 }
 
+function picker(
+  config: SessionConfigOption[],
+  id: string,
+  category: "model" | "thought_level" | "speed"
+): AcpModels | undefined {
+  const matches = config.filter((option) => option?.id === id);
+  const option = matches[0];
+  if (
+    matches.length !== 1 ||
+    option.type !== "select" ||
+    (option.category !== category &&
+      !(category === "model" && option.category == null)) ||
+    !validId(option.currentValue) ||
+    !Array.isArray(option.options) ||
+    option.options.length > 256
+  )
+    return;
+
+  // Responses, unlike notifications, can arrive without SDK schema validation.
+  const choices = new Map<string, string>();
+  for (const item of option.options) {
+    if (!item || typeof item !== "object") return;
+    const group = "group" in item ? item.options : [item];
+    if (!Array.isArray(group) || group.length + choices.size > 256) return;
+    for (const choice of group) {
+      if (
+        !validId(choice?.value) ||
+        !validId(choice.name) ||
+        choice.name.length > 256 ||
+        choices.has(choice.value) ||
+        (category === "speed" &&
+          choice.value !== "on" &&
+          choice.value !== "off")
+      )
+        return;
+      choices.set(choice.value, choice.name);
+    }
+  }
+  if (!choices.has(option.currentValue)) return;
+  return {
+    selected: option.currentValue,
+    options: Array.from(choices, ([id, name]) => ({ id, name })),
+  };
+}
+
 /** A single already-launched agent. Its owner manages process lifetime and workspace access. */
 export class AcpClient {
   private readonly connection: ClientConnection;
   private readonly reviews = new Map<string, Review>();
   private readonly tools = new Map<string, AcpTool>();
-  private model?: { configId: string; models: AcpModels };
+  private pickers: Partial<Record<Picker, AcpModels>> = {};
   private sessionId?: string;
   private started = false;
   private configuring = false;
@@ -258,18 +311,30 @@ export class AcpClient {
     }
   }
 
-  async setModel(id: string): Promise<void> {
+  setModel(id: string): Promise<void> {
+    return this.changePicker("model", id);
+  }
+
+  setEffort(id: string): Promise<void> {
+    return this.changePicker("effort", id);
+  }
+
+  setSpeed(id: string): Promise<void> {
+    return this.changePicker("speed", id);
+  }
+
+  private async changePicker(key: Picker, id: string): Promise<void> {
     const sessionId = this.idleSession();
-    const config = this.model;
-    if (!config?.models.options.some((option) => option.id === id)) {
-      throw new ClientError("That model is unavailable.");
+    const current = this.pickers[key];
+    if (!current?.options.some((option) => option.id === id)) {
+      throw new ClientError(`That ${key} is unavailable.`);
     }
-    if (config.models.selected === id) return;
+    if (current.selected === id) return;
     this.configuring = true;
     const timer = setTimeout(
       () =>
         this.disconnect(
-          "The model change timed out. Reconnect to check the active model."
+          `The ${key} change timed out. Reconnect to check the active setting.`
         ),
       15_000
     );
@@ -278,15 +343,16 @@ export class AcpClient {
         session.setConfigOption,
         {
           sessionId,
-          configId: config.configId,
+          configId: configIds[this.agent][key],
           value: id,
         }
       );
-      this.models(result.configOptions);
-      if (this.model?.models.selected !== id)
-        throw new ClientError("The agent did not confirm the selected model.");
+      if (this.closed) throw this.closed;
+      this.models(result?.configOptions);
+      if (this.pickers[key]?.selected !== id)
+        throw new ClientError(`The agent did not confirm the selected ${key}.`);
     } catch (error) {
-      throw this.failure(error, "The local agent could not switch models.");
+      throw this.failure(error, `The local agent could not change the ${key}.`);
     } finally {
       this.configuring = false;
       clearTimeout(timer);
@@ -388,50 +454,29 @@ export class AcpClient {
   }
 
   private models(options?: SessionConfigOption[] | null): void {
-    const previous = this.model;
-    this.model = undefined;
-    const model =
-      Array.isArray(options) &&
-      options.find(
-        (option) =>
-          option?.category === "model" ||
-          (option?.category == null && option?.id === "model")
-      );
+    // Every ACP config snapshot replaces all choices. A model switch can
+    // change the effort range or remove fast mode entirely.
+    const config =
+      Array.isArray(options) && options.length <= 256 ? options : [];
+    const ids = configIds[this.agent];
+    const model = picker(config, ids.model, "model");
+    const effort = picker(config, ids.effort, "thought_level");
+    const speed = picker(config, ids.speed, "speed");
+    const previous = this.pickers;
+    this.pickers = { model, effort, speed };
     if (
-      model &&
-      model.type === "select" &&
-      validId(model.id) &&
-      validId(model.currentValue) &&
-      Array.isArray(model.options)
+      model ||
+      effort ||
+      speed ||
+      previous.model ||
+      previous.effort ||
+      previous.speed
     ) {
-      const choices = model.options.flatMap((item) =>
-        "group" in item ? item.options : [item]
-      );
-      if (
-        choices.length &&
-        choices.length <= 256 &&
-        choices.every(
-          (item) =>
-            validId(item.value) &&
-            typeof item.name === "string" &&
-            item.name.length <= 256
-        ) &&
-        new Set(choices.map((item) => item.value)).size === choices.length &&
-        choices.some((item) => item.value === model.currentValue)
-      ) {
-        this.model = {
-          configId: model.id,
-          models: {
-            selected: model.currentValue,
-            options: choices.map(({ value, name }) => ({ id: value, name })),
-          },
-        };
-      }
-    }
-    if (this.model || previous) {
       this.onEvent({
         type: "models",
-        models: this.model?.models ?? { selected: "", options: [] },
+        models: model ?? { selected: "", options: [] },
+        ...(effort && { effort }),
+        ...(speed && { speed }),
       });
     }
   }

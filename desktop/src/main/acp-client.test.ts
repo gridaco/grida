@@ -19,7 +19,7 @@ afterEach(() => {
 function models(currentValue: string) {
   return [
     {
-      id: "provider-model",
+      id: "model",
       name: "Model",
       type: "select",
       category: "model",
@@ -36,6 +36,31 @@ function models(currentValue: string) {
       ],
     },
   ];
+}
+
+function effort(id: string, currentValue: string, levels = ["low", "high"]) {
+  return {
+    id,
+    name: "Effort",
+    type: "select",
+    category: "thought_level",
+    currentValue,
+    options: levels.map((value) => ({ value, name: value.toUpperCase() })),
+  };
+}
+
+function speed(id: string, currentValue: string) {
+  return {
+    id,
+    name: "Fast mode",
+    type: "select",
+    category: "speed",
+    currentValue,
+    options: [
+      { value: "off", name: "Off" },
+      { value: "on", name: "On" },
+    ],
+  };
 }
 
 // Exercise the SDK and NDJSON framing over real byte streams without touching
@@ -100,7 +125,7 @@ function peer(agent: "claude" | "codex" = "codex") {
       result: { protocolVersion: 1, agentCapabilities: { loadSession } },
     });
   }
-  async function start() {
+  async function start(configOptions: unknown[] = models("a")) {
     const connecting = client.start(cwd);
     await handshake();
     const create = await read();
@@ -108,7 +133,7 @@ function peer(agent: "claude" | "codex" = "codex") {
       method: "session/new",
       params: { cwd, mcpServers: [] },
     });
-    send({ id: create.id, result: { sessionId, configOptions: models("a") } });
+    send({ id: create.id, result: { sessionId, configOptions } });
     expect(await connecting).toBe(sessionId);
   }
   async function permission() {
@@ -223,7 +248,7 @@ describe("AcpClient", () => {
     const request = await p.read();
     expect(request).toMatchObject({
       method: "session/set_config_option",
-      params: { sessionId, configId: "provider-model", value: "b" },
+      params: { sessionId, configId: "model", value: "b" },
     });
     await expect(p.client.prompt("wait")).rejects.toThrow("busy");
     p.send({ id: request.id, result: { configOptions: models("b") } });
@@ -232,6 +257,190 @@ describe("AcpClient", () => {
       type: "models",
       models: { selected: "b" },
     });
+  });
+
+  it.each([
+    ["codex", "reasoning_effort", "fast-mode", "ultra"],
+    ["claude", "effort", "fast", "default"],
+  ] as const)(
+    "sets only offered %s effort and speed, waiting for confirmation",
+    async (agent, effortId, speedId, level) => {
+      const p = peer(agent);
+      const config = (e: string, s: string) => [
+        ...models("a"),
+        effort(effortId, e, ["low", level]),
+        speed(speedId, s),
+      ];
+      await p.start(config("low", "off"));
+      expect(p.events[0]).toMatchObject({
+        type: "models",
+        effort: {
+          selected: "low",
+          options: [
+            { id: "low", name: "LOW" },
+            { id: level, name: level.toUpperCase() },
+          ],
+        },
+        speed: {
+          selected: "off",
+          options: [
+            { id: "off", name: "Off" },
+            { id: "on", name: "On" },
+          ],
+        },
+      });
+      await expect(p.client.setEffort("medium")).rejects.toThrow("unavailable");
+      await expect(p.client.setSpeed("fast")).rejects.toThrow("unavailable");
+      await p.client.setSpeed("off");
+      const changing = p.client.setEffort(level);
+      const request = await p.read();
+      expect(request).toMatchObject({
+        method: "session/set_config_option",
+        params: { sessionId, configId: effortId, value: level },
+      });
+      await expect(p.client.setModel("b")).rejects.toThrow("busy");
+      await expect(p.client.setSpeed("on")).rejects.toThrow("busy");
+      expect(p.events).toHaveLength(1);
+      p.send({
+        id: request.id,
+        result: { configOptions: config(level, "off") },
+      });
+      await changing;
+      const enable = p.client.setSpeed("on");
+      const next = await p.read();
+      expect(next).toMatchObject({
+        method: "session/set_config_option",
+        params: { sessionId, configId: speedId, value: "on" },
+      });
+      p.send({ id: next.id, result: { configOptions: config(level, "on") } });
+      await enable;
+      expect(p.events.at(-1)).toMatchObject({
+        type: "models",
+        effort: { selected: level },
+        speed: { selected: "on" },
+      });
+    }
+  );
+
+  it("replaces all pickers on model change and current-session option updates", async () => {
+    const p = peer();
+    await p.start([
+      ...models("a"),
+      effort("reasoning_effort", "low"),
+      speed("fast-mode", "off"),
+    ]);
+    const change = p.client.setModel("b");
+    const request = await p.read();
+    const configOptions = [
+      ...models("b"),
+      effort("reasoning_effort", "medium", ["medium", "new-level"]),
+    ];
+    p.send({ id: request.id, result: { configOptions } });
+    await change;
+    expect(p.events.at(-1)).not.toHaveProperty("speed");
+    await expect(p.client.setSpeed("on")).rejects.toThrow("unavailable");
+    await expect(p.client.setEffort("low")).rejects.toThrow("unavailable");
+    const selection = p.client.setEffort("new-level");
+    const next = await p.read();
+    expect(next.params).toMatchObject({
+      configId: "reasoning_effort",
+      value: "new-level",
+    });
+    p.send({ id: next.id, result: { configOptions } });
+    await expect(selection).rejects.toThrow("did not confirm");
+    expect(p.events.at(-1)).toMatchObject({ effort: { selected: "medium" } });
+
+    p.update(
+      { sessionUpdate: "config_option_update", configOptions: models("a") },
+      "foreign"
+    );
+    p.update({
+      sessionUpdate: "config_option_update",
+      configOptions: [speed("fast-mode", "on")],
+    });
+    await vi.waitFor(() =>
+      expect(p.events.at(-1)).toEqual({
+        type: "models",
+        models: { selected: "", options: [] },
+        speed: {
+          selected: "on",
+          options: [
+            { id: "off", name: "Off" },
+            { id: "on", name: "On" },
+          ],
+        },
+      })
+    );
+    expect(p.events).toHaveLength(4);
+    await expect(p.client.setModel("a")).rejects.toThrow("unavailable");
+    await expect(p.client.setEffort("new-level")).rejects.toThrow(
+      "unavailable"
+    );
+  });
+
+  it("keeps unrelated modes, permissions, model configuration and other adapters' ids off the wire", async () => {
+    const p = peer();
+    await p.start([
+      { ...models("a")[0], id: "permissions" },
+      { ...models("a")[0], category: "mode" },
+      { ...effort("reasoning_effort", "low"), category: "model_config" },
+      effort("effort", "low"),
+      speed("fast", "off"),
+      { ...speed("fast-mode", "off"), category: "mode" },
+    ]);
+    expect(p.events).toEqual([]);
+    await expect(p.client.setModel("b")).rejects.toThrow("unavailable");
+    await expect(p.client.setEffort("high")).rejects.toThrow("unavailable");
+    await expect(p.client.setSpeed("on")).rejects.toThrow("unavailable");
+  });
+
+  it("ignores malformed, duplicated and ambiguous selections without losing valid pickers", async () => {
+    const p = peer("claude");
+    await p.start([
+      ...models("a"),
+      effort("effort", "low", ["low", "low"]),
+      speed("fast", "on"),
+      speed("fast", "off"),
+    ]);
+    expect(p.events[0]).not.toHaveProperty("effort");
+    expect(p.events[0]).not.toHaveProperty("speed");
+    const change = p.client.setModel("b");
+    const request = await p.read();
+    p.send({
+      id: request.id,
+      result: {
+        configOptions: [
+          { ...models("b")[0], options: [null] },
+          effort("effort", "missing"),
+          {
+            ...speed("fast", "off"),
+            options: [
+              { value: "off", name: "Off" },
+              { value: "turbo", name: "Turbo" },
+            ],
+          },
+        ],
+      },
+    });
+    await expect(change).rejects.toThrow("did not confirm");
+    expect(p.events.at(-1)).toEqual({
+      type: "models",
+      models: { selected: "", options: [] },
+    });
+  });
+
+  it("closes the connection if a setting change times out", async () => {
+    const p = peer();
+    await p.start([effort("reasoning_effort", "low")]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const change = p.client.setEffort("high");
+    await p.read();
+    await Promise.all([
+      expect(change).rejects.toThrow("effort change timed out"),
+      vi.advanceTimersByTimeAsync(15000),
+    ]);
+    expect(p.events.at(-1)).toMatchObject({ type: "disconnected" });
+    await expect(p.client.setEffort("high")).rejects.toThrow("Connect");
   });
 
   it("loads exactly the requested session without appending replay to local history", async () => {
