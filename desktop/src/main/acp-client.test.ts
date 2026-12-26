@@ -1,0 +1,393 @@
+import {
+  ChildProcess,
+  type ChildProcessWithoutNullStreams,
+} from "node:child_process";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AcpClient, type AcpClientEvent } from "./acp-client";
+
+const sessionId = "local-session";
+const cwd = "/project";
+const clients = new Set<AcpClient>();
+afterEach(() => {
+  for (const client of clients) client.dispose();
+  clients.clear();
+  vi.useRealTimers();
+});
+
+function models(currentValue: string) {
+  return [
+    {
+      id: "provider-model",
+      name: "Model",
+      type: "select",
+      category: "model",
+      currentValue,
+      options: [
+        {
+          group: "local",
+          name: "Local",
+          options: [
+            { value: "a", name: "Alpha" },
+            { value: "b", name: "Beta" },
+          ],
+        },
+      ],
+    },
+  ];
+}
+
+// Exercise the SDK and NDJSON framing over real byte streams without touching
+// a CLI installation or using the user's account.
+function peer(agent: "claude" | "codex" = "codex") {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const stdio: ChildProcessWithoutNullStreams["stdio"] = [
+    stdin,
+    stdout,
+    stderr,
+    null,
+    null,
+  ];
+  const child = Object.assign(new ChildProcess(), {
+    stdin,
+    stdout,
+    stderr,
+    stdio,
+  });
+  const events: AcpClientEvent[] = [];
+  const client = new AcpClient(child, agent, (event) => events.push(event));
+  clients.add(client);
+  const lines = createInterface({ input: stdin })[Symbol.asyncIterator]();
+  const read = async () =>
+    JSON.parse((await lines.next()).value!) as {
+      method?: string;
+      id: number;
+      params?: unknown;
+      result?: unknown;
+      error?: { code: number };
+    };
+  function send(row: object) {
+    stdout.write(JSON.stringify({ jsonrpc: "2.0", ...row }) + "\n");
+  }
+  function update(update: object, id = sessionId) {
+    send({ method: "session/update", params: { sessionId: id, update } });
+  }
+  function request(id: number, chat = sessionId) {
+    send({
+      id,
+      method: "session/request_permission",
+      params: {
+        sessionId: chat,
+        toolCall: { toolCallId: "tool", title: "Edit README" },
+        options: [
+          { optionId: "ok", name: "Allow this edit", kind: "allow_once" },
+          { optionId: "no", name: "Reject this edit", kind: "reject_once" },
+        ],
+      },
+    });
+  }
+  async function handshake(loadSession = true) {
+    const initialize = await read();
+    expect(initialize).toMatchObject({
+      method: "initialize",
+      params: { protocolVersion: 1, clientCapabilities: {} },
+    });
+    send({
+      id: initialize.id,
+      result: { protocolVersion: 1, agentCapabilities: { loadSession } },
+    });
+  }
+  async function start() {
+    const connecting = client.start(cwd);
+    await handshake();
+    const create = await read();
+    expect(create).toMatchObject({
+      method: "session/new",
+      params: { cwd, mcpServers: [] },
+    });
+    send({ id: create.id, result: { sessionId, configOptions: models("a") } });
+    expect(await connecting).toBe(sessionId);
+  }
+  async function permission() {
+    await vi.waitFor(() =>
+      expect(events.some((e) => e.type === "permission")).toBe(true)
+    );
+    return events.find((event) => event.type === "permission")!.permission;
+  }
+  return {
+    client,
+    events,
+    read,
+    send,
+    update,
+    request,
+    start,
+    handshake,
+    permission,
+    stdout,
+    child,
+  };
+}
+
+function text(value: string) {
+  return {
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: value },
+  };
+}
+
+describe("AcpClient", () => {
+  it("keeps one session for consecutive prompts, projects only current text and merges partial tool updates", async () => {
+    const p = peer();
+    await p.start();
+    const first = p.client.prompt("hello");
+    const prompt = await p.read();
+    expect(prompt).toMatchObject({
+      method: "session/prompt",
+      params: { sessionId, prompt: [{ type: "text", text: "hello" }] },
+    });
+    await expect(p.client.prompt("concurrent")).rejects.toThrow("busy");
+    await expect(p.client.setModel("b")).rejects.toThrow("busy");
+    p.update(text("foreign"), "other");
+    p.update({ ...text("private"), sessionUpdate: "agent_thought_chunk" });
+    p.update(text("one"));
+    p.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "tool",
+      title: "Read file",
+      status: "in_progress",
+    });
+    p.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tool",
+      status: "completed",
+    });
+    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    expect(await first).toBe("completed");
+    expect(p.events.slice(1)).toEqual([
+      { type: "text", text: "one" },
+      {
+        type: "tool",
+        tool: { id: "tool", title: "Read file", status: "in_progress" },
+      },
+      {
+        type: "tool",
+        tool: { id: "tool", title: "Read file", status: "completed" },
+      },
+    ]);
+    const second = p.client.prompt("next");
+    const next = await p.read();
+    expect(next).toMatchObject({
+      method: "session/prompt",
+      params: { sessionId },
+    });
+    p.send({ id: next.id, result: { stopReason: "end_turn" } });
+    expect(await second).toBe("completed");
+  });
+
+  it("only selects a model offered by this peer and reports its confirmed selection", async () => {
+    const p = peer("claude");
+    await p.start();
+    expect(p.events[0]).toEqual({
+      type: "models",
+      models: {
+        selected: "a",
+        options: [
+          { id: "a", name: "Alpha" },
+          { id: "b", name: "Beta" },
+        ],
+      },
+    });
+    await expect(p.client.setModel("unknown")).rejects.toThrow("unavailable");
+    const selecting = p.client.setModel("b");
+    const request = await p.read();
+    expect(request).toMatchObject({
+      method: "session/set_config_option",
+      params: { sessionId, configId: "provider-model", value: "b" },
+    });
+    await expect(p.client.prompt("wait")).rejects.toThrow("busy");
+    p.send({ id: request.id, result: { configOptions: models("b") } });
+    await selecting;
+    expect(p.events.at(-1)).toMatchObject({
+      type: "models",
+      models: { selected: "b" },
+    });
+  });
+
+  it("loads exactly the requested session without appending replay to local history", async () => {
+    const p = peer();
+    const connecting = p.client.start(cwd, sessionId);
+    await p.handshake();
+    const load = await p.read();
+    expect(load).toMatchObject({
+      method: "session/load",
+      params: { sessionId, cwd, mcpServers: [] },
+    });
+    p.update(text("history"));
+    p.send({ id: load.id, result: {} });
+    await expect(connecting).resolves.toBe(sessionId);
+    expect(p.events).toEqual([]);
+  });
+
+  it("does not fall back to a fresh session if the adapter cannot load one", async () => {
+    const p = peer();
+    const connecting = p.client.start(cwd, sessionId);
+    await p.handshake(false);
+    await expect(connecting).rejects.toThrow("cannot reopen");
+  });
+
+  it("binds a permission reply to its exact request, offered option, active session and turn", async () => {
+    const p = peer();
+    await p.start();
+    const turn = p.client.prompt("edit");
+    const prompt = await p.read();
+    p.request(40, "other");
+    expect(await p.read()).toMatchObject({
+      id: 40,
+      result: { outcome: { outcome: "cancelled" } },
+    });
+    p.send({
+      id: 41,
+      method: "fs/read_text_file",
+      params: { sessionId, path: "/etc/hosts" },
+    });
+    expect(await p.read()).toMatchObject({ id: 41, error: { code: -32601 } });
+    p.request(42);
+    const review = await p.permission();
+    expect(review.title).toBe("Edit README");
+    expect(() => p.client.answer(review.id, "other")).toThrow("unavailable");
+    p.client.answer(review.id, "ok");
+    expect(await p.read()).toMatchObject({
+      id: 42,
+      result: { outcome: { outcome: "selected", optionId: "ok" } },
+    });
+    expect(() => p.client.answer(review.id, "ok")).toThrow("unavailable");
+    expect(p.events.at(-1)).toEqual({
+      type: "permissionClosed",
+      id: review.id,
+    });
+    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    expect(await turn).toBe("completed");
+  });
+
+  it("cancels pending permission requests and awaits the stop reason", async () => {
+    const p = peer();
+    await p.start();
+    const turn = p.client.prompt("edit");
+    const prompt = await p.read();
+    p.request(44);
+    const review = await p.permission();
+    await p.client.cancel();
+    const replies = [await p.read(), await p.read()];
+    expect(replies).toContainEqual(
+      expect.objectContaining({
+        method: "session/cancel",
+        params: { sessionId },
+      })
+    );
+    expect(replies).toContainEqual(
+      expect.objectContaining({
+        id: 44,
+        result: { outcome: { outcome: "cancelled" } },
+      })
+    );
+    expect(() => p.client.answer(review.id, "ok")).toThrow("unavailable");
+    p.send({ id: prompt.id, result: { stopReason: "cancelled" } });
+    expect(await turn).toBe("cancelled");
+  });
+
+  it.each([
+    ["codex", "codex login"],
+    ["claude", "claude auth login"],
+  ] as const)(
+    "maps %s auth failures to safe sign-in advice",
+    async (agent, login) => {
+      const p = peer(agent);
+      const connecting = p.client.start(cwd);
+      await p.handshake();
+      const request = await p.read();
+      p.send({
+        id: request.id,
+        error: { code: -32000, message: "raw sensitive details" },
+      });
+      await expect(connecting).rejects.toThrow(
+        "Sign in with " + login + " in a terminal, then reconnect."
+      );
+    }
+  );
+
+  it("closes the session when the agent fails to confirm cancellation", async () => {
+    const p = peer();
+    await p.start();
+    const turn = p.client.prompt("edit");
+    await p.read();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await p.client.cancel();
+    await Promise.all([
+      expect(turn).rejects.toThrow("did not confirm Stop"),
+      vi.advanceTimersByTimeAsync(5000),
+    ]);
+    expect(p.events.at(-1)).toMatchObject({ type: "disconnected" });
+  });
+
+  it("lets the peer withdraw a pending review before a stale click", async () => {
+    const p = peer();
+    await p.start();
+    const turn = p.client.prompt("edit");
+    const request = await p.read();
+    p.request(64);
+    const review = await p.permission();
+    p.send({ method: "$/cancel_request", params: { requestId: 64 } });
+    await vi.waitFor(() =>
+      expect(p.events.at(-1)).toEqual({
+        type: "permissionClosed",
+        id: review.id,
+      })
+    );
+    expect(() => p.client.answer(review.id, "ok")).toThrow("unavailable");
+    p.send({ id: request.id, result: { stopReason: "end_turn" } });
+    expect(await turn).toBe("completed");
+  });
+
+  it("limits startup even when the peer never responds", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const p = peer();
+    const connecting = p.client.start(cwd);
+    await p.read();
+    await Promise.all([
+      expect(connecting).rejects.toThrow("timed out"),
+      vi.advanceTimersByTimeAsync(30000),
+    ]);
+  });
+
+  it("reports adapter exit even if a descendant holds the pipes open", async () => {
+    const p = peer();
+    await p.start();
+    const turn = p.client.prompt("edit");
+    await p.read();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    p.child.emit("exit", 1, null);
+    await Promise.all([
+      expect(turn).rejects.toThrow("disconnected"),
+      vi.advanceTimersByTimeAsync(1000),
+    ]);
+  });
+
+  it.each(["eof", "oversize"])(
+    "rejects uncertain turns on %s and never retries",
+    async (failure) => {
+      const p = peer();
+      await p.start();
+      const turn = p.client.prompt("edit");
+      await p.read();
+      if (failure === "eof") p.stdout.end();
+      else p.stdout.write(Buffer.alloc(4 * 1024 * 1024 + 1, 65));
+      await expect(turn).rejects.toThrow("disconnected");
+      expect(p.events.at(-1)).toMatchObject({ type: "disconnected" });
+      await expect(p.client.prompt("again")).rejects.toThrow("Connect");
+    }
+  );
+});

@@ -94,3 +94,6 @@ typings/
 # Electron-Forge
 out/
 .electron/
+
+# Opt-in ACP development harness
+.acp-dev/

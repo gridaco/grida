@@ -1,0 +1,46 @@
+/** Isolated development workspace chat. Only Main can select a directory or launch a CLI. */
+export type AcpAgent = "codex" | "claude";
+export type AcpTool = {
+  id: string;
+  title: string;
+  status: "pending" | "in_progress" | "completed" | "failed";
+};
+export type AcpPermission = {
+  id: string;
+  title: string;
+  options: { id: string; label: string; kind: string }[];
+};
+export type AcpModels = {
+  selected: string;
+  options: { id: string; name: string }[];
+};
+export type AcpMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  tools: AcpTool[];
+};
+export type AcpView = {
+  workspace: string;
+  agents: { agent: AcpAgent; available: boolean; reason?: string }[];
+  chats: { id: string; agent: AcpAgent; title: string }[];
+  chatId: string;
+  agent: AcpAgent;
+  draft: string;
+  messages: AcpMessage[];
+  status: "idle" | "connecting" | "running" | "stopping" | "uncertain";
+  error?: string;
+  permissions: AcpPermission[];
+  models?: AcpModels;
+};
+export type AcpAction =
+  | { type: "new" | "select"; agent: AcpAgent }
+  | { type: "open" | "model"; id: string }
+  | { type: "draft" | "send"; text: string; chatId: string }
+  | { type: "answer"; id: string; option: string }
+  | { type: "stop" | "refresh" };
+export type AcpBridge = {
+  read(): Promise<AcpView>;
+  subscribe(fn: (view: AcpView) => void): () => void;
+  dispatch(action: AcpAction): Promise<void>;
+};

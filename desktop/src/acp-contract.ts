@@ -1,0 +1,10 @@
+export type {
+  AcpAction,
+  AcpAgent,
+  AcpBridge,
+  AcpMessage,
+  AcpModels,
+  AcpPermission,
+  AcpTool,
+  AcpView,
+} from "../../editor/lib/agent-chat/acp-contract";
