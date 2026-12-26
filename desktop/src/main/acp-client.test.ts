@@ -1159,11 +1159,14 @@ describe("AcpClient", () => {
   });
 
   it.each([
-    ["codex", "codex login"],
-    ["claude", "claude auth login"],
+    ["codex", "Sign in with codex login in a terminal, then reconnect."],
+    [
+      "claude",
+      "Claude couldn’t use your sign-in. This build can’t access macOS Keychain.",
+    ],
   ] as const)(
-    "maps %s auth failures to safe sign-in advice",
-    async (agent, login) => {
+    "explains %s auth refusals without forwarding details or assuming a missing Keychain login",
+    async (agent, message) => {
       const p = peer(agent);
       const connecting = p.client.start(cwd);
       await p.handshake();
@@ -1172,9 +1175,7 @@ describe("AcpClient", () => {
         id: request.id,
         error: { code: -32000, message: "raw sensitive details" },
       });
-      await expect(connecting).rejects.toThrow(
-        "Sign in with " + login + " in a terminal, then reconnect."
-      );
+      await expect(connecting).rejects.toMatchObject({ message });
     }
   );
 

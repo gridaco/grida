@@ -987,10 +987,11 @@ export class AcpClient {
       error instanceof RequestError &&
       error.code === RequestError.authRequired().code
     ) {
-      const login =
-        this.agent === "codex" ? "codex login" : "claude auth login";
+      // The CLI may already be signed in outside the workspace sandbox.
       return new LoginRequired(
-        "Sign in with " + login + " in a terminal, then reconnect."
+        this.agent === "claude"
+          ? "Claude couldn’t use your sign-in. This build can’t access macOS Keychain."
+          : "Sign in with codex login in a terminal, then reconnect."
       );
     }
     return new ClientError(fallback);

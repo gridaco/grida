@@ -187,6 +187,43 @@ describe("AcpWorkspace", () => {
     }
   );
 
+  it("keeps a refused Claude draft when switching agents and waits for Send", async () => {
+    const { w, launch } = fixture();
+    const claude = agent();
+    const codex = agent();
+    await w.dispatch({ type: "select", agent: "claude" });
+    claude.prompt.mockRejectedValueOnce(
+      new LoginRequired("Sign-in unavailable")
+    );
+    await send(w, "read [notes](./notes.md)");
+    expect(w.view()).toMatchObject({
+      status: "idle",
+      draft: "read [notes](./notes.md)",
+      messages: [],
+      error: "Sign-in unavailable",
+    });
+    await w.dispatch({ type: "select", agent: "codex" });
+    expect(w.view()).toMatchObject({
+      agent: "codex",
+      draft: "read [notes](./notes.md)",
+      messages: [],
+    });
+    expect(w.view().error).toBeUndefined();
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(codex.prompt).not.toHaveBeenCalled();
+    await w.dispatch({
+      type: "send",
+      chatId: w.view().chatId,
+      text: w.view().draft,
+    });
+    await setImmediate();
+    expect(codex.prompt).toHaveBeenCalledExactlyOnceWith(
+      "read [notes](./notes.md)",
+      expect.any(String)
+    );
+    expect(codex.start.mock.calls[0]?.[1]).toBeUndefined();
+  });
+
   it("keeps both the refused prompt and a newer draft typed while awaiting sign-in", async () => {
     const { w, open } = fixture();
     const peer = agent();
