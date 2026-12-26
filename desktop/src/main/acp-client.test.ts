@@ -63,6 +63,20 @@ function speed(id: string, currentValue: string) {
   };
 }
 
+function collaboration(currentValue: string) {
+  return {
+    id: "collaboration_mode",
+    name: "Collaboration mode",
+    type: "select",
+    category: "collaboration_mode",
+    currentValue,
+    options: [
+      { value: "default", name: "Default" },
+      { value: "plan", name: "Plan" },
+    ],
+  };
+}
+
 // Exercise the SDK and NDJSON framing over real byte streams without touching
 // a CLI installation or using the user's account.
 function peer(agent: "claude" | "codex" = "codex") {
@@ -114,20 +128,29 @@ function peer(agent: "claude" | "codex" = "codex") {
       },
     });
   }
-  async function handshake(loadSession = true) {
+  async function handshake(loadSession = true, fork = false) {
     const initialize = await read();
     expect(initialize).toMatchObject({
       method: "initialize",
-      params: { protocolVersion: 1, clientCapabilities: {} },
+      params: {
+        protocolVersion: 1,
+        clientCapabilities: { session: { cursors: {} } },
+      },
     });
     send({
       id: initialize.id,
-      result: { protocolVersion: 1, agentCapabilities: { loadSession } },
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession,
+          ...(fork && { sessionCapabilities: { fork: {} } }),
+        },
+      },
     });
   }
-  async function start(configOptions: unknown[] = models("a")) {
+  async function start(configOptions: unknown[] = models("a"), fork = false) {
     const connecting = client.start(cwd);
-    await handshake();
+    await handshake(true, fork);
     const create = await read();
     expect(create).toMatchObject({
       method: "session/new",
@@ -322,6 +345,82 @@ describe("AcpClient", () => {
     }
   );
 
+  it("changes only Codex collaboration mode and follows confirmation or withdrawal", async () => {
+    const p = peer();
+    const mode = { ...collaboration("default"), id: "mode", category: "mode" };
+    await p.start([mode, collaboration("default")]);
+    expect(p.events[0]).toMatchObject({
+      type: "models",
+      plan: {
+        selected: "default",
+        options: [
+          { id: "default", name: "Default" },
+          { id: "plan", name: "Plan" },
+        ],
+      },
+    });
+    await expect(p.client.setPlan("auto")).rejects.toThrow("unavailable");
+    await p.client.setPlan("default");
+    const enabling = p.client.setPlan("plan");
+    const request = await p.read();
+    expect(request.method).toBe("session/set_config_option");
+    expect(request.params).toEqual({
+      sessionId,
+      configId: "collaboration_mode",
+      value: "plan",
+    });
+    await expect(p.client.prompt("wait")).rejects.toThrow("busy");
+    p.send({
+      id: request.id,
+      result: { configOptions: [mode, collaboration("plan")] },
+    });
+    await enabling;
+    expect(p.events.at(-1)).toMatchObject({ plan: { selected: "plan" } });
+    const disabling = p.client.setPlan("default");
+    const next = await p.read();
+    expect(next.params).toEqual({
+      sessionId,
+      configId: "collaboration_mode",
+      value: "default",
+    });
+    p.send({
+      id: next.id,
+      result: { configOptions: [mode, collaboration("plan")] },
+    });
+    await expect(disabling).rejects.toThrow("did not confirm");
+    expect(p.events.at(-1)).toMatchObject({ plan: { selected: "plan" } });
+    p.update({ sessionUpdate: "config_option_update", configOptions: [mode] });
+    await vi.waitFor(() =>
+      expect(p.events.at(-1)).toEqual({
+        type: "models",
+        models: { selected: "", options: [] },
+      })
+    );
+    await expect(p.client.setPlan("default")).rejects.toThrow("unavailable");
+  });
+
+  it("rejects Claude and any Codex setting outside the collaboration allowlist", async () => {
+    const option = collaboration("default");
+    const claude = peer("claude");
+    await claude.start([option]);
+    expect(claude.events).toEqual([]);
+    await expect(claude.client.setPlan("plan")).rejects.toThrow("unavailable");
+    for (const invalid of [
+      { ...option, id: "mode" },
+      { ...option, category: "mode" },
+      { ...option, category: null },
+      {
+        ...option,
+        options: [...option.options, { value: "bypass", name: "Bypass" }],
+      },
+    ]) {
+      const codex = peer();
+      await codex.start([invalid]);
+      expect(codex.events).toEqual([]);
+      await expect(codex.client.setPlan("plan")).rejects.toThrow("unavailable");
+    }
+  });
+
   it("replaces all pickers on model change and current-session option updates", async () => {
     const p = peer();
     await p.start([
@@ -441,6 +540,224 @@ describe("AcpClient", () => {
     ]);
     expect(p.events.at(-1)).toMatchObject({ type: "disconnected" });
     await expect(p.client.setEffort("high")).rejects.toThrow("Connect");
+  });
+
+  it("requires negotiated fork support and keeps the original conversation open", async () => {
+    const unsupported = peer();
+    await unsupported.start();
+    expect(unsupported.client.canFork).toBe(false);
+    await expect(unsupported.client.fork()).rejects.toThrow("does not support");
+
+    const p = peer();
+    await p.start([], true);
+    expect(p.client.canFork).toBe(true);
+    await expect(p.client.fork("unannounced")).rejects.toThrow("unavailable");
+    const branch = p.client.fork();
+    const request = await p.read();
+    expect(request.method).toBe("session/fork");
+    expect(request.params).toEqual({ sessionId, cwd, mcpServers: [] });
+    await expect(p.client.prompt("busy")).rejects.toThrow("busy");
+    await expect(p.client.fork()).rejects.toThrow("busy");
+    p.update(text("branch history"), "new-chat");
+    p.send({
+      id: request.id,
+      result: { sessionId: "new-chat", configOptions: models("b") },
+    });
+    await expect(branch).resolves.toBe("new-chat");
+    expect(p.events).toEqual([]);
+    const turn = p.client.prompt("source");
+    const prompt = await p.read();
+    expect(prompt.params).toMatchObject({ sessionId });
+    await expect(p.client.fork()).rejects.toThrow("busy");
+    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    await turn;
+  });
+
+  it.each(["claude", "codex"] as const)(
+    "binds a %s live cursor to the next local user turn and respects revocation",
+    async (agent) => {
+      const p = peer(agent);
+      await p.start([], true);
+      const one = p.client.prompt("first", "first-local");
+      const first = await p.read();
+      p.update({ ...text("answer"), messageId: "answer-id" });
+      p.send({ id: first.id, result: { stopReason: "end_turn" } });
+      await one;
+      const two = p.client.prompt("second", "second-local");
+      const second = await p.read();
+      const cursor = {
+        sessionUpdate: "cursor_update",
+        cursorId: "opaque",
+        anchor: {
+          type: "agent_message",
+          messageId: "answer-id",
+          position: "after",
+        },
+        capabilities: { fork: {} },
+      };
+      p.update({ ...cursor, cursorId: "foreign" }, "other");
+      p.update({
+        ...cursor,
+        cursorId: "wrong",
+        anchor: { ...cursor.anchor, messageId: "unknown" },
+      });
+      p.update(cursor);
+      p.update({ sessionUpdate: "cursor_update", cursorId: "opaque" });
+      p.send({ id: second.id, result: { stopReason: "end_turn" } });
+      await two;
+      expect(p.events.filter((e) => e.type === "forkPoints")).toEqual([
+        {
+          type: "forkPoints",
+          points: [{ before: "second-local", cursorId: "opaque" }],
+        },
+      ]);
+      await expect(p.client.fork("foreign")).rejects.toThrow("unavailable");
+      await expect(p.client.fork("wrong")).rejects.toThrow("unavailable");
+      const branch = p.client.fork("opaque");
+      const request = await p.read();
+      expect(request.params).toEqual({
+        sessionId,
+        cwd,
+        mcpServers: [],
+        cursorId: "opaque",
+      });
+      p.send({ id: request.id, result: { sessionId: "new-chat" } });
+      await expect(branch).resolves.toBe("new-chat");
+      p.update({
+        sessionUpdate: "cursor_update",
+        cursorId: "opaque",
+        capabilities: null,
+      });
+      await vi.waitFor(() =>
+        expect(p.events.at(-1)).toEqual({ type: "forkPoints", points: [] })
+      );
+      await expect(p.client.fork("opaque")).rejects.toThrow("unavailable");
+    }
+  );
+
+  async function replay(history: "matching" | "mismatched" | "incomplete") {
+    const p = peer();
+    const loading = p.client.start(cwd, sessionId, [
+      { id: "local-one", text: "first" },
+      { id: "local-two", text: "second" },
+    ]);
+    await p.handshake(true, true);
+    const request = await p.read();
+    const user = (messageId: string, value: string) =>
+      p.update({
+        ...text(value),
+        messageId,
+        sessionUpdate: "user_message_chunk",
+      });
+    user("u1", history === "mismatched" ? "another" : "first");
+    p.update({ ...text("replayed private answer"), messageId: "a1" });
+    user("u2", "sec");
+    if (history !== "incomplete") user("u2", "ond");
+    p.update({
+      sessionUpdate: "cursor_update",
+      cursorId: "cursor",
+      anchor: { type: "user_message", position: "before", messageId: "u2" },
+      capabilities: { fork: {} },
+    });
+    p.send({ id: request.id, result: {} });
+    await loading;
+    return p;
+  }
+
+  it("matches a replayed point to the confirmed user turn without copying replay text", async () => {
+    const p = await replay("matching");
+    expect(p.events).toEqual([
+      {
+        type: "forkPoints",
+        points: [{ before: "local-two", cursorId: "cursor" }],
+      },
+    ]);
+    const fork = p.client.fork("cursor");
+    const branch = await p.read();
+    expect(branch.params).toMatchObject({ sessionId, cursorId: "cursor" });
+    p.send({
+      id: branch.id,
+      error: { code: -32602, message: "untrusted details" },
+    });
+    await expect(fork).rejects.toThrow(
+      "The local agent could not branch this chat."
+    );
+  });
+  it.each(["mismatched", "incomplete"] as const)(
+    "ignores cursor updates for a %s replay",
+    async (history) => {
+      const p = await replay(history);
+      expect(p.events).toEqual([]);
+      await expect(p.client.fork("cursor")).rejects.toThrow("unavailable");
+    }
+  );
+
+  it("requires a distinct fork receipt and closes on timeout without retry", async () => {
+    const p = peer();
+    await p.start([], true);
+    const first = p.client.fork();
+    p.send({ id: (await p.read()).id, result: { sessionId } });
+    await expect(first).rejects.toThrow("did not confirm");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const hanging = p.client.fork();
+    await p.read();
+    await Promise.all([
+      expect(hanging).rejects.toThrow("timed out"),
+      vi.advanceTimersByTimeAsync(30_000),
+    ]);
+    expect(p.client.canFork).toBe(false);
+    expect(p.events.at(-1)).toMatchObject({ type: "disconnected" });
+  });
+
+  it("projects bounded context and command metadata only for the active session", async () => {
+    const p = peer();
+    await p.start([]);
+    const usage = { sessionUpdate: "usage_update", used: 10, size: 1000 };
+    p.update(usage, "other");
+    p.update({ ...usage, size: 0 });
+    p.update({ ...usage, used: 1001 });
+    p.update({ ...usage, cost: { amount: 1, currency: "USD" } });
+    p.update({
+      sessionUpdate: "available_commands_update",
+      availableCommands: [
+        {
+          name: "review",
+          description: "Read\nchanges",
+          input: { hint: "this branch", _meta: { private: true } },
+        },
+        { name: "review", description: "duplicate" },
+        {
+          name: "$skill",
+          description: "x".repeat(600),
+          _meta: { path: "private" },
+        },
+        { name: "plugin:go", description: "Run" },
+        { name: "space command", description: "Ignore" },
+        { name: "/bad", description: "Ignore" },
+      ],
+    });
+    p.update({
+      sessionUpdate: "available_commands_update",
+      availableCommands: [],
+    });
+    await vi.waitFor(() =>
+      expect(p.events).toEqual([
+        { type: "usage", used: 10, size: 1000 },
+        {
+          type: "commands",
+          commands: [
+            {
+              name: "review",
+              description: "Read changes",
+              hint: "this branch",
+            },
+            { name: "$skill", description: "x".repeat(512) },
+            { name: "plugin:go", description: "Run" },
+          ],
+        },
+        { type: "commands", commands: [] },
+      ])
+    );
   });
 
   it("loads exactly the requested session without appending replay to local history", async () => {

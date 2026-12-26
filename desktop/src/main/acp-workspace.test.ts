@@ -1,6 +1,8 @@
 import {
   copyFileSync,
   mkdtempSync,
+  mkdirSync,
+  renameSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -48,6 +50,8 @@ function agent() {
       },
     });
   const client = {
+    canFork: true,
+    fork: vi.fn<AcpClient["fork"]>().mockResolvedValue("branch"),
     start: vi.fn<AcpClient["start"]>(async (_cwd, resume) => {
       models(resume ? "b" : "a");
       return resume ?? "session";
@@ -56,6 +60,7 @@ function agent() {
     cancel: vi.fn<AcpClient["cancel"]>().mockResolvedValue(undefined),
     answer: vi.fn<AcpClient["answer"]>(),
     setEffort: vi.fn<AcpClient["setEffort"]>(async () => {}),
+    setPlan: vi.fn<AcpClient["setPlan"]>(async () => {}),
     setSpeed: vi.fn<AcpClient["setSpeed"]>(async () => {}),
     setModel: vi.fn<AcpClient["setModel"]>(async (id) => models(id)),
   };
@@ -140,7 +145,10 @@ describe("AcpWorkspace", () => {
         agent: name,
         identity: name,
       });
-      expect(peer.prompt).toHaveBeenCalledExactlyOnceWith("hello");
+      expect(peer.prompt).toHaveBeenCalledExactlyOnceWith(
+        "hello",
+        expect.any(String)
+      );
     }
   );
 
@@ -194,7 +202,10 @@ describe("AcpWorkspace", () => {
     expect(w.view()).toMatchObject(expected);
     await w.close();
     expect(open().view()).toMatchObject(expected);
-    expect(peer.prompt).toHaveBeenCalledExactlyOnceWith("original request");
+    expect(peer.prompt).toHaveBeenCalledExactlyOnceWith(
+      "original request",
+      expect.any(String)
+    );
   });
 
   it("keeps raw process errors out of the chat and never treats their text as an auth rejection", async () => {
@@ -262,7 +273,10 @@ describe("AcpWorkspace", () => {
     await draft(w, "next");
     turn.resolve("completed");
     await setImmediate();
-    expect(peer.prompt).toHaveBeenCalledExactlyOnceWith("once");
+    expect(peer.prompt).toHaveBeenCalledExactlyOnceWith(
+      "once",
+      expect.any(String)
+    );
     expect(w.view()).toMatchObject({ status: "idle", draft: "next" });
   });
 
@@ -308,7 +322,10 @@ describe("AcpWorkspace", () => {
     expect(w.view().models?.selected).toBe("b");
     await send(w, "follow-up");
     expect(first.start).toHaveBeenCalledOnce();
-    expect(first.prompt.mock.calls).toEqual([["first"], ["follow-up"]]);
+    expect(first.prompt.mock.calls).toEqual([
+      ["first", w.view().messages[0].id],
+      ["follow-up", w.view().messages[2].id],
+    ]);
     expect(w.view().messages[1]).toMatchObject({
       text: "reply",
       tools: [{ id: "t", status: "completed" }],
@@ -319,8 +336,14 @@ describe("AcpWorkspace", () => {
     expect(launch).toHaveBeenCalledOnce();
     const second = agent();
     await send(restored, "resume");
-    expect(second.start).toHaveBeenCalledExactlyOnceWith(host.root, "session");
-    expect(second.prompt).toHaveBeenCalledExactlyOnceWith("resume");
+    expect(second.start).toHaveBeenCalledExactlyOnceWith(host.root, "session", [
+      { id: w.view().messages[0].id, text: "first" },
+      { id: w.view().messages[2].id, text: "follow-up" },
+    ]);
+    expect(second.prompt).toHaveBeenCalledExactlyOnceWith(
+      "resume",
+      expect.any(String)
+    );
     expect(restored.view().models?.selected).toBe("b");
   });
 
@@ -492,7 +515,10 @@ describe("AcpWorkspace", () => {
     ).rejects.toThrow(/busy|model|draft/i);
     changed.resolve();
     await switching;
-    expect(peer.prompt).toHaveBeenCalledExactlyOnceWith("first");
+    expect(peer.prompt).toHaveBeenCalledExactlyOnceWith(
+      "first",
+      expect.any(String)
+    );
     expect(w.view().draft).toBe("next");
   });
 
@@ -744,7 +770,11 @@ describe("local model picker", () => {
     await draft(w, "not sent");
     await w.dispatch({ type: "prepare", chatId });
     await setImmediate();
-    expect(peer.start).toHaveBeenCalledExactlyOnceWith(host.root, undefined);
+    expect(peer.start).toHaveBeenCalledExactlyOnceWith(
+      host.root,
+      undefined,
+      []
+    );
     expect(peer.prompt).not.toHaveBeenCalled();
     expect(w.view()).toMatchObject({
       status: "idle",
@@ -783,7 +813,10 @@ describe("local model picker", () => {
     await setImmediate();
     expect(launch).toHaveBeenCalledOnce();
     expect(peer.start).toHaveBeenCalledOnce();
-    expect(peer.prompt).toHaveBeenCalledExactlyOnceWith("not sent");
+    expect(peer.prompt).toHaveBeenCalledExactlyOnceWith(
+      "not sent",
+      expect.any(String)
+    );
     expect(JSON.parse(readFileSync(host.file, "utf8")).chats[0].peer).toBe(
       "session"
     );
@@ -866,4 +899,262 @@ describe("local model picker", () => {
     expect(w.view().error).toBeUndefined();
     expect(w.view().models?.selected).toBe("b");
   });
+});
+
+describe("local chat branches and transcript", () => {
+  async function source() {
+    const f = fixture();
+    const peer = agent();
+    await send(f.w, "first");
+    await send(f.w, "second");
+    const { chatId, messages } = f.w.view();
+    const messageId = messages[2].id;
+    peer.emit({
+      type: "forkPoints",
+      points: [{ before: messageId, cursorId: "opaque" }],
+    });
+    return { ...f, peer, chatId, messages, messageId };
+  }
+
+  it("restores a full fork separately from its original and consumes only the slash command", async () => {
+    const { w, peer, chatId, messages, open, host } = await source();
+    await draft(w, "/fork");
+    await expect(
+      w.dispatch({ type: "send", chatId, text: "/fork" })
+    ).rejects.toThrow("Use Fork chat");
+    await w.dispatch({ type: "fork", chatId, command: true });
+    expect(peer.fork).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    const branchId = w.view().chatId;
+    expect(branchId).not.toBe(chatId);
+    expect(w.view()).toMatchObject({
+      parentChatId: chatId,
+      draft: "",
+      messages,
+      permissions: [],
+    });
+    expect(peer.close).toHaveBeenCalledOnce();
+    await w.close();
+    const restored = open();
+    const child = agent();
+    await send(restored, "follow up");
+    expect(child.start).toHaveBeenCalledExactlyOnceWith(
+      host.root,
+      "branch",
+      expect.any(Array)
+    );
+    expect(child.prompt).toHaveBeenCalledOnce();
+    await restored.dispatch({ type: "open", id: chatId });
+    expect(restored.view()).toMatchObject({ draft: "", messages });
+    await restored.dispatch({ type: "delete", id: chatId });
+    expect(restored.view()).toMatchObject({ chatId: branchId });
+    expect(restored.view().messages).toHaveLength(6);
+  });
+
+  it.each(["user", "assistant"])(
+    "uses the same verified point on the %s side of a turn boundary",
+    async (role) => {
+      const { w, peer, chatId, messages } = await source();
+      await draft(w, "my original draft");
+      await w.dispatch({
+        type: "fork",
+        chatId,
+        messageId: messages[role === "user" ? 2 : 1].id,
+      });
+      expect(peer.fork).toHaveBeenCalledExactlyOnceWith("opaque");
+      expect(w.view()).toMatchObject({
+        draft: role === "user" ? "second" : "",
+        messages: messages.slice(0, 2),
+        parentChatId: chatId,
+      });
+      expect(peer.prompt).toHaveBeenCalledTimes(2);
+      await w.dispatch({ type: "open", id: chatId });
+      expect(w.view()).toMatchObject({ draft: "my original draft", messages });
+    }
+  );
+
+  it("starts fresh for a rewind before the first message and never submits it", async () => {
+    const { w, peer, chatId, messages, launch } = await source();
+    await w.dispatch({ type: "fork", chatId, messageId: messages[0].id });
+    expect(peer.fork).not.toHaveBeenCalled();
+    expect(w.view()).toMatchObject({
+      messages: [],
+      draft: "first",
+      parentChatId: chatId,
+    });
+    expect(launch).toHaveBeenCalledOnce();
+  });
+
+  it("submits an inline revision only to its new agent session and keeps the original draft", async () => {
+    const { w, peer, chatId, messages, messageId, host } = await source();
+    const child = agent();
+    await draft(w, "draft");
+    await w.dispatch({ type: "fork", chatId, messageId, text: "replacement" });
+    await setImmediate();
+    expect(child.start).toHaveBeenCalledExactlyOnceWith(host.root, "branch", [
+      { id: messages[0].id, text: "first" },
+    ]);
+    expect(child.prompt).toHaveBeenCalledExactlyOnceWith(
+      "replacement",
+      expect.any(String)
+    );
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    expect(w.view().messages.map((m) => m.text)).toEqual([
+      "first",
+      "",
+      "replacement",
+      "",
+    ]);
+    await w.dispatch({ type: "open", id: chatId });
+    expect(w.view()).toMatchObject({ draft: "draft", messages });
+  });
+
+  it("never substitutes a full fork for a lost point after reopening", async () => {
+    const { w, open, chatId, messageId } = await source();
+    await w.close();
+    const restored = open();
+    const resumed = agent();
+    expect(restored.view().forkBefore).toEqual([messageId]);
+    await restored.dispatch({
+      type: "fork",
+      chatId,
+      messageId,
+      text: "replacement",
+    });
+    expect(resumed.fork).not.toHaveBeenCalled();
+    expect(resumed.prompt).not.toHaveBeenCalled();
+    expect(restored.view()).toMatchObject({
+      chatId,
+      status: "idle",
+      forkBefore: [],
+      error: expect.stringMatching(/point/),
+    });
+  });
+
+  it("refuses stale, malformed and duplicate branches and leaves an interrupted source intact", async () => {
+    const { w, peer, chatId, messages, messageId } = await source();
+    await expect(w.dispatch({ type: "fork", chatId: "wrong" })).rejects.toThrow(
+      "Cannot fork this chat"
+    );
+    await expect(
+      w.dispatch({ type: "fork", chatId, messageId: "wrong" })
+    ).rejects.toThrow("Invalid branch point");
+    await expect(
+      w.dispatch({
+        type: "fork",
+        chatId,
+        messageId: messages[1].id,
+        text: "edit",
+      })
+    ).rejects.toThrow("Invalid branch point");
+    await expect(
+      w.dispatch({ type: "fork", chatId, messageId, text: "x".repeat(65537) })
+    ).rejects.toThrow("Invalid branch point");
+    await expect(
+      w.dispatch({ type: "fork", chatId, command: true })
+    ).rejects.toThrow("Cannot fork this chat");
+    const wait = Promise.withResolvers<string>();
+    peer.fork.mockReturnValueOnce(wait.promise);
+    const pending = w.dispatch({ type: "fork", chatId, messageId });
+    await setImmediate();
+    await expect(w.dispatch({ type: "fork", chatId })).rejects.toThrow(
+      "Agent busy"
+    );
+    await w.dispatch({ type: "stop" });
+    wait.resolve("new-session");
+    await pending;
+    expect(w.view()).toMatchObject({ chatId, status: "idle", messages });
+    expect(w.view().chats).toHaveLength(1);
+  });
+
+  it("keeps the original on failed branch save and does not send an edited prompt", async () => {
+    const { w, peer, chatId, host, messageId } = await source();
+    await draft(w, "keep me");
+    renameSync(host.file, host.file + ".backup");
+    mkdirSync(host.file);
+    await w.dispatch({ type: "fork", chatId, messageId, text: "replacement" });
+    expect(w.view()).toMatchObject({
+      chatId,
+      draft: "keep me",
+      status: "idle",
+      error: expect.stringMatching(/save/),
+    });
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    expect(peer.close).not.toHaveBeenCalled();
+  });
+
+  it("keeps recorded times and tool positions across restart and records a stop without altering the reply", async () => {
+    const { w, open } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "request");
+    peer.emit({ type: "text", text: "Before" });
+    peer.emit({
+      type: "tool",
+      tool: { id: "a", title: "Read", status: "pending" },
+    });
+    peer.emit({ type: "text", text: "After" });
+    peer.emit({
+      type: "tool",
+      tool: { id: "a", title: "Read", status: "completed" },
+    });
+    turn.resolve("cancelled");
+    await setImmediate();
+    const [user, response] = w.view().messages;
+    expect(user.createdAtMs).toEqual(expect.any(Number));
+    expect(response).toMatchObject({
+      text: "BeforeAfter",
+      stopped: true,
+      createdAtMs: user.createdAtMs,
+      tools: [{ textOffset: 6, status: "completed" }],
+    });
+    expect(response.completedAtMs).toBeGreaterThanOrEqual(user.createdAtMs!);
+    await w.close();
+    expect(open().view().messages).toEqual([user, response]);
+  });
+
+  it("drops command and usage data with the session without persisting them or agent cursor IDs", async () => {
+    const { w, peer, host, chatId } = await source();
+    peer.emit({
+      type: "commands",
+      commands: [{ name: "compact", description: "Summarize" }],
+    });
+    peer.emit({ type: "usage", used: 0, size: 100 });
+    expect(w.view()).toMatchObject({
+      commands: [{ name: "compact" }],
+      usage: { used: 0, size: 100 },
+    });
+    await w.dispatch({ type: "model", id: "b", chatId });
+    expect(w.view().usage).toBeUndefined();
+    await w.dispatch({ type: "new", agent: "claude" });
+    expect(w.view().commands).toBeUndefined();
+    expect(readFileSync(host.file, "utf8")).not.toMatch(/opaque|compact|usage/);
+  });
+});
+
+it("allows only a collaboration choice offered by the current agent and clears it on switch", async () => {
+  const { w } = fixture();
+  const peer = agent();
+  const chatId = w.view().chatId;
+  await w.dispatch({ type: "prepare", chatId });
+  await setImmediate();
+  const activate = { type: "plan", id: "plan", chatId } as const;
+  await expect(w.dispatch(activate)).rejects.toThrow("Unavailable choice");
+  const report = (selected: string) =>
+    peer.emit({
+      type: "models",
+      models: w.view().models!,
+      plan: {
+        selected,
+        options: ["plan", "default"].map((id) => ({ id, name: id })),
+      },
+    });
+  report("default");
+  peer.setPlan.mockImplementationOnce(async (id) => report(id));
+  await w.dispatch(activate);
+  expect(peer.setPlan).toHaveBeenCalledExactlyOnceWith("plan");
+  expect(w.view().plan?.selected).toBe("plan");
+  await w.dispatch({ type: "select", agent: "claude" });
+  expect(w.view().plan).toBeUndefined();
+  expect(peer.prompt).not.toHaveBeenCalled();
 });

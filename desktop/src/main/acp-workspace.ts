@@ -17,6 +17,9 @@ type Chat = {
   draft: string;
   messages: AcpMessage[];
   peer?: string;
+  canFork?: boolean;
+  forkBefore?: string[];
+  parentChatId?: string;
   outstanding?: boolean;
   title?: string;
   updatedAtMs?: number;
@@ -55,16 +58,29 @@ function blank(agent: AcpAgent): Chat {
 function agentName(agent: unknown): agent is AcpAgent {
   return agent === "codex" || agent === "claude";
 }
+function validTime(time?: number) {
+  return (
+    time === undefined ||
+    (Number.isSafeInteger(time) && time >= 0 && time <= 8.64e15)
+  );
+}
 function validMessage(message: AcpMessage) {
   return (
     (message.role === "user" || message.role === "assistant") &&
     typeof message.id === "string" &&
     typeof message.text === "string" &&
+    validTime(message.createdAtMs) &&
+    validTime(message.completedAtMs) &&
+    (message.stopped === undefined || typeof message.stopped === "boolean") &&
     Array.isArray(message.tools) &&
     message.tools.every(
       (t) =>
         typeof t.title === "string" &&
         typeof t.id === "string" &&
+        (t.textOffset === undefined ||
+          (Number.isSafeInteger(t.textOffset) &&
+            t.textOffset >= 0 &&
+            t.textOffset <= message.text.length)) &&
         ["pending", "in_progress", "completed", "failed"].includes(t.status)
     )
   );
@@ -91,10 +107,12 @@ function load(file: string): Chat[] {
         typeof c.draft === "string" &&
         (c.title === undefined ||
           (typeof c.title === "string" && Array.from(c.title).length <= 256)) &&
-        (c.updatedAtMs === undefined ||
-          (Number.isSafeInteger(c.updatedAtMs) &&
-            c.updatedAtMs >= 0 &&
-            c.updatedAtMs <= 8.64e15)) &&
+        validTime(c.updatedAtMs) &&
+        (c.parentChatId === undefined || typeof c.parentChatId === "string") &&
+        (c.canFork === undefined || typeof c.canFork === "boolean") &&
+        (c.forkBefore === undefined ||
+          (Array.isArray(c.forkBefore) &&
+            c.forkBefore.every((id) => typeof id === "string"))) &&
         (c.archived === undefined || typeof c.archived === "boolean") &&
         (c.unread === undefined || typeof c.unread === "boolean") &&
         (c.outstanding === undefined || typeof c.outstanding === "boolean") &&
@@ -121,7 +139,12 @@ export class AcpWorkspace {
   private models?: AcpView["models"];
   private effort?: AcpView["effort"];
   private speed?: AcpView["speed"];
+  private plan?: AcpView["plan"];
   private preparing = false;
+  private commands?: AcpView["commands"];
+  private usage?: AcpView["usage"];
+  // Only local message IDs cross the bridge. Cursor authority is live and session-scoped.
+  private readonly cursors = new Map<string, string>();
   private sessionId?: string;
   private error?: string;
   private permissions: AcpView["permissions"] = [];
@@ -175,6 +198,7 @@ export class AcpWorkspace {
         id: c.id,
         agent: c.agent,
         updatedAtMs: c.updatedAtMs,
+        draftOnly: !c.title && !c.messages.length,
         archived: c.archived,
         unread: c.unread,
         title:
@@ -191,7 +215,17 @@ export class AcpWorkspace {
       models: this.models,
       effort: this.effort,
       speed: this.speed,
+      plan: this.plan,
       preparing: this.preparing,
+      commands: this.commands,
+      usage: this.usage,
+      canFork:
+        !!this.chat.peer &&
+        !this.chat.outstanding &&
+        this.chat.canFork !== false &&
+        this.installations.has(agent),
+      forkBefore: this.chat.forkBefore,
+      parentChatId: this.chat.parentChatId,
     };
   }
   private publish(immediate = true) {
@@ -257,6 +291,10 @@ export class AcpWorkspace {
     this.models = undefined;
     this.effort = undefined;
     this.speed = undefined;
+    this.plan = undefined;
+    this.usage = undefined;
+    this.commands = undefined;
+    this.cursors.clear();
     this.sessionId = undefined;
     if (previous) this.retired = previous.close().catch(() => false);
   }
@@ -264,10 +302,25 @@ export class AcpWorkspace {
     if (this.closed || revision !== this.generation) return;
     const last = this.chat.messages.at(-1);
     switch (event.type) {
+      case "commands":
+        this.commands = event.commands;
+        break;
+      case "usage":
+        this.usage = { used: event.used, size: event.size };
+        break;
+      case "forkPoints":
+        this.cursors.clear();
+        for (const { before, cursorId } of event.points)
+          this.cursors.set(before, cursorId);
+        this.chat.forkBefore = [...this.cursors.keys()];
+        break;
       case "models":
+        if (this.models && this.models.selected !== event.models.selected)
+          this.usage = undefined;
         this.models = event.models;
         this.effort = event.effort;
         this.speed = event.speed;
+        this.plan = event.plan;
         break;
       case "permission":
         this.permissions.push(event.permission);
@@ -291,7 +344,8 @@ export class AcpWorkspace {
         } else {
           const tool = last.tools.find((t) => t.id === event.tool.id);
           if (tool) Object.assign(tool, event.tool);
-          else if (last.tools.length < 512) last.tools.push(event.tool);
+          else if (last.tools.length < 512)
+            last.tools.push({ ...event.tool, textOffset: last.text.length });
         }
         this.publish(false);
         return;
@@ -322,6 +376,8 @@ export class AcpWorkspace {
         }, 150);
         return;
       }
+      if (/^\/fork(?:\s|$)/i.test(action.text.trimStart()))
+        throw new Error("Use Fork chat");
       if (
         this.configuring ||
         this.preparing ||
@@ -371,6 +427,9 @@ export class AcpWorkspace {
       (this.status !== "idle" && this.status !== "uncertain")
     )
       throw new Error("Agent busy");
+    if (action.type === "fork") {
+      return this.fork(chat, action);
+    }
     if (action.type === "prepare") {
       if (action.chatId !== chat.id || this.status !== "idle")
         throw new Error("Inactive chat");
@@ -384,6 +443,7 @@ export class AcpWorkspace {
     if (
       action.type === "model" ||
       action.type === "effort" ||
+      action.type === "plan" ||
       action.type === "speed"
     ) {
       if (
@@ -408,6 +468,9 @@ export class AcpWorkspace {
             break;
           case "effort":
             await owner.client.setEffort(action.id);
+            break;
+          case "plan":
+            await owner.client.setPlan(action.id);
             break;
           case "speed":
             await owner.client.setSpeed(action.id);
@@ -495,40 +558,166 @@ export class AcpWorkspace {
     }
   }
 
+  private async connect(chat: Chat, current: () => boolean) {
+    const revision = this.generation;
+    if (!(await this.retired))
+      throw new ClientError(
+        "The previous agent may still be running. Check it before restarting."
+      );
+    await this.host.check();
+    if (!current()) return;
+    if (!this.connection) {
+      // Launch rechecks the exact
+      // CLI and adapter discovered for this workspace before spawning.
+      const install = this.installations.get(chat.agent);
+      if (!install)
+        throw new ClientError(
+          "The agent is unavailable. Check the installation and refresh."
+        );
+      const owner: ReturnType<typeof AcpProcess.launch> = AcpProcess.launch(
+        install,
+        this.host.bundle,
+        this.host.root,
+        (event) => {
+          if (this.connection === owner) this.receive(event, revision);
+        }
+      );
+      this.connection = owner;
+      chat.forkBefore = [];
+      const history = chat.messages
+        .filter((message) => message.role === "user")
+        .map(({ id, text }) => ({ id, text }));
+      const session = await owner.client.start(
+        this.host.root,
+        chat.peer,
+        history
+      );
+      if (!current() || this.connection !== owner) return;
+      this.sessionId = session;
+      chat.canFork = owner.client.canFork;
+    }
+    await this.host.check();
+  }
+
+  // A rewind is a non-destructive branch before a user turn. Never substitute
+  // a full fork for an unavailable earlier point, or send the transcript as text.
+  private async fork(chat: Chat, action: Extract<AcpAction, { type: "fork" }>) {
+    const { chatId, messageId, text, command } = action;
+    if (
+      chat.id !== chatId ||
+      !chat.peer ||
+      chat.outstanding ||
+      !chat.messages.length ||
+      chat.canFork === false ||
+      this.status !== "idle" ||
+      (command !== undefined &&
+        (command !== true ||
+          chat.draft.trim() !== "/fork" ||
+          messageId !== undefined))
+    )
+      throw new Error("Cannot fork this chat");
+    const index =
+      messageId === undefined
+        ? chat.messages.length - 1
+        : chat.messages.findIndex((m) => m.id === messageId);
+    const message = chat.messages[index];
+    if (
+      !message ||
+      (text !== undefined &&
+        (message.role !== "user" ||
+          typeof text !== "string" ||
+          !text.trim() ||
+          /^\/fork(?:\s|$)/i.test(text.trimStart()) ||
+          Buffer.byteLength(text) > 65536))
+    )
+      throw new Error("Invalid branch point");
+    const end = message.role === "assistant" ? index + 1 : index;
+    const before = chat.messages[end];
+    if (
+      end % 2 ||
+      (before && before.role !== "user") ||
+      (!end && messageId === undefined)
+    )
+      throw new Error("Incomplete turn");
+    const revision = this.generation;
+    const current = () => !this.closed && revision === this.generation;
+    this.status = "connecting";
+    this.error = undefined;
+    this.publish();
+    try {
+      let peer: string | undefined;
+      if (end > 0) {
+        await this.connect(chat, current);
+        if (!current()) return;
+        const owner = this.connection;
+        if (!owner?.client.canFork || this.sessionId !== chat.peer)
+          throw new ClientError("This agent can’t fork this chat.");
+        const cursor = before && this.cursors.get(before.id);
+        if (before && !cursor)
+          throw new ClientError(
+            "This point is no longer available. The original chat is unchanged."
+          );
+        peer = await owner.client.fork(cursor);
+        if (!current()) return;
+        if (
+          owner !== this.connection ||
+          !peer ||
+          this.chats.some((c) => c.peer === peer)
+        )
+          throw new ClientError(
+            "Couldn’t verify the new chat. The original is unchanged."
+          );
+      }
+      await this.host.check();
+      if (!current()) return;
+      const next: Chat = {
+        ...blank(chat.agent),
+        parentChatId: chat.id,
+        peer,
+        canFork: peer ? true : undefined,
+        messages: chat.messages.slice(0, end),
+        draft: message.role === "user" ? (text ?? message.text) : "",
+        title: Array.from(
+          "Fork of " +
+            (chat.title ||
+              chat.messages[0].text.trim().replace(/\s+/g, " ").slice(0, 70) ||
+              "chat")
+        )
+          .slice(0, 256)
+          .join(""),
+        updatedAtMs: Date.now(),
+      };
+      // Commit the source and branch atomically. A failed write must not
+      // clear the source draft or permit sending the edit to the source.
+      this.activate(
+        next,
+        command ? [{ ...chat, draft: "" }, ...this.chats.slice(1)] : this.chats
+      );
+      if (text !== undefined)
+        await this.dispatch({ type: "send", chatId: next.id, text });
+    } catch (error) {
+      if (current()) {
+        this.error =
+          error instanceof ClientError
+            ? error.message
+            : "Couldn’t confirm the fork. The original chat is unchanged.";
+        if (!this.sessionId) this.disconnect();
+      }
+    } finally {
+      if (current()) {
+        this.status = "idle";
+        this.publish();
+      }
+    }
+  }
+
   // Opening the picker negotiates a session without committing a prompt.
   // Only Send binds its ID to saved history. An empty agent session may
   // not be resumable until the provider has accepted its first turn.
   private async start(chat: Chat, revision: number, text?: string) {
     const current = () => !this.closed && revision === this.generation;
     try {
-      if (!(await this.retired))
-        throw new ClientError(
-          "The previous agent may still be running. Check it before restarting."
-        );
-      await this.host.check();
-      if (!current()) return;
-      if (!this.connection) {
-        // Launch rechecks the exact
-        // CLI and adapter discovered for this workspace before spawning.
-        const install = this.installations.get(chat.agent);
-        if (!install)
-          throw new ClientError(
-            "The agent is unavailable. Check the installation and refresh."
-          );
-        const owner: ReturnType<typeof AcpProcess.launch> = AcpProcess.launch(
-          install,
-          this.host.bundle,
-          this.host.root,
-          (event) => {
-            if (this.connection === owner) this.receive(event, revision);
-          }
-        );
-        this.connection = owner;
-        const session = await owner.client.start(this.host.root, chat.peer);
-        if (!current() || this.connection !== owner) return;
-        this.sessionId = session;
-      }
-      await this.host.check();
+      await this.connect(chat, current);
       if (!current() || !this.connection) return;
       if (text === undefined) {
         this.models ??= { selected: "", options: [] };
@@ -543,9 +732,17 @@ export class AcpWorkspace {
       chat.updatedAtMs = Date.now();
       chat.unread = false;
       chat.draft = "";
+      const userId = randomUUID();
+      const createdAtMs = chat.updatedAtMs;
       chat.messages.push(
-        { id: randomUUID(), role: "user", text, tools: [] },
-        { id: randomUUID(), role: "assistant", text: "", tools: [] }
+        { id: userId, role: "user", text, tools: [], createdAtMs },
+        {
+          id: randomUUID(),
+          role: "assistant",
+          text: "",
+          tools: [],
+          createdAtMs,
+        }
       );
       if (!this.save()) {
         chat.messages.splice(-2);
@@ -558,13 +755,14 @@ export class AcpWorkspace {
       }
       this.status = "running";
       this.publish();
-      const outcome = await this.connection.client.prompt(text);
+      const outcome = await this.connection.client.prompt(text, userId);
       if (!current()) return;
       chat.outstanding = false;
       chat.updatedAtMs = Date.now();
+      const last = chat.messages.at(-1)!;
+      last.completedAtMs = chat.updatedAtMs;
       if (outcome === "cancelled") {
-        const last = chat.messages.at(-1)!;
-        last.text += "\n\n_Stopped._";
+        last.stopped = true;
         this.disconnect();
       }
     } catch (error) {

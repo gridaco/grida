@@ -3,6 +3,7 @@ export type AcpAgent = "codex" | "claude";
 export type AcpTool = {
   id: string;
   title: string;
+  textOffset?: number;
   status: "pending" | "in_progress" | "completed" | "failed";
 };
 export type AcpPermission = {
@@ -19,6 +20,9 @@ export type AcpMessage = {
   role: "user" | "assistant";
   text: string;
   tools: AcpTool[];
+  createdAtMs?: number;
+  completedAtMs?: number;
+  stopped?: boolean;
 };
 export type AcpView = {
   workspace: string;
@@ -28,6 +32,7 @@ export type AcpView = {
     agent: AcpAgent;
     title: string;
     updatedAtMs?: number;
+    draftOnly?: boolean;
     archived?: boolean;
     unread?: boolean;
   }[];
@@ -41,13 +46,26 @@ export type AcpView = {
   models?: AcpModels;
   effort?: AcpModels;
   speed?: AcpModels;
+  plan?: AcpModels;
   preparing?: boolean;
+  canFork?: boolean;
+  forkBefore?: string[];
+  parentChatId?: string;
+  commands?: { name: string; description: string; hint?: string }[];
+  usage?: { used: number; size: number };
 };
 export type AcpAction =
   | { type: "new" | "select"; agent: AcpAgent }
   | { type: "open"; id: string }
+  | {
+      type: "fork";
+      chatId: string;
+      messageId?: string;
+      text?: string;
+      command?: boolean;
+    }
   | { type: "prepare"; chatId: string }
-  | { type: "model" | "effort" | "speed"; chatId: string; id: string }
+  | { type: "model" | "effort" | "speed" | "plan"; chatId: string; id: string }
   | { type: "rename"; id: string; title: string }
   | { type: "archive" | "restore" | "unread" | "delete"; id: string }
   | { type: "draft" | "send"; text: string; chatId: string }

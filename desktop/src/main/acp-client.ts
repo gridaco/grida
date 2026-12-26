@@ -1,5 +1,9 @@
 import {
   client,
+  CursorAnchor,
+  type AvailableCommand,
+  type CursorUpdate,
+  type SessionUpdate,
   methods,
   ndJsonStream,
   PROTOCOL_VERSION,
@@ -9,7 +13,7 @@ import {
   type RequestPermissionResponse,
   type SessionConfigOption,
   type SessionNotification,
-} from "@agentclientprotocol/sdk";
+} from "@agentclientprotocol/sdk/unstable";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Readable, Writable } from "node:stream";
@@ -25,14 +29,28 @@ export type AcpClientEvent =
   | { type: "tool"; tool: AcpTool }
   | { type: "permission"; permission: AcpPermission }
   | { type: "permissionClosed"; id: string }
-  | { type: "models"; models: AcpModels; effort?: AcpModels; speed?: AcpModels }
+  | {
+      type: "models";
+      models: AcpModels;
+      effort?: AcpModels;
+      speed?: AcpModels;
+      plan?: AcpModels;
+    }
+  | { type: "usage"; used: number; size: number }
+  | { type: "commands"; commands: Command[] }
+  | { type: "forkPoints"; points: ForkPoint[] }
   | { type: "disconnected"; message: string };
 
 // Only these provider settings can be changed from Desktop. Categories alone
 // cannot identify the operation a peer will perform for a given config ID.
 const configIds = {
-  codex: { model: "model", effort: "reasoning_effort", speed: "fast-mode" },
-  claude: { model: "model", effort: "effort", speed: "fast" },
+  codex: {
+    model: "model",
+    effort: "reasoning_effort",
+    speed: "fast-mode",
+    plan: "collaboration_mode",
+  },
+  claude: { model: "model", effort: "effort", speed: "fast", plan: undefined },
 } as const;
 type Picker = keyof (typeof configIds)[AcpAgent];
 
@@ -61,7 +79,7 @@ function validId(value: unknown): value is string {
 function picker(
   config: SessionConfigOption[],
   id: string,
-  category: "model" | "thought_level" | "speed"
+  category: "model" | "thought_level" | "speed" | "collaboration_mode"
 ): AcpModels | undefined {
   const matches = config.filter((option) => option?.id === id);
   const option = matches[0];
@@ -90,7 +108,10 @@ function picker(
         choices.has(choice.value) ||
         (category === "speed" &&
           choice.value !== "on" &&
-          choice.value !== "off")
+          choice.value !== "off") ||
+        (category === "collaboration_mode" &&
+          choice.value !== "default" &&
+          choice.value !== "plan")
       )
         return;
       choices.set(choice.value, choice.name);
@@ -103,6 +124,222 @@ function picker(
   };
 }
 
+type UserTurn = { id: string; text: string };
+type ForkPoint = { before: string; cursorId: string };
+type Command = { name: string; description: string; hint?: string };
+
+function advertised(value: unknown): boolean {
+  return value != null && typeof value === "object" && !Array.isArray(value);
+}
+
+function commands(available: AvailableCommand[]): Command[] {
+  if (!Array.isArray(available)) return [];
+  const result = new Map<string, Command>();
+  for (const command of available.slice(0, 256)) {
+    if (
+      typeof command?.name !== "string" ||
+      typeof command.description !== "string"
+    )
+      continue;
+    const { name, description, input } = command;
+    if (!/^\$?[\w.-][\w.:-]{0,127}$/.test(name) || result.has(name)) continue;
+    const hint =
+      typeof input?.hint === "string"
+        ? input.hint
+            .slice(0, 128)
+            .replace(/[\s\p{Cc}]+/gu, " ")
+            .trim()
+        : undefined;
+    result.set(name, {
+      name,
+      description: description
+        .slice(0, 512)
+        .replace(/[\s\p{Cc}]+/gu, " ")
+        .trim(),
+      ...(hint && { hint }),
+    });
+  }
+  return [...result.values()];
+}
+
+// Keep cursor IDs opaque. In live ACP v1 the agent doesn't echo our prompt:
+// the cursor before that prompt is anchored after the preceding entity. On
+// load both adapters replay user messages and anchor before their message IDs.
+function cursorAnchor(anchor: CursorAnchor): string | undefined {
+  if (CursorAnchor.isUserMessage(anchor))
+    return `${anchor.position}:user:${anchor.messageId}`;
+  if (anchor.position !== "after") return;
+  if (CursorAnchor.isAgentMessage(anchor))
+    return "after:message:" + anchor.messageId;
+  if (CursorAnchor.isAgentThought(anchor))
+    return "after:thought:" + anchor.messageId;
+  if (CursorAnchor.isToolCall(anchor)) return "after:tool:" + anchor.toolCallId;
+  if (CursorAnchor.isCompaction(anchor))
+    return "after:compaction:" + anchor.compactionId;
+}
+
+/** One session's announced cursor capabilities. No message bodies survive replay. */
+class ForkPoints {
+  private readonly entries = new Map<
+    string,
+    { anchor: string; before: string; enabled: boolean }
+  >();
+  private last?: string;
+  private live?: { after: string; before: string };
+  private replay?: {
+    turns: readonly UserTurn[];
+    ids: Map<string, string>;
+    offset: number;
+    current?: string;
+  };
+
+  constructor(turns?: readonly UserTurn[]) {
+    if (
+      turns?.length &&
+      turns.length <= 1024 &&
+      new Set(turns.map((t) => t.id)).size === turns.length
+    )
+      this.replay = { turns, ids: new Map(), offset: 0 };
+  }
+
+  begin(userId?: string) {
+    this.live =
+      this.last && validId(userId)
+        ? { after: this.last, before: userId }
+        : undefined;
+    this.last = undefined;
+  }
+
+  end() {
+    this.live = undefined;
+  }
+
+  private replayChunk(
+    update: Extract<SessionUpdate, { sessionUpdate: "user_message_chunk" }>
+  ) {
+    const replay = this.replay;
+    if (!replay) return;
+    const { content, messageId } = update;
+    const { ids, turns } = replay;
+    if (messageId !== replay.current) {
+      const prior = turns[ids.size - 1];
+      const next = turns[ids.size];
+      if (
+        !validId(messageId) ||
+        ids.has(messageId) ||
+        !next ||
+        (prior && replay.offset !== prior.text.length)
+      ) {
+        this.replay = undefined;
+        return;
+      }
+      ids.set(messageId, next.id);
+      replay.current = messageId;
+      replay.offset = 0;
+    }
+    const expected = turns[ids.size - 1];
+    if (
+      !expected ||
+      content.type !== "text" ||
+      !expected.text.startsWith(content.text, replay.offset)
+    ) {
+      this.replay = undefined;
+      return;
+    }
+    replay.offset += content.text.length;
+  }
+
+  loaded() {
+    // Local-only commands, hidden provider messages and truncated history can
+    // break the correspondence. Never guess a cut from an ordinal alone.
+    const replay = this.replay;
+    if (
+      !replay ||
+      replay.ids.size !== replay.turns.length ||
+      replay.offset !== replay.turns.at(-1)?.text.length
+    )
+      this.entries.clear();
+    this.replay = undefined;
+  }
+
+  observe(update: SessionUpdate): boolean {
+    switch (update.sessionUpdate) {
+      case "user_message_chunk":
+        this.replayChunk(update);
+        if (validId(update.messageId))
+          this.last = "after:user:" + update.messageId;
+        break;
+      case "agent_message_chunk":
+        if (validId(update.messageId))
+          this.last = "after:message:" + update.messageId;
+        break;
+      case "agent_thought_chunk":
+        if (validId(update.messageId))
+          this.last = "after:thought:" + update.messageId;
+        break;
+      case "tool_call":
+        if (validId(update.toolCallId))
+          this.last = "after:tool:" + update.toolCallId;
+        break;
+      case "compaction_update":
+        if (validId(update.compactionId))
+          this.last = "after:compaction:" + update.compactionId;
+        break;
+      case "cursor_update":
+        return this.upsert(update);
+    }
+    return false;
+  }
+
+  private upsert({ cursorId, anchor, capabilities }: CursorUpdate): boolean {
+    if (!validId(cursorId)) return false;
+    const previous = this.entries.get(cursorId);
+    const key = anchor && cursorAnchor(anchor);
+    const enabled = advertised(capabilities?.fork);
+    if (previous) {
+      // An omitted capability patch leaves the previous state intact. null
+      // or a new object without fork removes permission to use this point.
+      if (anchor && key !== previous.anchor) {
+        previous.before = "";
+        previous.enabled = false;
+        return true;
+      }
+      if (
+        capabilities === undefined ||
+        previous.enabled === enabled ||
+        !previous.before
+      )
+        return false;
+      previous.enabled = enabled;
+      return true;
+    }
+    if (!key || this.entries.size >= 1024) return false;
+    const before =
+      anchor &&
+      CursorAnchor.isUserMessage(anchor) &&
+      anchor.position === "before"
+        ? this.replay?.ids.get(anchor.messageId)
+        : key === this.live?.after
+          ? this.live.before
+          : undefined;
+    if (!validId(before) || before === this.replay?.turns[0]?.id) return false;
+    this.entries.set(cursorId, { anchor: key, before, enabled });
+    return enabled;
+  }
+
+  get points(): ForkPoint[] {
+    const points: ForkPoint[] = [];
+    for (const [cursorId, entry] of this.entries) {
+      if (entry.enabled) points.push({ before: entry.before, cursorId });
+    }
+    return points;
+  }
+
+  allows(id: string) {
+    return this.entries.get(id)?.enabled === true;
+  }
+}
+
 /** A single already-launched agent. Its owner manages process lifetime and workspace access. */
 export class AcpClient {
   private readonly connection: ClientConnection;
@@ -110,6 +347,9 @@ export class AcpClient {
   private readonly tools = new Map<string, AcpTool>();
   private pickers: Partial<Record<Picker, AcpModels>> = {};
   private sessionId?: string;
+  private loadingId?: string;
+  private forkRoot?: string;
+  private cursors?: ForkPoints;
   private started = false;
   private configuring = false;
   private prompting = false;
@@ -165,7 +405,11 @@ export class AcpClient {
     void this.connection.closed.then(lost);
   }
 
-  async start(cwd: string, resumeId?: string): Promise<string> {
+  async start(
+    cwd: string,
+    resumeId?: string,
+    userTurns?: readonly UserTurn[]
+  ): Promise<string> {
     if (this.started || this.closed)
       throw new ClientError("Start a new connection.");
     this.started = true;
@@ -177,7 +421,7 @@ export class AcpClient {
       const { protocolVersion, agentCapabilities } =
         await this.connection.agent.request(methods.agent.initialize, {
           protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: {},
+          clientCapabilities: { session: { cursors: {} } },
           clientInfo: {
             name: "grida-desktop",
             title: "Grida Desktop",
@@ -187,6 +431,16 @@ export class AcpClient {
       if (protocolVersion !== PROTOCOL_VERSION) {
         throw new ClientError(
           "This version of the agent is incompatible. Update the agent and try again."
+        );
+      }
+      // A separate local chat must be reopenable with session/load.
+      if (
+        agentCapabilities?.loadSession === true &&
+        advertised(agentCapabilities.sessionCapabilities?.fork)
+      ) {
+        this.forkRoot = cwd;
+        this.cursors = new ForkPoints(
+          resumeId === undefined ? undefined : userTurns
         );
       }
       let config: SessionConfigOption[] | null | undefined;
@@ -204,6 +458,7 @@ export class AcpClient {
             "This agent cannot reopen the chat. Start a new chat."
           );
         }
+        this.loadingId = resumeId;
         // Do not append the agent's history replay to Grida's retained transcript.
         const result = await this.connection.agent.request(session.load, {
           cwd,
@@ -217,6 +472,9 @@ export class AcpClient {
         throw new ClientError("The agent returned an invalid session ID.");
       if (this.closed) throw this.closed;
       this.sessionId = id;
+      this.cursors?.loaded();
+      const points = this.cursors?.points;
+      if (points?.length) this.onEvent({ type: "forkPoints", points });
       this.models(config);
       return id;
     } catch (error) {
@@ -226,19 +484,65 @@ export class AcpClient {
           ? "Could not start the local agent. Check the CLI installation and sign-in."
           : "Could not reopen this agent session. Check sign-in or start a new chat."
       );
+      this.cursors = undefined;
       this.dispose();
       throw failure;
     } finally {
+      this.loadingId = undefined;
       clearTimeout(timer);
     }
   }
 
-  async prompt(text: string): Promise<"completed" | "cancelled"> {
+  get canFork(): boolean {
+    return !!this.forkRoot && !!this.sessionId && !this.closed;
+  }
+
+  /** Ask the peer to copy the session. Keep this connection bound to the
+   * source until its owner commits the new chat and retires the connection. */
+  async fork(cursorId?: string): Promise<string> {
+    const sessionId = this.idleSession();
+    const cwd = this.forkRoot;
+    if (!cwd || !this.cursors)
+      throw new ClientError("This agent does not support branching.");
+    if (cursorId !== undefined && !this.cursors.allows(cursorId))
+      throw new ClientError("This branch point is unavailable.");
+    this.configuring = true;
+    const timer = setTimeout(
+      () =>
+        this.disconnect(
+          "Branching timed out. Check the agent before trying again."
+        ),
+      30_000
+    );
+    try {
+      const fork = await this.connection.agent.request(session.fork, {
+        sessionId,
+        cwd,
+        mcpServers: [],
+        ...(cursorId !== undefined && { cursorId }),
+      });
+      if (this.closed) throw this.closed;
+      if (!validId(fork?.sessionId) || fork.sessionId === sessionId)
+        throw new ClientError("The agent did not confirm a new branch.");
+      return fork.sessionId;
+    } catch (error) {
+      throw this.failure(error, "The local agent could not branch this chat.");
+    } finally {
+      clearTimeout(timer);
+      this.configuring = false;
+    }
+  }
+
+  async prompt(
+    text: string,
+    userId?: string
+  ): Promise<"completed" | "cancelled"> {
     const sessionId = this.idleSession();
     if (!text.trim() || Buffer.byteLength(text) > 64 * 1024) {
       throw new ClientError("Send a nonempty message of up to 64 KiB.");
     }
     this.prompting = true;
+    this.cursors?.begin(userId);
     this.outputBytes = 0;
     this.tools.clear();
     this.messageId = undefined;
@@ -284,6 +588,7 @@ export class AcpClient {
       clearTimeout(this.stopping);
       this.stopping = undefined;
       this.prompting = false;
+      this.cursors?.end();
       this.cancelReviews();
     }
   }
@@ -323,10 +628,15 @@ export class AcpClient {
     return this.changePicker("speed", id);
   }
 
+  setPlan(id: string): Promise<void> {
+    return this.changePicker("plan", id);
+  }
+
   private async changePicker(key: Picker, id: string): Promise<void> {
     const sessionId = this.idleSession();
     const current = this.pickers[key];
-    if (!current?.options.some((option) => option.id === id)) {
+    const configId = configIds[this.agent][key];
+    if (!configId || !current?.options.some((option) => option.id === id)) {
       throw new ClientError(`That ${key} is unavailable.`);
     }
     if (current.selected === id) return;
@@ -343,7 +653,7 @@ export class AcpClient {
         session.setConfigOption,
         {
           sessionId,
-          configId: configIds[this.agent][key],
+          configId,
           value: id,
         }
       );
@@ -405,7 +715,29 @@ export class AcpClient {
   }
 
   private update({ sessionId, update }: SessionNotification): void {
-    if (this.closed || sessionId !== this.sessionId) return;
+    if (this.closed || sessionId !== (this.sessionId ?? this.loadingId)) return;
+    if (this.cursors?.observe(update) && this.sessionId)
+      this.onEvent({ type: "forkPoints", points: this.cursors.points });
+    if (update.sessionUpdate === "usage_update") {
+      const { used, size } = update;
+      if (
+        Number.isSafeInteger(used) &&
+        used >= 0 &&
+        Number.isSafeInteger(size) &&
+        size > 0 &&
+        used <= size
+      )
+        this.onEvent({ type: "usage", used, size });
+      return;
+    }
+    if (update.sessionUpdate === "available_commands_update") {
+      this.onEvent({
+        type: "commands",
+        commands: commands(update.availableCommands),
+      });
+      return;
+    }
+    if (!this.sessionId) return;
     if (update.sessionUpdate === "config_option_update") {
       this.models(update.configOptions);
       return;
@@ -462,21 +794,26 @@ export class AcpClient {
     const model = picker(config, ids.model, "model");
     const effort = picker(config, ids.effort, "thought_level");
     const speed = picker(config, ids.speed, "speed");
+    // Codex collaboration is independent of the agent's permission mode.
+    const plan = ids.plan && picker(config, ids.plan, "collaboration_mode");
     const previous = this.pickers;
-    this.pickers = { model, effort, speed };
+    this.pickers = { model, effort, speed, plan };
     if (
       model ||
       effort ||
       speed ||
+      plan ||
       previous.model ||
       previous.effort ||
-      previous.speed
+      previous.speed ||
+      previous.plan
     ) {
       this.onEvent({
         type: "models",
         models: model ?? { selected: "", options: [] },
         ...(effort && { effort }),
         ...(speed && { speed }),
+        ...(plan && { plan }),
       });
     }
   }
