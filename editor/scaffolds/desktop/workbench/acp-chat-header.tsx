@@ -298,7 +298,7 @@ export function AcpChatHeader({
       controller={list}
       state={{
         sessions: visible.map((row) => row.id),
-        selected: chatId,
+        selected: current?.draftOnly ? null : chatId,
         hasUnreadChats: chats.some((chat) => !chat.archived && chat.unread),
       }}
       activityFor={(id) => ({

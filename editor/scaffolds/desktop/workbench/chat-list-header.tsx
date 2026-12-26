@@ -408,6 +408,8 @@ export function ChatListHeader({
             <DialogTitle className="sr-only">Chat list</DialogTitle>
             <ChatListBackdrop />
             <div ref={chatListPanel} className={chatListPanelClassName}>
+              {/* cmdk selects the first saved chat for an empty value. Use a
+                  distinct value to keep New chat clear until keyboard navigation. */}
               <CommandPrimitive
                 tabIndex={0}
                 className="flex min-h-0 flex-1 flex-col rounded-md outline-none"
@@ -415,11 +417,9 @@ export function ChatListHeader({
                 shouldFilter={false}
                 disablePointerSelection
                 defaultValue={
-                  !selectionDisabled &&
-                  state.selected &&
-                  state.sessions.includes(state.selected)
-                    ? state.selected
-                    : undefined
+                  !selectionDisabled && state.selected
+                    ? `chat:${state.selected}`
+                    : "none"
                 }
               >
                 <ChatListNewChatButton
@@ -452,7 +452,7 @@ export function ChatListHeader({
                             const activeRow = state.selected === id;
                             const row = (
                               <CommandPrimitive.Item
-                                value={id}
+                                value={`chat:${id}`}
                                 disabled={selectionDisabled}
                                 aria-current={activeRow ? "true" : undefined}
                                 className={cn(

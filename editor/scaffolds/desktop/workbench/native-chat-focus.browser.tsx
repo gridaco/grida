@@ -3033,6 +3033,38 @@ describe("Native chat composer focus", () => {
     await expect.element(dialog).not.toBeInTheDocument();
   });
 
+  it("leaves saved chats unselected until keyboard navigation from New chat", async () => {
+    const f = await setup();
+    await selectChat(null);
+    await expectComposerFocus(f.composer, "");
+    await click("Open chat list");
+    const list = page.getByRole("listbox", { name: "Chats" });
+    const first = list.getByRole("option", { name: "First chat" });
+    const second = list.getByRole("option", { name: "Second chat" });
+    await expect.element(first).toBeVisible();
+    for (const row of [first, second]) {
+      await expect.element(row).not.toHaveAttribute("aria-current");
+      await expect.element(row).toHaveAttribute("aria-selected", "false");
+    }
+    expect(getComputedStyle(first.element()).backgroundColor).toBe(
+      "rgba(0, 0, 0, 0)"
+    );
+    await act(async () => {
+      (list.element() as HTMLElement).focus();
+      await userEvent.keyboard("{Enter}");
+    });
+    await expect.element(list).toBeVisible();
+    await act(async () => userEvent.keyboard("{ArrowDown}"));
+    await expect.element(first).toHaveAttribute("aria-selected", "true");
+    await expect.element(first).not.toHaveAttribute("aria-current");
+    await act(async () => userEvent.keyboard("{Enter}"));
+    await expect.element(list).not.toBeInTheDocument();
+    await expect.element(page.getByText("First saved request")).toBeVisible();
+    await click("Open chat list");
+    await expect.element(first).toHaveAttribute("aria-current", "true");
+    await expect.element(first).toHaveAttribute("aria-selected", "true");
+  });
+
   it("highlights the keyboard-selected chat without outlining the list", async () => {
     await setup();
     await click("Open chat list");
