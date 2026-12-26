@@ -152,7 +152,8 @@ function peer(agent: "claude" | "codex" = "codex") {
     loadSession = true,
     fork = false,
     mcp = false,
-    options = false
+    options = false,
+    quota = false
   ) {
     const initialize = await read();
     expect(initialize).toMatchObject({
@@ -168,6 +169,7 @@ function peer(agent: "claude" | "codex" = "codex") {
         protocolVersion: 1,
         agentCapabilities: {
           loadSession,
+          ...(quota && { quota: {} }),
           mcpCapabilities: { http: true, acp: mcp },
           ...((fork || options) && {
             sessionCapabilities: {
@@ -219,6 +221,148 @@ function text(value: string) {
 }
 
 describe("AcpClient", () => {
+  it.each(["codex", "claude"] as const)(
+    "reads %s account usage alongside preview without starting a session",
+    async (name) => {
+      const p = peer(name);
+      const preview = p.client.preview(cwd);
+      await p.handshake(true, false, false, true, true);
+      const quota = await p.read();
+      const options = await p.read();
+      expect(quota).toMatchObject({ method: "quota/status", params: {} });
+      expect(options.method).toBe("session/options");
+      p.send({ id: options.id, result: { configOptions: models("a") } });
+      expect(await preview).toMatchObject({ models: { selected: "a" } });
+      const ready = p.client.pendingQuota;
+      expect(ready).toBeDefined();
+      expect(p.client.refreshQuota()).toBe(ready);
+      const resetsAt = "2038-01-01T10:15:00+03:00";
+      p.send({
+        id: quota.id,
+        result: {
+          pools: [
+            {
+              poolId: "any",
+              label: "Account",
+              url: "https://example.org",
+              description: "private",
+              _meta: { secret: "private" },
+              meters: [
+                {
+                  meterId: "one",
+                  usedPercent: 0,
+                  window: "PT5H",
+                  resetsAt,
+                  _meta: { secret: "private" },
+                },
+                { meterId: "cap", used: 12.4, limit: 50, unit: "USD" },
+                { meterId: "left", remaining: 0, unit: "credits" },
+              ],
+            },
+          ],
+        },
+      });
+      await ready;
+      expect(p.events).toEqual([
+        {
+          type: "quota",
+          quota: {
+            pools: [
+              {
+                poolId: "any",
+                label: "Account",
+                meters: [
+                  {
+                    meterId: "one",
+                    usedPercent: 0,
+                    window: "PT5H",
+                    resetsAt: Date.parse(resetsAt),
+                  },
+                  { meterId: "cap", used: 12.4, limit: 50, unit: "USD" },
+                  { meterId: "left", remaining: 0, unit: "credits" },
+                ],
+              },
+            ],
+          },
+        },
+      ]);
+      expect(p.child.stdin.readableLength).toBe(0);
+    }
+  );
+
+  it.each([undefined, sessionId])(
+    "loads a connection snapshot after session startup (%s) and accepts complete replacements",
+    async (resume) => {
+      const p = peer("claude");
+      const starting = p.client.start(cwd, resume);
+      await p.handshake(true, false, false, false, true);
+      const create = await p.read();
+      expect(create.method).toBe(resume ? "session/load" : "session/new");
+      p.send({ id: create.id, result: resume ? {} : { sessionId } });
+      expect(await starting).toBe(sessionId);
+      const quota = await p.read();
+      expect(quota).toMatchObject({ method: "quota/status", params: {} });
+      const prompt = p.client.prompt("Continue");
+      const sent = await p.read();
+      expect(sent.method).toBe("session/prompt");
+      p.send({ id: quota.id, result: { pools: [] } });
+      const push = (pools: object[]) =>
+        p.send({ method: "quota/status_update", params: { pools } });
+      const pool = {
+        poolId: "account",
+        meters: [{ meterId: "window", usedPercent: 34.5 }],
+      };
+      push([pool]);
+      push([]);
+      p.send({ id: sent.id, result: { stopReason: "end_turn" } });
+      expect(await prompt).toBe("completed");
+      expect(p.events.filter((e) => e.type === "quota")).toEqual([
+        { type: "quota", quota: { pools: [] } },
+        { type: "quota", quota: { pools: [pool] } },
+        { type: "quota", quota: { pools: [] } },
+      ]);
+    }
+  );
+
+  it("ignores unadvertised quota pushes even on a live connection", async () => {
+    const p = peer();
+    await p.start();
+    expect(p.client.refreshQuota()).toBeUndefined();
+    p.send({ method: "quota/status_update", params: { pools: [] } });
+    p.update({ sessionUpdate: "usage_update", used: 1, size: 100 });
+    await vi.waitFor(() => expect(p.events.at(-1)?.type).toBe("usage"));
+    expect(p.events.some((e) => e.type === "quota")).toBe(false);
+  });
+
+  it("bounds a stalled quota read, ignores late results and keeps provider errors out of the chat", async () => {
+    const p = peer();
+    const pending = p.client.preview(cwd);
+    const timeout = new AbortController();
+    const spy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValueOnce(timeout.signal);
+    try {
+      await p.handshake(true, false, false, false, true);
+      const request = await p.read();
+      await pending;
+      expect(request.method).toBe("quota/status");
+      timeout.abort();
+      await p.client.pendingQuota;
+      expect((await p.read()).method).toBe("$/cancel_request");
+      p.send({ id: request.id, result: { pools: [] } });
+      const retry = p.client.refreshQuota();
+      const second = await p.read();
+      p.send({
+        id: second.id,
+        error: { code: -32000, message: "private detail" },
+      });
+      await retry;
+      expect(p.events).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it.each(["claude", "codex"] as const)(
     "previews %s options with no session, tools, prompt or configuration change",
     async (name) => {

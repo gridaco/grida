@@ -40,7 +40,7 @@ const review = {
 };
 const answer = { type: "answer", id: review.id, option: "yes" } as const;
 
-function agent() {
+function agent(pendingQuota?: Promise<void>) {
   let emit: (e: AcpClientEvent) => void;
   const models = (selected: string) =>
     emit({
@@ -55,6 +55,9 @@ function agent() {
     });
   const client = {
     hasMcpTools: true,
+    pendingQuota,
+    supportsQuota: true,
+    refreshQuota: vi.fn<AcpClient["refreshQuota"]>(),
     preview: vi.fn<AcpClient["preview"]>().mockResolvedValue({
       models: {
         selected: "a",
@@ -840,6 +843,179 @@ describe("AcpWorkspace local chat list", () => {
       draft: "unsaved",
       error: expect.stringMatching(/save/),
     });
+  });
+});
+
+describe("Local account usage", () => {
+  const balance = {
+    pools: [
+      {
+        poolId: "account",
+        label: "Credits",
+        meters: [{ meterId: "balance", remaining: 12.5, unit: "credits" }],
+      },
+    ],
+  };
+
+  it("publishes models before a slow quota preview, then shares the snapshot without writing history", async () => {
+    const { w, host } = fixture();
+    const ready = Promise.withResolvers<void>();
+    const probe = agent(ready.promise);
+    w.present();
+    await setImmediate();
+    expect(w.view()).toMatchObject({
+      loadingModels: false,
+      models: { selected: "a" },
+    });
+    expect(w.view().quota).toBeUndefined();
+    expect(probe.close).not.toHaveBeenCalled();
+    probe.emit({ type: "quota", quota: balance });
+    ready.resolve();
+    await setImmediate();
+    expect(probe.close).toHaveBeenCalledOnce();
+    expect(w.present().quota).toEqual(balance);
+    expect(w.view().messages).toEqual([]);
+    expect(existsSync(host.file)).toBe(false);
+    expect(probe.start).not.toHaveBeenCalled();
+    expect(probe.prompt).not.toHaveBeenCalled();
+    await draft(w, "Keep writing");
+    await w.close();
+    expect(readFileSync(host.file, "utf8")).not.toContain("Credits");
+  });
+
+  it("ignores a preview that belongs to another agent while keeping the draft", async () => {
+    const { w } = fixture();
+    const pending = Promise.withResolvers<void>();
+    const old = agent(pending.promise);
+    w.present();
+    await setImmediate();
+    await draft(w, "Notes");
+    agent();
+    await w.dispatch({ type: "select", agent: "claude" });
+    old.emit({ type: "quota", quota: balance });
+    pending.resolve();
+    await setImmediate();
+    expect(w.view().quota).toBeUndefined();
+    expect(w.view()).toMatchObject({
+      agent: "claude",
+      draft: "Notes",
+      loadingModels: false,
+    });
+    expect(old.close).toHaveBeenCalledOnce();
+  });
+
+  it("does not let a preview delay sending or replace a live peer's quota", async () => {
+    const { w } = fixture();
+    const ready = Promise.withResolvers<void>();
+    const probe = agent(ready.promise);
+    w.present();
+    await setImmediate();
+    const live = agent();
+    await send(w, "Now");
+    expect(live.prompt).toHaveBeenCalledOnce();
+    live.emit({ type: "quota", quota: balance });
+    probe.emit({ type: "quota", quota: { pools: [] } });
+    ready.resolve();
+    await setImmediate();
+    expect(w.view().quota).toEqual(balance);
+    live.emit({ type: "usage", used: 25, size: 100 });
+    live.emit({ type: "quota", quota: { pools: [] } });
+    expect(w.view().quota).toBeUndefined();
+    expect(w.view().usage).toEqual({ used: 25, size: 100 });
+    live.emit({ type: "quota", quota: balance });
+    agent();
+    await w.dispatch({ type: "new", agent: "codex" });
+    live.emit({ type: "quota", quota: balance });
+    expect(w.view().quota).toBeUndefined();
+  });
+
+  it("expires only elapsed windows and refreshes independently of context and the popover", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const { w } = fixture();
+      const peer = agent();
+      await w.dispatch({ type: "prepare", chatId: w.view().chatId });
+      await setImmediate();
+      peer.emit({
+        type: "quota",
+        quota: {
+          pools: [
+            ...balance.pools,
+            {
+              poolId: "plan",
+              meters: [
+                {
+                  meterId: "short",
+                  usedPercent: 90,
+                  resetsAt: Date.now() + 1000,
+                },
+              ],
+            },
+          ],
+        },
+      });
+      expect(w.view().quota?.pools).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(w.view().quota).toEqual(balance);
+      expect(peer.refreshQuota).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(61_000);
+      await w.dispatch({ type: "refresh", installationsOnly: true });
+      expect(peer.refreshQuota).toHaveBeenCalledOnce();
+      await w.dispatch({ type: "refresh" });
+      expect(peer.refreshQuota).toHaveBeenCalledTimes(2);
+      expect(peer.prompt).not.toHaveBeenCalled();
+      await w.close();
+      expect(w.view().quota).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a failed quota read on focus but leaves an empty preview alone until a session opens", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { w, launch } = fixture();
+      agent();
+      w.present();
+      await setImmediate();
+      expect(w.view().models?.selected).toBe("a");
+      await w.dispatch({ type: "refresh" });
+      expect(launch).toHaveBeenCalledOnce();
+      vi.setSystemTime(Date.now() + 61_000);
+      await w.dispatch({ type: "refresh", installationsOnly: true });
+      expect(launch).toHaveBeenCalledOnce();
+      const ready = Promise.withResolvers<void>();
+      const retry = agent(ready.promise);
+      await w.dispatch({ type: "refresh" });
+      await setImmediate();
+      expect(retry.preview).toHaveBeenCalledOnce();
+      retry.emit({ type: "quota", quota: { pools: [] } });
+      ready.resolve();
+      await setImmediate();
+      vi.setSystemTime(Date.now() + 61_000);
+      await w.dispatch({ type: "refresh" });
+      await setImmediate();
+      expect(launch).toHaveBeenCalledTimes(2);
+      expect(retry.start).not.toHaveBeenCalled();
+      expect(w.view().quota).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears preview usage when an installation disappears", async () => {
+    const { w } = fixture();
+    const ready = Promise.withResolvers<void>();
+    const probe = agent(ready.promise);
+    w.present();
+    await setImmediate();
+    probe.emit({ type: "quota", quota: balance });
+    ready.resolve();
+    await setImmediate();
+    expect(w.view().quota).toEqual(balance);
+    vi.mocked(AcpProcess.discover).mockImplementation(() => undefined);
+    await w.dispatch({ type: "refresh", installationsOnly: true });
+    expect(w.view().quota).toBeUndefined();
   });
 });
 

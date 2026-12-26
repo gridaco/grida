@@ -675,6 +675,13 @@ When the agent identifies its default as a listed model, the picker shows
 that name once. The default still follows the agent until you choose a
 different model.
 
+Account usage loads automatically. Open the context meter in the composer
+to see remaining allowances, local reset times and any reported credit
+balance or monthly spending limit. The ring measures conversation context.
+A gauge appears when only account data is available. Codex can report usage
+before the first message. Claude needs a live session with access to account
+usage. Grida hides unavailable readings and keeps them out of chat history.
+
 Codex can use its local sign-in. Claude can list tools and models even
 when it cannot send a prompt.
 This launch profile restricts access to macOS Keychain, so a Claude login

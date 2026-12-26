@@ -1,3 +1,5 @@
+import type { AccountQuota } from "./account-quota";
+
 /** Isolated development workspace chat. Only Main can select a directory or launch a CLI. */
 export type AcpAgent = "codex" | "claude";
 export type AcpTool = {
@@ -76,6 +78,7 @@ export type AcpView = {
   parentChatId?: string;
   commands?: { name: string; description: string; hint?: string }[];
   usage?: { used: number; size: number };
+  quota?: AccountQuota;
 };
 export type AcpAction =
   | { type: "new" | "select"; agent: AcpAgent }

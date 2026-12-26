@@ -364,6 +364,220 @@ it("shows reported context use beside the model and clears the meter after compa
     .element(page.getByRole("button", { name: /Context:/ }))
     .not.toBeInTheDocument();
 });
+it("shows changing account limits before context is known and keeps one popover when context arrives", async () => {
+  const resetsAt = new Date(2030, 6, 16, 14, 35).getTime();
+  const meter = page.getByRole("button", { name: "Account usage" });
+  const panel = page.getByRole("dialog", { name: "Account usage" });
+  const quota = {
+    pools: [
+      {
+        poolId: "opaque-plan",
+        meters: [
+          {
+            meterId: "opaque-window",
+            label: "5h limit",
+            window: "PT5H",
+            usedPercent: 42,
+            resetsAt,
+          },
+          {
+            meterId: "opaque-week",
+            label: "Weekly limit",
+            window: "P7D",
+            usedPercent: 100,
+          },
+        ],
+      },
+      {
+        poolId: "opaque-credits",
+        label: "Credits",
+        meters: [
+          { meterId: "opaque-balance", unit: "credits", remaining: 0 },
+          {
+            meterId: "opaque-cap",
+            label: "Monthly spend limit",
+            window: "P1M",
+            unit: "USD",
+            used: 12.4,
+            limit: 50,
+          },
+        ],
+      },
+    ],
+  };
+  const { dispatch, update, container } = await setup({
+    quota,
+    draft: "Do not send",
+  });
+  await expect.element(meter).toBeVisible();
+  expect(meter.element().textContent).toBe("");
+  await meter.click();
+  await expect.element(panel).toBeVisible();
+  expect(panel.element().textContent).not.toMatch(/opaque-|Context|Estimated/);
+  for (const text of [
+    "5h limit",
+    "58% left",
+    "Weekly limit",
+    "0% left",
+    "Credits",
+    "Balance",
+    "0 credits",
+    "Monthly spend limit",
+    "75.2% left",
+    "$37.60 of $50.00",
+  ]) {
+    await expect.element(panel.getByText(text, { exact: true })).toBeVisible();
+  }
+  const date = new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(resetsAt);
+  await expect.element(panel.getByText("Resets " + date)).toBeVisible();
+  update({
+    usage: { used: 2500, size: 10000 },
+    quota: {
+      pools: [
+        {
+          poolId: "opaque-plan",
+          meters: [
+            { meterId: "opaque-window", label: "5h limit", usedPercent: 44.5 },
+          ],
+        },
+      ],
+    },
+  });
+  await expect.element(panel.getByText("55.5% left")).toBeVisible();
+  await expect.element(panel.getByText("Estimated breakdown")).toBeVisible();
+  expect(panel.element().textContent).not.toMatch(/Credits|Resets|58% left/);
+  expect(meter.all()).toHaveLength(1);
+  expect(container.scrollWidth).toBe(container.clientWidth);
+  update({ quota: undefined });
+  await expect
+    .element(page.getByRole("button", { name: "Context: 25% used" }))
+    .toBeVisible();
+  await expect.element(page.getByText("Estimated breakdown")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expectPrompt("Do not send");
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("keeps model-specific weekly limits, plan and extra spending separate in a narrow window", async () => {
+  const { container } = await setup(
+    {
+      agent: "claude",
+      agents: [{ agent: "claude", available: true }],
+      quota: {
+        pools: [
+          {
+            poolId: "p1",
+            label: "Plan usage",
+            meters: [
+              {
+                meterId: "m1",
+                label: "5-hour limit",
+                window: "PT5H",
+                usedPercent: 16.5,
+              },
+              {
+                meterId: "m2",
+                label: "Weekly limit",
+                window: "P7D",
+                usedPercent: 33,
+              },
+            ],
+          },
+          {
+            poolId: "p2",
+            label: "Opus weekly",
+            meters: [
+              {
+                meterId: "m3",
+                label: "Weekly limit",
+                window: "P7D",
+                usedPercent: 96,
+              },
+            ],
+          },
+          {
+            poolId: "p3",
+            label: "Extra usage",
+            meters: [
+              {
+                meterId: "m4",
+                label: "Monthly spend limit",
+                unit: "credits",
+                used: 1.5,
+                limit: 5,
+              },
+            ],
+          },
+        ],
+      },
+      usage: { used: 100, size: 1000 },
+    },
+    { window: { role: "chat", returnToMainWindow: async () => {} } }
+  );
+  const width = window.innerWidth,
+    height = window.innerHeight;
+  try {
+    await page.viewport(280, 340);
+    container.style.cssText = "width:280px;height:340px;";
+    await page.getByRole("button", { name: "Account usage" }).click();
+    const panel = page.getByRole("dialog", { name: "Account usage" });
+    await expect.element(panel).toBeVisible();
+    for (const text of [
+      "Plan usage",
+      "83.5% left",
+      "Weekly limit",
+      "67% left",
+      "Opus weekly",
+      "4% left",
+      "Extra usage",
+      "70% left",
+      "3.5 of 5 credits",
+    ]) {
+      await expect
+        .element(panel.getByText(text, { exact: true }))
+        .toBeVisible();
+    }
+    const body = panel.element();
+    expect(body.scrollWidth).toBe(body.clientWidth);
+    expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
+    expect(body.clientHeight).toBeLessThan(window.innerHeight);
+    await userEvent.keyboard("{Escape}");
+  } finally {
+    await page.viewport(width, height);
+  }
+});
+
+it("omits empty pools and shows reset times without inventing an allowance", async () => {
+  const { update } = await setup({ quota: { pools: [] } });
+  const meter = page.getByRole("button", { name: "Account usage" });
+  await expect.element(meter).not.toBeInTheDocument();
+  update({
+    quota: {
+      pools: [
+        {
+          poolId: "x",
+          meters: [
+            { meterId: "y", window: "P7D", resetsAt: Date.now() + 50000 },
+          ],
+        },
+      ],
+    },
+  });
+  await meter.click();
+  const panel = page.getByRole("dialog", { name: "Account usage" });
+  await expect.element(panel.getByText("Weekly limit")).toBeVisible();
+  await expect.element(panel.getByText(/^Resets /)).toBeVisible();
+  expect(panel.element().textContent).not.toMatch(/%|left|Estimated|Context/);
+  update({ quota: undefined });
+  await expect.element(meter).not.toBeInTheDocument();
+  await expect.element(panel).not.toBeInTheDocument();
+});
+
 const plan = {
   selected: "default",
   options: [

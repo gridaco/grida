@@ -21,12 +21,14 @@ import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { Readable, Writable } from "node:stream";
 import type {
+  AccountQuota,
   AcpAgent,
   AcpModels,
   AcpPermission,
   AcpTool,
 } from "../acp-contract";
 
+import { AcpQuota } from "./acp-quota";
 import { AcpMcp, type AcpMcpTools, type ToolRegistration } from "./acp-mcp";
 export type { AcpMcpTools } from "./acp-mcp";
 
@@ -45,6 +47,7 @@ export type AcpClientEvent =
       plan?: AcpModels;
       mode?: AcpModels;
     }
+  | { type: "quota"; quota: AccountQuota }
   | { type: "usage"; used: number; size: number }
   | { type: "commands"; commands: Command[] }
   | { type: "forkPoints"; points: ForkPoint[] }
@@ -649,6 +652,8 @@ export class AcpClient {
   private readonly reviews = new Map<string, Review>();
   private readonly tools = new Map<string, ToolState>();
   private pickers: Partial<Record<Picker, AcpModels>> = {};
+  private quotaSupported = false;
+  private quotaRequest?: Promise<void>;
   private sessionId?: string;
   private loadingId?: string;
   private workspaceRoot?: string;
@@ -674,6 +679,10 @@ export class AcpClient {
       { maxMessageBytes: 4 * 1024 * 1024 }
     );
     this.connection = client({ name: "grida-desktop" })
+      .onNotification(methods.client.quota.statusUpdate, ({ params }) => {
+        if (!this.closed && this.quotaSupported)
+          this.onEvent({ type: "quota", quota: AcpQuota.snapshot(params) });
+      })
       .onNotification(methods.client.session.update, ({ params }) =>
         this.update(params)
       )
@@ -725,7 +734,43 @@ export class AcpClient {
         "This version of the agent is incompatible. Update the agent and try again."
       );
     }
+    this.quotaSupported = advertised(agentCapabilities?.quota);
     return agentCapabilities;
+  }
+
+  /** One connection-wide snapshot, independent of model and turn requests.
+   * Replies and notifications each replace the entire preceding snapshot. */
+  refreshQuota() {
+    if (!this.quotaSupported || this.closed) return;
+    return (this.quotaRequest ??= this.readQuota().finally(() => {
+      this.quotaRequest = undefined;
+    }));
+  }
+
+  get supportsQuota() {
+    return this.quotaSupported;
+  }
+
+  get pendingQuota() {
+    return this.quotaRequest;
+  }
+
+  private async readQuota() {
+    try {
+      const result = await this.connection.agent.request(
+        methods.agent.quota.status,
+        {},
+        {
+          cancellationSignal: AbortSignal.timeout(7_000),
+          stopWaitingOnCancel: true,
+        }
+      );
+      if (!this.closed)
+        this.onEvent({ type: "quota", quota: AcpQuota.snapshot(result) });
+    } catch {
+      // An optional quota read can fail independently of a perfectly usable
+      // chat. Do not forward account errors, request a login or block Send.
+    }
   }
 
   /** A one-shot options request never opens a session or registers tools. */
@@ -739,6 +784,7 @@ export class AcpClient {
     );
     try {
       const agent = await this.initialize();
+      void this.refreshQuota();
       if (!advertised(agent?.sessionCapabilities?.options)) return;
       if (
         sessionId !== undefined &&
@@ -828,6 +874,8 @@ export class AcpClient {
       const points = this.cursors?.points;
       if (points?.length) this.onEvent({ type: "forkPoints", points });
       this.models(config);
+      // Some agents can only retrieve account usage through a live session.
+      void this.refreshQuota();
       return id;
     } catch (error) {
       const failure = this.failure(

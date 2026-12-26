@@ -15,6 +15,7 @@ import {
   validTool,
   type AcpClientEvent,
 } from "./acp-client";
+import { AcpQuota } from "./acp-quota";
 import { AcpProcess, type AcpInstall } from "./acp-process";
 import { AcpDesktopTools } from "./acp-desktop-tools";
 import type { AcpExtensions } from "./acp-extensions";
@@ -177,6 +178,9 @@ export class AcpWorkspace {
   private probe?: { owner?: ReturnType<typeof AcpProcess.launch> };
   private commands?: AcpView["commands"];
   private usage?: AcpView["usage"];
+  private quota?: AcpView["quota"];
+  private quotaExpiry?: NodeJS.Timeout;
+  private quotaCheckedAt?: number;
   // Only local message IDs cross the bridge. Cursor authority is live and session-scoped.
   private readonly cursors = new Map<string, string>();
   private sessionId?: string;
@@ -260,6 +264,34 @@ export class AcpWorkspace {
     });
   }
 
+  private setQuota(value?: AcpView["quota"]) {
+    clearTimeout(this.quotaExpiry);
+    const now = Date.now();
+    this.quotaCheckedAt = value ? now : undefined;
+    this.quota = value && AcpQuota.current(value, now);
+    const snapshot = this.quota;
+    if (!snapshot) return;
+    const nextReset = Math.min(
+      ...snapshot.pools.flatMap((pool) =>
+        pool.meters.map((meter) => meter.resetsAt ?? Infinity)
+      )
+    );
+    if (!Number.isFinite(nextReset)) return;
+    // Long monthly windows can exceed Node's maximum timeout.
+    this.quotaExpiry = setTimeout(
+      () => {
+        if (this.closed || this.quota !== snapshot) return;
+        this.setQuota(snapshot);
+        if (Date.now() < nextReset) return;
+        this.publish();
+        if (this.connection) void this.connection.client.refreshQuota();
+        else void this.previewModels();
+      },
+      Math.min(nextReset - now, 2_147_483_647)
+    );
+    this.quotaExpiry.unref();
+  }
+
   private refreshAgents(installationsOnly: boolean) {
     const { agent } = this.chat;
     const previous = this.installations.get(agent)?.identity;
@@ -274,12 +306,25 @@ export class AcpWorkspace {
     if (changed && !this.connection) {
       this.stopPreview();
       this.preview = undefined;
+      this.setQuota();
       if (this.error === agentUnavailable && this.installations.has(agent))
         this.error = undefined;
     }
     const retry = !installationsOnly && !this.preview && !this.error;
     const pending = this.probe;
-    if (changed || retry) void this.previewModels();
+    // Focus can follow usage in another app. Passive installation polling
+    // must never make account requests or repeatedly launch an adapter.
+    const due =
+      !installationsOnly &&
+      !this.chat.archived &&
+      this.quotaCheckedAt !== undefined &&
+      Date.now() - this.quotaCheckedAt > 60_000;
+    if (due && this.connection && this.sessionId) {
+      this.quotaCheckedAt = Date.now();
+      void this.connection.client.refreshQuota();
+    }
+    if (changed || retry || (due && !this.connection))
+      void this.previewModels();
     if (availabilityChanged || changed || this.probe !== pending)
       this.publish();
   }
@@ -320,18 +365,41 @@ export class AcpWorkspace {
       if (!(await this.retired) || this.probe !== probe) return;
       await this.host.check();
       if (this.probe !== probe) return;
-      // No tool source, session, prompt, credentials or extension grants.
+      // A preview creates no session, grant or history. Keep the most
+      // recent account snapshot private until the project is rechecked.
+      let quota: AcpView["quota"];
       const owner = AcpProcess.launch(
         install,
         this.host.bundle,
         this.host.root,
-        () => {}
+        (event) => {
+          if (this.probe === probe && event.type === "quota")
+            quota = event.quota;
+        }
       );
       probe.owner = owner;
-      const choices = await owner.client.preview(this.host.root, peer);
+      const choices = await owner.client
+        .preview(this.host.root, peer)
+        .catch(() => undefined);
       if (this.probe !== probe) return;
       await this.host.check();
-      if (this.probe === probe) this.preview = choices;
+      if (this.probe !== probe) return;
+      if (choices) this.preview = choices;
+      const pending = owner.client.pendingQuota;
+      if (pending) {
+        // Model selection and Send stay usable while quota loads.
+        this.publish();
+        await pending;
+        if (this.probe !== probe) return;
+        await this.host.check();
+        if (this.probe !== probe) return;
+      }
+      this.setQuota(quota);
+      // A timeout can recover on focus. A successful empty preview can
+      // mean the agent needs a session, so don't keep starting processes.
+      if (owner.client.supportsQuota && !quota)
+        this.quotaCheckedAt = Date.now();
+      else if (!this.quota) this.quotaCheckedAt = undefined;
     } catch {
       // An optional lookup must not block the draft or surface startup errors
       // before the user asks to connect. An explicit action can still retry.
@@ -383,7 +451,8 @@ export class AcpWorkspace {
         this.connection?.client.hasMcpTools === false
           ? undefined
           : this.selection?.label,
-      loadingModels: !!this.probe,
+      loadingModels: !!this.probe && !this.preview,
+      quota: this.quota,
       ...(this.preview ?? {
         models: this.models,
         effort: this.effort,
@@ -455,7 +524,9 @@ export class AcpWorkspace {
       if (this.chat.archived) {
         this.stopPreview();
         this.preview = undefined;
-      } else void this.previewModels();
+        this.setQuota();
+      } else if (this.connection) void this.connection.client.refreshQuota();
+      else void this.previewModels();
     }
     this.publish();
   }
@@ -490,6 +561,7 @@ export class AcpWorkspace {
     this.mode = undefined;
     this.beforePlan = undefined;
     this.usage = undefined;
+    this.setQuota();
     this.commands = undefined;
     this.cursors.clear();
     this.sessionId = undefined;
@@ -506,6 +578,10 @@ export class AcpWorkspace {
     switch (event.type) {
       case "commands":
         this.commands = event.commands;
+        break;
+      case "quota":
+        if (this.chat.archived) return;
+        this.setQuota(event.quota);
         break;
       case "usage":
         this.usage = { used: event.used, size: event.size };
@@ -846,6 +922,7 @@ export class AcpWorkspace {
 
   private async connect(chat: Chat, current: () => boolean) {
     this.stopPreview();
+    if (!this.connection) this.setQuota();
     const revision = this.generation;
     if (!(await this.retired))
       throw new ClientError(
@@ -899,6 +976,7 @@ export class AcpWorkspace {
       );
       if (!current() || this.connection !== owner) return;
       this.sessionId = session;
+      if (owner.client.supportsQuota) this.quotaCheckedAt = Date.now();
       this.preview = undefined;
       this.models ??= { selected: "", options: [] };
       chat.canFork = owner.client.canFork;

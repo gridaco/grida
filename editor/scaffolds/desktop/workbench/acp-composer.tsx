@@ -366,7 +366,7 @@ export function AcpComposer({
               }
             : undefined,
         }}
-        modelLeading={usage && <ContextMeter usage={usage} />}
+        modelLeading={<ContextMeter usage={usage} quota={view.quota} />}
         modelPicker={
           <AcpModelPicker
             key={chatId + agent}

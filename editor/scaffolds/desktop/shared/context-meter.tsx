@@ -1,13 +1,12 @@
-/**
- * Desktop context meter — the reported or estimated context occupancy and an
- * estimated breakdown of the visible conversation.
- *
- * Renders nothing until the model's window is known and the visible transcript
- * has a reported or estimated context size.
- */
+/** Shared composer control for account allowances and conversation usage.
+ * The ring always represents context, which may arrive after account data. */
 
 "use client";
 
+import { useMemo } from "react";
+import { GaugeIcon } from "lucide-react";
+import type { AccountQuota } from "@/lib/agent-chat/account-quota";
+import { AccountQuotaDisplay } from "@/lib/agent-chat/account-quota-display";
 import { Button } from "@app/ui/components/button";
 import {
   Popover,
@@ -47,23 +46,125 @@ const CATEGORIES = [
   { key: "other", label: "Other", color: "bg-muted-foreground/40" },
 ] as const;
 
-/**
- * The ring and its breakdown for an already computed usage. Renders nothing
- * until both the window and the transcript size are known.
- */
+type ContextUsage = Pick<
+  ReturnType<typeof computeContextUsage>,
+  "usedTokens" | "maxTokens" | "percent" | "breakdown"
+> &
+  Partial<Pick<ReturnType<typeof computeContextUsage>, "measured">>;
+
 export function ContextMeter({
   usage,
   costUsd,
+  quota,
 }: {
-  usage: Pick<
-    ReturnType<typeof computeContextUsage>,
-    "usedTokens" | "maxTokens" | "percent" | "breakdown"
-  > &
-    Partial<Pick<ReturnType<typeof computeContextUsage>, "measured">>;
+  usage?: ContextUsage;
+  costUsd?: number;
+  quota?: AccountQuota;
+}) {
+  const groups = useMemo(() => AccountQuotaDisplay.groups(quota), [quota]);
+  const context = usage?.maxTokens && usage.usedTokens ? usage : undefined;
+  if (!context && !groups.length) return null;
+  const label = groups.length ? "Account usage" : "Context window";
+  const pct = context && percent.format(context.percent);
+  return (
+    <Popover>
+      <ComposerToolbarTooltip
+        label={
+          pct
+            ? `${label} · ${pct} ${groups.length ? "context " : ""}used`
+            : label
+        }
+      >
+        <PopoverTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className={cn(
+              composerToolbarButtonClassName,
+              "w-7 text-muted-foreground"
+            )}
+            aria-label={groups.length ? label : `Context: ${pct} used`}
+            aria-description={
+              groups.length && pct ? `Context: ${pct} used` : undefined
+            }
+          >
+            {context ? (
+              <Ring ratio={context.percent} />
+            ) : (
+              <GaugeIcon aria-hidden className="size-4" />
+            )}
+          </Button>
+        </PopoverTrigger>
+      </ComposerToolbarTooltip>
+
+      <PopoverContent
+        aria-label={label}
+        align="start"
+        side="top"
+        collisionPadding={8}
+        className="max-h-[min(80vh,var(--radix-popover-content-available-height))] w-72 max-w-[calc(100vw-1rem)] divide-y overflow-y-auto overscroll-contain rounded-xl p-0"
+      >
+        {groups.map((group) => (
+          <section
+            key={group.key}
+            className="space-y-2.5 p-3 text-xs wrap-anywhere"
+          >
+            {group.heading && <h3 className="font-medium">{group.heading}</h3>}
+            <dl className="space-y-3">
+              {group.rows.map((row) => (
+                <div
+                  key={row.key}
+                  className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1"
+                >
+                  <dt
+                    className={
+                      group.heading ? "text-muted-foreground" : "font-medium"
+                    }
+                  >
+                    {row.label}
+                  </dt>
+                  <dd className="font-medium tabular-nums">{row.value}</dd>
+                  {row.share !== undefined && (
+                    <dd
+                      aria-hidden
+                      className="h-1.5 w-full overflow-hidden rounded-full bg-muted-foreground/15"
+                    >
+                      <div
+                        className="h-full rounded-full bg-foreground/75"
+                        style={{ width: `${row.share}%` }}
+                      />
+                    </dd>
+                  )}
+                  {row.detail && (
+                    <dd className="text-[11px] text-muted-foreground tabular-nums">
+                      {row.detail}
+                    </dd>
+                  )}
+                  {row.reset && (
+                    <dd className="text-[11px] text-muted-foreground">
+                      {row.reset}
+                    </dd>
+                  )}
+                </div>
+              ))}
+            </dl>
+          </section>
+        ))}
+        {context && <ContextDetails usage={context} costUsd={costUsd} />}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function ContextDetails({
+  usage,
+  costUsd,
+}: {
+  usage: ContextUsage;
   costUsd?: number;
 }) {
   const { usedTokens, maxTokens, percent: ratio, breakdown } = usage;
-  if (maxTokens === 0 || usedTokens === 0) return null;
   // Experience contract: an estimate is labeled as one.
   const source = usage.measured ? "Reported by provider" : "Estimated";
 
@@ -84,80 +185,61 @@ export function ContextMeter({
   ];
 
   return (
-    <Popover>
-      <ComposerToolbarTooltip label={`Context window · ${pct} used`}>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className={cn(
-              composerToolbarButtonClassName,
-              "w-7 text-muted-foreground"
-            )}
-            aria-label={`Context: ${pct} used`}
-          >
-            <Ring ratio={ratio} />
-          </Button>
-        </PopoverTrigger>
-      </ComposerToolbarTooltip>
-
-      <PopoverContent align="start" className="w-72 rounded-xl p-0">
-        <div className="space-y-2 p-3">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium">
-              Context · {pct}{" "}
-              <span className="font-normal text-muted-foreground">
-                · {source}
-              </span>
+    <section>
+      <div className="space-y-2 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-1 text-xs">
+          <span className="font-medium">
+            Context · {pct}{" "}
+            <span className="font-normal text-muted-foreground">
+              · {source}
             </span>
-            <span className="font-mono text-muted-foreground">
-              {compact.format(usedTokens)} / {compact.format(maxTokens)}
-            </span>
-          </div>
-          <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted-foreground/15">
-            {CATEGORIES.map((c) =>
-              breakdown[c.key] > 0 ? (
-                <div
-                  key={c.key}
-                  className={c.color}
-                  style={{ width: `${(breakdown[c.key] / maxTokens) * 100}%` }}
-                />
-              ) : null
-            )}
-          </div>
+          </span>
+          <span className="font-mono text-muted-foreground">
+            {compact.format(usedTokens)} / {compact.format(maxTokens)}
+          </span>
         </div>
-
-        <div className="space-y-1 border-t p-3">
-          <div className="text-[11px] font-medium text-muted-foreground">
-            Estimated breakdown
-          </div>
-          {rows.map((r) => (
-            <div key={r.key} className="flex items-center gap-2 text-[11px]">
-              <span
-                className={cn("size-2 shrink-0 rounded-[2px]", r.color)}
-                aria-hidden
+        <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted-foreground/15">
+          {CATEGORIES.map((c) =>
+            breakdown[c.key] > 0 ? (
+              <div
+                key={c.key}
+                className={c.color}
+                style={{ width: `${(breakdown[c.key] / maxTokens) * 100}%` }}
               />
-              <span className="flex-1 text-muted-foreground">{r.label}</span>
-              <span className="w-12 text-right font-mono tabular-nums text-muted-foreground">
-                {compact.format(r.tokens)}
-              </span>
-              <span className="w-12 text-right font-mono tabular-nums">
-                {rowPercent.format(r.tokens / maxTokens)}
-              </span>
-            </div>
-          ))}
+            ) : null
+          )}
         </div>
-        {typeof costUsd === "number" && costUsd > 0 ? (
-          <div className="flex items-center justify-between border-t px-3 py-2 text-xs">
-            <span className="text-muted-foreground">Estimated base cost</span>
-            <span className="font-mono tabular-nums">
-              {formatCostUsd(costUsd)}
+      </div>
+
+      <div className="space-y-1 border-t p-3">
+        <div className="text-[11px] font-medium text-muted-foreground">
+          Estimated breakdown
+        </div>
+        {rows.map((r) => (
+          <div key={r.key} className="flex items-center gap-2 text-[11px]">
+            <span
+              className={cn("size-2 shrink-0 rounded-[2px]", r.color)}
+              aria-hidden
+            />
+            <span className="flex-1 text-muted-foreground">{r.label}</span>
+            <span className="w-12 text-right font-mono tabular-nums text-muted-foreground">
+              {compact.format(r.tokens)}
+            </span>
+            <span className="w-12 text-right font-mono tabular-nums">
+              {rowPercent.format(r.tokens / maxTokens)}
             </span>
           </div>
-        ) : null}
-      </PopoverContent>
-    </Popover>
+        ))}
+      </div>
+      {typeof costUsd === "number" && costUsd > 0 ? (
+        <div className="flex items-center justify-between border-t px-3 py-2 text-xs">
+          <span className="text-muted-foreground">Estimated base cost</span>
+          <span className="font-mono tabular-nums">
+            {formatCostUsd(costUsd)}
+          </span>
+        </div>
+      ) : null}
+    </section>
   );
 }
 
