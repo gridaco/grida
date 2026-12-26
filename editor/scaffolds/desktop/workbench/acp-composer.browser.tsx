@@ -62,7 +62,10 @@ async function setup(
           publish = listener;
           return () => {};
         },
-        dispatch,
+        // A window focus event can trigger passive installation discovery.
+        // Record the composer actions independently of browser focus.
+        dispatch: (action) =>
+          action.type === "refresh" ? Promise.resolve() : dispatch(action),
       }}
     />
   );

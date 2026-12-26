@@ -95,7 +95,8 @@ export type AcpAction =
   | { type: "archive" | "restore" | "unread" | "delete"; id: string }
   | { type: "draft" | "send"; text: string; chatId: string }
   | { type: "answer"; id: string; option: string }
-  | { type: "stop" | "refresh" };
+  | { type: "stop" }
+  | { type: "refresh"; installationsOnly?: boolean };
 export type AcpBridge = {
   /** Only the workspace can create a chat window. Its peer can only return. */
   window?:

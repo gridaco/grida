@@ -149,7 +149,7 @@ export namespace AcpProcess {
     const current = discover(install.agent, bundle, root);
     if (!current || current.identity !== install.identity)
       throw new ClientError(
-        "The installation changed. Select Check again before sending."
+        "The installation changed before the agent started."
       );
     const { agent, cli, adapter } = current;
     const programs =

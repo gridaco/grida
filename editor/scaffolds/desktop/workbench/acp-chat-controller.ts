@@ -11,6 +11,7 @@ export class AcpChatController {
   private lifetime?: object;
   private observation = 0;
   private request = 0;
+  private checkingAgents = false;
   private queuedEffort?: { type: "effort"; id: string; chatId: string };
   private edit?: { chatId: string; text: string };
 
@@ -85,6 +86,26 @@ export class AcpChatController {
     const lifetime = this.lifetime;
     const { view, pending } = this.snapshot;
     if (!view || !lifetime) return;
+    if (action.type === "refresh") {
+      // Availability updates arrive via the subscription. No pending action,
+      // error reset or draft lock while a background lookup is in flight.
+      if (
+        this.checkingAgents ||
+        pending ||
+        view.status !== "idle" ||
+        view.preparing
+      )
+        return;
+      this.checkingAgents = true;
+      try {
+        await this.bridge.dispatch(action);
+      } catch {
+        // A turn or window transfer can overtake a passive check.
+      } finally {
+        this.checkingAgents = false;
+      }
+      return;
+    }
     if (action.type === "draft") {
       if (
         action.chatId !== view.chatId ||

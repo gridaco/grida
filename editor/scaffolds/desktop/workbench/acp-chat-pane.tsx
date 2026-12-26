@@ -10,7 +10,6 @@ import {
 import {
   CheckIcon,
   ChevronDownIcon,
-  RefreshCwIcon,
   CircleAlertIcon,
   ShieldQuestionIcon,
   PanelLeftOpenIcon,
@@ -22,7 +21,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@app/ui/components/dropdown-menu";
 import { Button } from "@app/ui/components/button";
@@ -166,6 +164,28 @@ function Chat({ controller, state, view, popOut }: ChatProps) {
       : !active?.available
         ? active?.reason || names[agent] + " is unavailable."
         : undefined);
+  const missingAgent = view.agents.some((entry) => !entry.available);
+  useEffect(() => {
+    const refresh = () => void dispatch({ type: "refresh" });
+    window.addEventListener("focus", refresh);
+    const timer = missingAgent
+      ? window.setInterval(() => {
+          if (!document.hidden)
+            void dispatch({ type: "refresh", installationsOnly: true });
+        }, 5_000)
+      : undefined;
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.clearInterval(timer);
+    };
+  }, [dispatch, missingAgent]);
+  // The CLI can change between its last check and launch. Recheck the
+  // installation after a failure, without replaying the user's request.
+  useEffect(() => {
+    if (view.error && status === "idle")
+      void dispatch({ type: "refresh", installationsOnly: true });
+  }, [dispatch, view.error, status]);
+
   const transcript = useRef<AcpTranscriptHandle>(null);
   const pane = useRef<HTMLDivElement>(null);
 
@@ -217,19 +237,17 @@ function Chat({ controller, state, view, popOut }: ChatProps) {
                 <p className="min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap">
                   {error}
                 </p>
-                {!locked && (
+                {!locked && (needsNewChat || state.error) && (
                   <Button
                     size="xs"
                     variant="outline"
                     onClick={() =>
                       needsNewChat
                         ? void dispatch({ type: "new", agent })
-                        : state.error
-                          ? void controller.reload()
-                          : void dispatch({ type: "refresh" })
+                        : void controller.reload()
                     }
                   >
-                    {needsNewChat ? "Start fresh" : "Check again"}
+                    {needsNewChat ? "Start fresh" : "Reload chat"}
                   </Button>
                 )}
               </div>
@@ -305,7 +323,11 @@ function EmptyChatAgentPicker({
   const Logo = logos[agent];
   const selected = useRef(false);
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) void controller.dispatch({ type: "refresh" });
+      }}
+    >
       <h2 aria-label={names[agent]} className="my-auto">
         <DropdownMenuTrigger asChild>
           <button
@@ -354,26 +376,21 @@ function EmptyChatAgentPicker({
               }}
             >
               <Mark aria-hidden className="size-4" />
-              <span className="min-w-0 flex-1">
-                {names[entry.agent]}
-                {!entry.available && (
-                  <span className="block text-xs wrap-anywhere text-muted-foreground">
-                    {entry.reason || "Unavailable"}
-                  </span>
-                )}
-              </span>
+              <span className="min-w-0 flex-1">{names[entry.agent]}</span>
+              {!entry.available && (
+                <span
+                  className="text-xs text-muted-foreground"
+                  title={entry.reason}
+                >
+                  Not found
+                </span>
+              )}
               {agent === entry.agent && (
                 <CheckIcon aria-hidden className="size-3.5" />
               )}
             </DropdownMenuItem>
           );
         })}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onSelect={() => void controller.dispatch({ type: "refresh" })}
-        >
-          <RefreshCwIcon aria-hidden /> Check again
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

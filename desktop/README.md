@@ -664,7 +664,9 @@ to reopen it. Quit the previous instance before testing a rebuild. No editor
 development server is required.
 
 In an empty chat, click the centered agent icon or name to choose Claude or
-Codex. Switching keeps your draft and returns focus to the composer. Once a
+Codex. Grida checks for installations automatically when the window gains
+focus, when the picker opens and while an agent is missing. Switching
+keeps your draft and returns focus to the composer. Once a
 conversation starts, use **New chat** in the chat list to choose another agent.
 The composer uses the same model picker as Grida Agent. Model and effort
 choices load automatically for the active chat. A read-only options request can

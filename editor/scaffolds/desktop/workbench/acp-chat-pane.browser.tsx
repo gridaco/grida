@@ -139,12 +139,12 @@ it("opens the agent menu from the empty heading by keyboard and disables unavail
   await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
   await expect.element(picker).toHaveFocus();
   await userEvent.keyboard("{Enter}");
-  await expect
-    .element(menu("Install Claude"))
-    .toHaveAttribute("aria-disabled", "true");
+  await expect.element(menu("Claude")).toHaveAttribute("aria-disabled", "true");
+  expect(page.getByRole("menuitem").all()).toHaveLength(2);
+  await expect.element(menu("Check again")).not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
   await expect.element(picker).toHaveFocus();
-  expect(dispatch).not.toHaveBeenCalled();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "refresh" });
 });
 
 it("keeps text across agent selection, sends with Enter, and accepts only the active agent's permission choices", async () => {
@@ -251,6 +251,24 @@ it("shows saved chats and requires a new chat to change agent after the first se
   expect(dispatch).toHaveBeenLastCalledWith({ type: "select", agent: "codex" });
 });
 
+it("automatically discovers an installation while chat stays open, without sending the draft", async () => {
+  const { dispatch, update } = setup({
+    agents: [{ agent: "codex", available: false, reason: "Codex not found." }],
+    draft: "Keep me",
+  });
+  await expect.element(input).toHaveTextContent("Keep me");
+  await expect.element(button("Send")).toBeDisabled();
+  await expect
+    .poll(() => dispatch.mock.calls.at(-1)?.[0], { timeout: 7500 })
+    .toEqual({ type: "refresh", installationsOnly: true });
+  update({ agents: [{ agent: "codex", available: true }], draft: "Keep me" });
+  await expect.element(button("Send")).toBeEnabled();
+  await expect.element(input).toHaveTextContent("Keep me");
+  expect(
+    dispatch.mock.calls.every(([action]) => action.type === "refresh")
+  ).toBe(true);
+}, 10000);
+
 it("refreshes an unavailable CLI and sends model changes only when offered", async () => {
   const { dispatch, update } = setup();
   await expect.element(input).toBeVisible();
@@ -260,7 +278,8 @@ it("refreshes an unavailable CLI and sends model changes only when offered", asy
   });
   await expect.element(button("Send")).toBeDisabled();
   await expect.element(modelPicker).not.toBeInTheDocument();
-  await button("Check again").click();
+  await expect.element(button("Check again")).not.toBeInTheDocument();
+  window.dispatchEvent(new Event("focus"));
   expect(dispatch).toHaveBeenLastCalledWith({ type: "refresh" });
   update({
     draft: "Keep me",
@@ -380,8 +399,14 @@ it("can explicitly recover when the background preview is unavailable", async ()
   await expect.element(button("Stop")).toBeEnabled();
   await expect.element(input).toHaveTextContent("Still writing");
   update({ error: "Agent could not connect" });
+  await expect
+    .poll(() => dispatch.mock.calls.at(-1)?.[0])
+    .toEqual({ type: "refresh", installationsOnly: true });
   await button("Retry").click();
-  expect(dispatch).toHaveBeenCalledTimes(2);
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "prepare",
+    chatId: "current",
+  });
   update({ models: { selected: "", options: [] } });
   await expect
     .element(page.getByText("This agent doesn’t offer model choices."))
@@ -391,7 +416,9 @@ it("can explicitly recover when the background preview is unavailable", async ()
   await expect
     .element(page.getByText("This agent doesn’t offer model choices."))
     .toBeVisible();
-  expect(dispatch).toHaveBeenCalledTimes(2);
+  expect(
+    dispatch.mock.calls.filter(([action]) => action.type === "prepare")
+  ).toHaveLength(2);
 });
 
 it("shows Ultracode only on supported Claude models and waits for confirmation", async () => {

@@ -29,6 +29,33 @@ function setup() {
   return { controller, chat, dispatch, read, publish, disconnect };
 }
 
+it("coalesces passive discovery without blocking Send or surfacing a late window error", async () => {
+  const { controller, chat, dispatch, publish, disconnect } = setup();
+  publish(chat);
+  const flight = Promise.withResolvers<void>();
+  dispatch.mockReturnValueOnce(flight.promise);
+  const checking = controller.dispatch({ type: "refresh" });
+  await controller.dispatch({ type: "refresh" });
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(AcpChatController.canSend(controller.read())).toBe(true);
+  await controller.dispatch({
+    type: "send",
+    chatId: chat.chatId,
+    text: chat.draft,
+  });
+  publish({ ...chat, status: "running" });
+  flight.reject(new Error("Chat is moving"));
+  await checking;
+  await controller.dispatch({ type: "refresh" });
+  disconnect();
+  await controller.dispatch({ type: "refresh" });
+  expect(dispatch.mock.calls.map(([action]) => action.type)).toEqual([
+    "refresh",
+    "send",
+  ]);
+  expect(controller.read().error).toBeUndefined();
+});
+
 it("keeps a newer chat when the initial read resolves late and ignores detached updates", async () => {
   const { controller, chat, read, publish, disconnect } = setup();
   publish({ ...chat, chatId: "next" });

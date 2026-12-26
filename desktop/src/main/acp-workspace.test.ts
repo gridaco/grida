@@ -187,6 +187,7 @@ describe("AcpWorkspace", () => {
       const peer = agent();
       peer[stage].mockRejectedValueOnce(new LoginRequired(signIn));
       await send(w, "try this");
+      await w.dispatch({ type: "refresh" });
       expect(w.view()).toMatchObject({
         status: "idle",
         draft: "try this",
@@ -876,6 +877,74 @@ describe("local model picker", () => {
     expect(live.start).toHaveBeenCalledOnce();
   });
 
+  it("notices a missing or upgraded installation and only replaces the affected preview", async () => {
+    const { w, launch, host } = fixture();
+    const scan = { type: "refresh", installationsOnly: true } as const;
+    const discover = vi.mocked(AcpProcess.discover);
+    const installed = discover.getMockImplementation()!;
+    const first = agent();
+    w.present();
+    await setImmediate();
+    await draft(w, "keep me");
+    host.publish.mockClear();
+    await w.dispatch({ type: "refresh" });
+    expect(host.publish).not.toHaveBeenCalled();
+    discover.mockImplementation((agent, ...rest) =>
+      agent === "claude" ? undefined : installed(agent, ...rest)
+    );
+    await w.dispatch(scan);
+    expect(w.view().agents[1].available).toBe(false);
+    expect(w.view().models?.selected).toBe("a");
+    expect(launch).toHaveBeenCalledOnce();
+    discover.mockImplementation(() => undefined);
+    await w.dispatch(scan);
+    expect(w.view().models).toBeUndefined();
+    expect(w.view().agents[0]).toMatchObject({
+      available: false,
+      reason: "Codex not found.",
+    });
+    discover.mockImplementation(installed);
+    const returned = agent();
+    await w.dispatch(scan);
+    await setImmediate();
+    expect(returned.preview).toHaveBeenCalledOnce();
+    const upgraded = agent();
+    discover.mockImplementation((agent, ...rest) => ({
+      ...installed(agent, ...rest)!,
+      identity: agent + "-next",
+    }));
+    await w.dispatch({ type: "refresh" });
+    await setImmediate();
+    expect(upgraded.preview).toHaveBeenCalledOnce();
+    expect(w.view()).toMatchObject({
+      draft: "keep me",
+      agent: "codex",
+      messages: [],
+      models: { selected: "a" },
+    });
+    for (const peer of [first, returned, upgraded]) {
+      expect(peer.start).not.toHaveBeenCalled();
+      expect(peer.prompt).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps the connected session usable when its CLI disappears", async () => {
+    const { w, launch } = fixture();
+    const peer = agent();
+    await send(w, "hello");
+    vi.mocked(AcpProcess.discover).mockReturnValue(undefined);
+    await w.dispatch({ type: "refresh" });
+    expect(
+      w.view().agents.find((a) => a.agent === w.view().agent)?.available
+    ).toBe(true);
+    await send(w, "next");
+    expect(launch).toHaveBeenCalledOnce();
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    expect(peer.close).not.toHaveBeenCalled();
+    await w.dispatch({ type: "new", agent: "codex" });
+    expect(w.view().agents.every((a) => !a.available)).toBe(true);
+  });
+
   it("rejects obsolete preview choices when the live session no longer advertises them", async () => {
     const { w } = fixture();
     const preview = agent();
@@ -953,6 +1022,8 @@ describe("local model picker", () => {
     expect(w.present().loadingModels).toBe(false);
     expect(launch).toHaveBeenCalledOnce();
     expect(first.close).toHaveBeenCalledOnce();
+    await w.dispatch({ type: "refresh", installationsOnly: true });
+    expect(launch).toHaveBeenCalledOnce();
     const next = agent();
     await w.dispatch({ type: "refresh" });
     await setImmediate();

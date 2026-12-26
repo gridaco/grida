@@ -48,6 +48,7 @@ type Host = {
 };
 
 const limit = 16 * 1024 * 1024;
+const agentUnavailable = "The agent is unavailable.";
 const saveFailure =
   "Could not save local history. Check available storage before continuing.";
 
@@ -251,12 +252,35 @@ export class AcpWorkspace {
         available: !!found,
         reason: found
           ? undefined
-          : "Install " +
-            (agent === "codex" ? "Codex" : "Claude") +
-            " and check again.",
+          : (agent === "codex" ? "Codex" : "Claude") + " not found.",
       };
     });
   }
+
+  private refreshAgents(installationsOnly: boolean) {
+    const { agent } = this.chat;
+    const previous = this.installations.get(agent)?.identity;
+    const agents = this.scan();
+    const changed = previous !== this.installations.get(agent)?.identity;
+    const availabilityChanged = agents.some(
+      (entry, i) => entry.available !== this.agents[i].available
+    );
+    this.agents = agents;
+    // The installation is for the next launch. A running peer still owns
+    // its session, even if its executable has been upgraded or removed.
+    if (changed && !this.connection) {
+      this.stopPreview();
+      this.preview = undefined;
+      if (this.error === agentUnavailable && this.installations.has(agent))
+        this.error = undefined;
+    }
+    const retry = !installationsOnly && !this.preview && !this.error;
+    const pending = this.probe;
+    if (changed || retry) void this.previewModels();
+    if (availabilityChanged || changed || this.probe !== pending)
+      this.publish();
+  }
+
   /** Called after admitting the chat frame. A reload or a window handoff
    * shares the active snapshot, including a pending or failed lookup. */
   present() {
@@ -333,7 +357,12 @@ export class AcpWorkspace {
         unread: c.unread,
         title: chatTitle(c),
       })),
-      agents: this.agents,
+      agents:
+        this.connection && !this.installations.has(agent)
+          ? this.agents.map((entry) =>
+              entry.agent === agent ? { agent, available: true } : entry
+            )
+          : this.agents,
       status: this.status,
       error: this.error,
       permissions: this.permissions,
@@ -357,7 +386,7 @@ export class AcpWorkspace {
         !!this.chat.peer &&
         !this.chat.outstanding &&
         this.chat.canFork !== false &&
-        this.installations.has(agent),
+        (!!this.connection || this.installations.has(agent)),
       forkBefore: this.chat.forkBefore,
       parentChatId: this.chat.parentChatId,
     };
@@ -680,14 +709,8 @@ export class AcpWorkspace {
     }
     switch (action.type) {
       case "refresh":
-        this.agents = this.scan();
-        if (this.status === "idle") {
-          this.error = undefined;
-          this.stopPreview();
-          this.preview = undefined;
-          void this.previewModels();
-        }
-        this.publish();
+        if (this.status === "idle")
+          this.refreshAgents(action.installationsOnly === true);
         return;
       case "select":
         if (!agentName(action.agent) || chat.messages.length)
@@ -765,10 +788,7 @@ export class AcpWorkspace {
       // Launch rechecks the exact
       // CLI and adapter discovered for this workspace before spawning.
       const install = this.installations.get(chat.agent);
-      if (!install)
-        throw new ClientError(
-          "The agent is unavailable. Check the installation and refresh."
-        );
+      if (!install) throw new ClientError(agentUnavailable);
       const extensions = await this.host.extensions?.();
       let owner: ReturnType<typeof AcpProcess.launch>;
       try {
