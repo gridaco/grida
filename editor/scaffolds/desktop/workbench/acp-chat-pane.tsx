@@ -8,6 +8,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
+  CheckIcon,
+  ChevronDownIcon,
+  RefreshCwIcon,
   CircleAlertIcon,
   ShieldQuestionIcon,
   PanelLeftOpenIcon,
@@ -15,6 +18,13 @@ import {
 import { toast } from "sonner";
 import { ClaudeLogo, CodexLogo } from "@grida/react-icons/logos";
 import { AcpTranscript, type AcpTranscriptHandle } from "./acp-transcript";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@app/ui/components/dropdown-menu";
 import { Button } from "@app/ui/components/button";
 import { TooltipProvider } from "@app/ui/components/tooltip";
 import { AgentPromptCard } from "@/kits/agent-chat";
@@ -147,7 +157,6 @@ function Chat({ controller, state, view, popOut }: ChatProps) {
     AcpChatController.busy(view) ||
     AcpChatController.tooLong(view.draft);
   const needsNewChat = status === "uncertain" && !state.error;
-  const Logo = logos[agent];
   const permission = view.permissions[0];
   const error =
     state.error ??
@@ -174,10 +183,12 @@ function Chat({ controller, state, view, popOut }: ChatProps) {
       />
       {!messages.length && status === "idle" ? (
         <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 py-4 text-center">
-          <div className="my-auto flex max-w-72 flex-col items-center gap-2">
-            <Logo className="mb-1 size-8" aria-hidden />
-            <h2 className="text-base font-medium">{names[agent]}</h2>
-          </div>
+          <EmptyChatAgentPicker
+            view={view}
+            disabled={locked}
+            controller={controller}
+            focusComposer={() => editing.current?.focus()}
+          />
         </div>
       ) : (
         <AcpTranscript
@@ -278,5 +289,92 @@ function Chat({ controller, state, view, popOut }: ChatProps) {
         />
       </div>
     </div>
+  );
+}
+
+function EmptyChatAgentPicker({
+  view,
+  disabled,
+  controller,
+  focusComposer,
+}: Pick<ChatProps, "view" | "controller"> & {
+  disabled: boolean;
+  focusComposer(): void;
+}) {
+  const { agent, agents } = view;
+  const Logo = logos[agent];
+  const selected = useRef(false);
+  return (
+    <DropdownMenu>
+      <h2 aria-label={names[agent]} className="my-auto">
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label="Choose agent"
+            aria-description={names[agent]}
+            disabled={disabled}
+            className="flex flex-col items-center gap-3 rounded-xl px-7 py-3 text-base font-medium outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none data-[state=open]:bg-muted/60"
+          >
+            <Logo aria-hidden className="size-8" />
+            <span className="relative">
+              {names[agent]}
+              <ChevronDownIcon
+                aria-hidden
+                className="absolute top-1/2 -right-5 size-3.5 -translate-y-1/2 text-muted-foreground"
+              />
+            </span>
+          </button>
+        </DropdownMenuTrigger>
+      </h2>
+      <DropdownMenuContent
+        align="center"
+        sideOffset={4}
+        collisionPadding={8}
+        className="w-52 max-w-[calc(100vw-2rem)]"
+        onCloseAutoFocus={(event) => {
+          if (!selected.current) return;
+          selected.current = false;
+          event.preventDefault();
+          requestAnimationFrame(focusComposer);
+        }}
+      >
+        {agents.map((entry) => {
+          const Mark = logos[entry.agent];
+          return (
+            <DropdownMenuItem
+              key={entry.agent}
+              disabled={!entry.available}
+              onSelect={() => {
+                selected.current = true;
+                if (entry.agent !== agent)
+                  void controller.dispatch({
+                    type: "select",
+                    agent: entry.agent,
+                  });
+              }}
+            >
+              <Mark aria-hidden className="size-4" />
+              <span className="min-w-0 flex-1">
+                {names[entry.agent]}
+                {!entry.available && (
+                  <span className="block text-xs wrap-anywhere text-muted-foreground">
+                    {entry.reason || "Unavailable"}
+                  </span>
+                )}
+              </span>
+              {agent === entry.agent && (
+                <CheckIcon aria-hidden className="size-3.5" />
+              )}
+            </DropdownMenuItem>
+          );
+        })}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onSelect={() => void controller.dispatch({ type: "refresh" })}
+        >
+          <RefreshCwIcon aria-hidden /> Check again
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

@@ -1,32 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useRef, type RefObject } from "react";
-import { CheckIcon, ChevronDownIcon, RefreshCwIcon } from "lucide-react";
-import { ClaudeLogo, CodexLogo } from "@grida/react-icons/logos";
-import { Button } from "@app/ui/components/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@app/ui/components/dropdown-menu";
 import type { ComposerCatalog } from "@/kits/composer";
 import { WorkspaceMention } from "@/kits/composer/workspace-mention";
 import type { AcpView } from "@/lib/agent-chat/acp-contract";
 import { computeContextUsage } from "@/lib/agent-chat/context-usage";
-import { AgentComposerActions } from "../shared/agent-composer";
-import {
-  AgentComposerInput,
-  type AgentComposerDraft,
-} from "../shared/agent-composer-input";
+import { AgentComposerLayout } from "../shared/agent-composer";
+import type { AgentComposerDraft } from "../shared/agent-composer-input";
 import { ContextMeter } from "../shared/context-meter";
 import { AcpChatController } from "./acp-chat-controller";
 import { AcpModelPicker } from "./acp-model-picker";
-
-const names = { claude: "Claude", codex: "Codex" };
-const logos = { claude: ClaudeLogo, codex: CodexLogo };
 
 // Session/account controls are deliberately absent from the completion menu.
 // The local fork and negotiated plan actions take precedence over agent commands.
@@ -104,8 +87,6 @@ export function AcpComposer({
 }) {
   const { agent, chatId, status, messages, draft } = view;
   const { dispatch, searchPaths } = controller;
-  const Logo = logos[agent];
-  const fresh = !messages.length && status !== "uncertain";
   const busy = AcpChatController.busy(view);
   const readOnly = AcpChatController.locksDraft(state);
   const canStop =
@@ -256,7 +237,7 @@ export function AcpComposer({
           Shorten this message to 64 KiB or less to save and send it.
         </p>
       )}
-      <AgentComposerInput
+      <AgentComposerLayout
         catalog={catalog}
         draftRef={editing}
         autofocus
@@ -299,96 +280,28 @@ export function AcpComposer({
           else void dispatch({ type: "send", chatId, text: draft });
           editing.current?.focus();
         }}
-        toolbarStart={
-          <AgentComposerActions
-            access={null}
-            actions={{
-              plan: planAvailable
-                ? {
-                    active: plan === "plan",
-                    disabled: !canChangePlan,
-                    onChange: (active) => {
-                      if (active) enablePlan();
-                      else
-                        void dispatch({ type: "plan", chatId, id: "default" });
-                      editing.current?.focus();
-                    },
-                  }
-                : undefined,
-            }}
-          >
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  aria-label="Choose agent"
-                  size="xs"
-                  variant="ghost"
-                  className="max-w-[58%] gap-1.5"
-                  disabled={
-                    busy ||
-                    !!state.pending ||
-                    AcpChatController.tooLong(view.draft)
-                  }
-                >
-                  <Logo aria-hidden className="size-3.5" />
-                  <span className="truncate">{names[agent]}</span>
-                  <ChevronDownIcon className="text-muted-foreground" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                side="top"
-                align="start"
-                className="w-60 max-w-[calc(100vw-2rem)]"
-              >
-                <DropdownMenuLabel>
-                  {fresh ? "Choose agent" : "Start a new chat with"}
-                </DropdownMenuLabel>
-                {view.agents.map((entry) => {
-                  const Mark = logos[entry.agent];
-                  return (
-                    <DropdownMenuItem
-                      key={entry.agent}
-                      disabled={!entry.available}
-                      onSelect={() =>
-                        void dispatch({
-                          type: fresh ? "select" : "new",
-                          agent: entry.agent,
-                        })
-                      }
-                    >
-                      <Mark aria-hidden className="size-4" />
-                      <span className="min-w-0 flex-1">
-                        {names[entry.agent]}
-                        {!entry.available && (
-                          <span className="block text-xs wrap-anywhere text-muted-foreground">
-                            {entry.reason || "Unavailable"}
-                          </span>
-                        )}
-                      </span>
-                      {fresh && agent === entry.agent && <CheckIcon />}
-                    </DropdownMenuItem>
-                  );
-                })}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onSelect={() => void dispatch({ type: "refresh" })}
-                >
-                  <RefreshCwIcon /> Check again
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </AgentComposerActions>
-        }
-        toolbarEnd={
-          <>
-            {usage && <ContextMeter usage={usage} />}
-            <AcpModelPicker
-              key={chatId + agent}
-              controller={controller}
-              state={state}
-              view={view}
-            />
-          </>
+        access={null}
+        actions={{
+          plan: planAvailable
+            ? {
+                active: plan === "plan",
+                disabled: !canChangePlan,
+                onChange: (active) => {
+                  if (active) enablePlan();
+                  else void dispatch({ type: "plan", chatId, id: "default" });
+                  editing.current?.focus();
+                },
+              }
+            : undefined,
+        }}
+        modelLeading={usage && <ContextMeter usage={usage} />}
+        modelPicker={
+          <AcpModelPicker
+            key={chatId + agent}
+            controller={controller}
+            state={state}
+            view={view}
+          />
         }
       />
     </div>

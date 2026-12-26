@@ -66,6 +66,9 @@ function setup(
 
 const button = (name: string) =>
   page.getByRole("button", { name, exact: true });
+const modelPicker = page.getByRole("combobox", {
+  name: /^(Model connection|Select effort)$/,
+});
 const menu = (name: string) => page.getByRole("menuitem", { name });
 const input = page.getByRole("textbox", { name: "Message", exact: true });
 const sidebar = page.getByRole("dialog", { name: "Chat list" });
@@ -121,6 +124,29 @@ it("uses the shared composer prompt without duplicating the workspace or status"
   );
 });
 
+it("opens the agent menu from the empty heading by keyboard and disables unavailable agents", async () => {
+  const { dispatch } = setup({
+    agents: [
+      { agent: "claude", available: false, reason: "Install Claude" },
+      { agent: "codex", available: true },
+    ],
+  });
+  const heading = page.getByRole("heading", { name: "Codex" });
+  const picker = heading.getByRole("button", { name: "Choose agent" });
+  await expect.element(picker).toBeVisible();
+  expect(button("Choose agent").all()).toHaveLength(1);
+  await expect.element(input).toHaveFocus();
+  await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+  await expect.element(picker).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(menu("Install Claude"))
+    .toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(picker).toHaveFocus();
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
 it("keeps text across agent selection, sends with Enter, and accepts only the active agent's permission choices", async () => {
   const { dispatch, update, container } = setup();
   await expect.element(input).toBeVisible();
@@ -133,7 +159,7 @@ it("keeps text across agent selection, sends with Enter, and accepts only the ac
   });
   update({ agent: "claude" });
   await expect.element(input).toHaveTextContent("Review");
-  await input.click();
+  await expect.element(input).toHaveFocus();
   await userEvent.keyboard("{End}{Shift>}{Enter}{/Shift}README{Enter}");
   expect(dispatch).toHaveBeenLastCalledWith({
     type: "send",
@@ -167,8 +193,8 @@ it("keeps text across agent selection, sends with Enter, and accepts only the ac
     },
   });
   await expect.element(page.getByText("Open README")).toBeVisible();
-  await expect.element(button("Choose agent")).toBeDisabled();
-  await expect.element(button("Choose model")).toBeDisabled();
+  await expect.element(button("Choose agent")).not.toBeInTheDocument();
+  await expect.element(modelPicker).toBeDisabled();
   await expect.element(button("Open chat list")).toBeEnabled();
   await expect.element(page.getByText("Input needed")).toBeVisible();
   expect(container.innerText).not.toContain("Needs approval");
@@ -206,9 +232,23 @@ it("shows saved chats and requires a new chat to change agent after the first se
   });
   await expect.element(button("Send")).toBeDisabled();
   await expect.element(input).toHaveTextContent("Do not resend");
+  await expect.element(button("Choose agent")).not.toBeInTheDocument();
+  update({
+    agent: "claude",
+    chatId: "old",
+    messages: [{ id: "1", role: "user", text: "Past prompt", tools: [] }],
+    status: "idle",
+    draft: "Follow up",
+  });
+  await expect.element(button("Send")).toBeEnabled();
+  await expect.element(button("Choose agent")).not.toBeInTheDocument();
+  await button("Open chat list").click();
+  await sidebar.getByRole("button", { name: "New chat" }).click();
+  expect(dispatch).toHaveBeenLastCalledWith({ type: "new", agent: "claude" });
+  update({ chatId: "fresh", agent: "claude" });
   await button("Choose agent").click();
   await menu("Codex").click();
-  expect(dispatch).toHaveBeenLastCalledWith({ type: "new", agent: "codex" });
+  expect(dispatch).toHaveBeenLastCalledWith({ type: "select", agent: "codex" });
 });
 
 it("refreshes an unavailable CLI and sends model changes only when offered", async () => {
@@ -219,7 +259,7 @@ it("refreshes an unavailable CLI and sends model changes only when offered", asy
     draft: "Keep me",
   });
   await expect.element(button("Send")).toBeDisabled();
-  await expect.element(button("Choose model")).not.toBeInTheDocument();
+  await expect.element(modelPicker).not.toBeInTheDocument();
   await button("Check again").click();
   expect(dispatch).toHaveBeenLastCalledWith({ type: "refresh" });
   update({
@@ -232,7 +272,7 @@ it("refreshes an unavailable CLI and sends model changes only when offered", asy
       ],
     },
   });
-  await button("Choose model").click();
+  await modelPicker.click();
   await page.getByRole("option", { name: "Large" }).click();
   expect(dispatch).toHaveBeenLastCalledWith({
     type: "model",
@@ -249,7 +289,7 @@ it("shows the concrete default before a click, lists it once and preserves an ex
     loadingModels: true,
     draft: "Keep writing",
   });
-  const trigger = button("Choose model");
+  const trigger = modelPicker;
   await expect.element(trigger).toHaveAttribute("aria-busy", "true");
   await expect.element(button("Choose agent")).toBeEnabled();
   await expect.element(button("Send")).toBeEnabled();
@@ -288,9 +328,35 @@ it("shows the concrete default before a click, lists it once and preserves an ex
   await expect.element(input).toHaveTextContent("Keep writing");
 });
 
+it("keeps the current model visible and lets search reach beyond the first five", async () => {
+  const options = ["One", "Two", "Three", "Four", "Five", "Six", "Seven"].map(
+    (name) => ({ id: name, name })
+  );
+  const { dispatch } = setup({ models: { selected: "Seven", options } });
+  await modelPicker.click();
+  await expect
+    .element(page.getByRole("option", { name: "Seven" }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("option", { name: "Six" }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("option", { name: "Show all models" }))
+    .toBeVisible();
+  await expect
+    .element(page.getByPlaceholder("Search all models…"))
+    .toHaveFocus();
+  await userEvent.keyboard("Six{Enter}");
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "model",
+    id: "Six",
+    chatId: "current",
+  });
+});
+
 it("can open during discovery and display the incoming choices without a second request", async () => {
   const { dispatch, update } = setup({ loadingModels: true });
-  await button("Choose model").click();
+  await modelPicker.click();
   await expect.element(page.getByText("Loading models…")).toBeVisible();
   update({
     loadingModels: false,
@@ -302,9 +368,9 @@ it("can open during discovery and display the incoming choices without a second 
 
 it("can explicitly recover when the background preview is unavailable", async () => {
   const { dispatch, update } = setup({ draft: "Still writing" });
-  await expect.element(button("Choose model")).toBeEnabled();
+  await expect.element(modelPicker).toBeEnabled();
   expect(dispatch).not.toHaveBeenCalled();
-  await button("Choose model").click();
+  await modelPicker.click();
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({
     type: "prepare",
     chatId: "current",
@@ -321,7 +387,7 @@ it("can explicitly recover when the background preview is unavailable", async ()
     .element(page.getByText("This agent doesn’t offer model choices."))
     .toBeVisible();
   await userEvent.keyboard("{Escape}");
-  await button("Choose model").click();
+  await modelPicker.click();
   await expect
     .element(page.getByText("This agent doesn’t offer model choices."))
     .toBeVisible();
@@ -338,7 +404,7 @@ it("shows Ultracode only on supported Claude models and waits for confirmation",
     ],
   };
   const { dispatch, update } = setup({ agent: "claude", models, ultracode });
-  await button("Choose model").click();
+  await modelPicker.click();
   const toggle = page.getByRole("switch", { name: "Ultracode" });
   await toggle.click();
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({
@@ -359,7 +425,7 @@ it("shows Ultracode only on supported Claude models and waits for confirmation",
 
 it("uses the loaded agent's effort stops, speed opt-in and searchable model list", async () => {
   const { dispatch, update } = setup({ agent: "claude", draft: "Review" });
-  await button("Choose model").click();
+  await modelPicker.click();
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({
     type: "prepare",
     chatId: "current",
@@ -420,7 +486,10 @@ it("uses the loaded agent's effort stops, speed opt-in and searchable model list
   await button("Back to effort").click();
   await expect.element(slider).toBeVisible();
   await button("Sonnet").click();
-  await page.getByPlaceholder("Search all models…").fill("opus");
+  await expect
+    .element(page.getByPlaceholder("Search all models…"))
+    .toHaveFocus();
+  await userEvent.keyboard("opus");
   await expect
     .element(page.getByRole("option", { name: "Sonnet" }))
     .not.toBeInTheDocument();
@@ -450,7 +519,7 @@ it("keeps the last effort when returning to the original stop before confirmatio
         confirm = resolve;
       })
   );
-  await button("Choose model").click();
+  await modelPicker.click();
   const slider = page.getByRole("slider", { name: "Effort" });
   await slider.click();
   await userEvent.keyboard("{End}");

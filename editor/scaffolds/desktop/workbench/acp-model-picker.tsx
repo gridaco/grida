@@ -1,44 +1,18 @@
 "use client";
 
-import { useCallback, useState } from "react";
-import { motion, useReducedMotion } from "motion/react";
-import {
-  CheckIcon,
-  ChevronDownIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  LoaderCircleIcon,
-  RotateCcwIcon,
-  ZapIcon,
-} from "lucide-react";
+import { useState } from "react";
+import { LoaderCircleIcon, ChevronRightIcon } from "lucide-react";
 import { ClaudeLogo, CodexLogo } from "@grida/react-icons/logos";
 import { Switch } from "@app/ui/components/switch";
 import { Button } from "@app/ui/components/button";
+import { CommandGroup, CommandItem } from "@app/ui/components/command";
 import {
-  Command,
-  CommandInput,
-  CommandList,
-  CommandEmpty,
-  CommandGroup,
-  CommandItem,
-} from "@app/ui/components/command";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@app/ui/components/dropdown-menu";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@app/ui/components/popover";
-import { cn } from "@app/ui/lib/utils";
-import {
-  ComposerToolbarTooltip,
-  composerToolbarButtonClassName,
-} from "@/kits/composer";
+  ModelPickerPopover,
+  ModelEffortPanel,
+  ModelPickerList,
+  ModelPickerOption,
+  type ModelSpeed,
+} from "./model-picker";
 import type { AcpView } from "@/lib/agent-chat/acp-contract";
 import type { AcpChatController } from "./acp-chat-controller";
 import { NativeEffortSlider } from "./native-effort-slider";
@@ -65,25 +39,9 @@ export function AcpModelPicker({
 }) {
   const [open, setOpen] = useState(false);
   const [showModels, setShowModels] = useState(false);
-  const [panelHeight, setPanelHeight] = useState<number>();
+  const [search, setSearch] = useState("");
+  const [allModels, setAllModels] = useState(false);
   const [requestedEffort, setRequestedEffort] = useState<string>();
-  const reducedMotion = useReducedMotion();
-  const measurePanel = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return;
-    const measure = () => setPanelHeight(node.offsetHeight);
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(measure);
-    });
-    observer.observe(node);
-    measure();
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, []);
-
   const { chatId, agent, models, effort, speed } = view;
   if (!view.agents.some((entry) => entry.agent === agent && entry.available))
     return null;
@@ -99,11 +57,18 @@ export function AcpModelPicker({
   const defaultId = models?.resolvedDefaultId;
   const selected =
     models?.selected === "default" && defaultId ? defaultId : models?.selected;
-  const choices = models?.options.filter(
+  const choices = (models?.options ?? []).filter(
     ({ id }) => !defaultId || id !== "default"
   );
-  const model = choices?.find(({ id }) => id === selected);
+  const model = choices.find(({ id }) => id === selected);
   const label = model?.name || "Model";
+  const compact = !!model && !allModels && !search.trim() && choices.length > 5;
+  const nearby = compact
+    ? choices.filter(({ id }) => id !== selected).slice(0, 4)
+    : undefined;
+  const visible = nearby
+    ? choices.filter((item) => item.id === selected || nearby.includes(item))
+    : choices;
   const stops = effort?.options ?? [];
   // The slider needs the latest local position during a drag, including when
   // the pointer returns to the last confirmed stop before the agent replies.
@@ -121,6 +86,21 @@ export function AcpModelPicker({
     speed?.options.filter(({ id }) => id === "off" || id === "on") ?? [];
   const hasSpeed = speeds.length > 1;
   const fast = hasSpeed && speed?.selected === "on";
+  const responseSpeed: ModelSpeed | undefined = hasSpeed
+    ? {
+        value: fast ? "fast" : "standard",
+        available: ["fast"],
+        options: ["standard", "fast"],
+        onChange: (value) => {
+          if (value === "standard" || value === "fast")
+            void controller.dispatch({
+              type: "speed",
+              chatId,
+              id: value === "fast" ? "on" : "off",
+            });
+        },
+      }
+    : undefined;
   const ultracode =
     agent === "claude" && view.ultracode?.options.length === 2
       ? view.ultracode
@@ -135,287 +115,159 @@ export function AcpModelPicker({
   };
 
   return (
-    <Popover
+    <ModelPickerPopover
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
         if (!next) return;
-        setPanelHeight(undefined);
+        setSearch("");
+        setAllModels(false);
         setShowModels(false);
         if (!models && !disabled) prepare();
       }}
+      loading={!!preparing}
+      disabled={busy || (!!state.pending && !preparing && !open)}
+      editingEffort={open && editing && hasEffort}
+      label={label}
+      icon={<Logo aria-hidden className="size-3.5 shrink-0" />}
+      effort={hasEffort && current !== "default" ? labels[index] : undefined}
+      speed={responseSpeed}
+      description={[
+        label,
+        hasEffort && labels[index],
+        fast && "Fast response speed",
+        ultracode?.selected === "on" && "Ultracode",
+      ]
+        .filter(Boolean)
+        .join(" · ")}
     >
-      <ComposerToolbarTooltip
-        label={
-          fast
-            ? "Select efforts & models · Fast response speed"
-            : "Select efforts & models"
-        }
-      >
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            aria-label="Choose model"
-            aria-busy={!!preparing}
-            aria-description={[
-              label,
-              hasEffort && labels[index],
-              fast && "Fast response speed",
-              ultracode?.selected === "on" && "Ultracode",
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-            disabled={busy || (!!state.pending && !preparing && !open)}
-            className={cn(
-              composerToolbarButtonClassName,
-              "min-w-0 max-w-52 shrink gap-1 px-1 font-normal",
-              open && editing && "text-muted-foreground"
-            )}
-          >
-            {fast && <ZapIcon className="size-3.5 shrink-0 fill-current" />}
-            <span className="truncate">
-              {open && editing && hasEffort ? "Select effort" : label}
-            </span>
-            {hasEffort && current !== "default" && !(open && editing) && (
-              <span className="max-w-[55%] shrink-0 truncate text-muted-foreground">
-                {labels[index]}
-              </span>
-            )}
-            {(!hasEffort || current === "default" || (open && !editing)) && (
-              <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
-            )}
-          </Button>
-        </PopoverTrigger>
-      </ComposerToolbarTooltip>
-      <PopoverContent
-        align="end"
-        side="top"
-        collisionPadding={8}
-        className="w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl p-0"
-      >
-        <motion.div
-          initial={false}
-          animate={{ height: panelHeight ?? "auto" }}
-          transition={{
-            type: "tween",
-            duration: reducedMotion ? 0 : 0.18,
-            ease: "easeOut",
-          }}
-          className="overflow-hidden"
+      {preparing ? (
+        <div
+          role="status"
+          className="flex items-center gap-2 p-3 text-xs text-muted-foreground"
         >
-          <div ref={measurePanel} className="relative">
-            {preparing ? (
-              <div
-                role="status"
-                className="flex items-center gap-2 p-3 text-xs text-muted-foreground"
-              >
-                <LoaderCircleIcon className="size-3.5 animate-spin" /> Loading
-                models…
-              </div>
-            ) : editing ? (
-              <div className="flex flex-col gap-3 p-3">
-                <div className="relative px-8">
-                  {hasSpeed && (
-                    <DropdownMenu modal={false}>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost"
-                          className="absolute top-0 left-0"
-                          aria-label="Response speed"
-                          title="Response speed"
-                          disabled={disabled}
-                        >
-                          <ZapIcon
-                            className={cn(
-                              "size-3.5",
-                              fast ? "fill-current" : "text-muted-foreground"
-                            )}
-                          />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent
-                        side="right"
-                        align="start"
-                        collisionPadding={12}
-                        className="w-60 max-w-[calc(100vw-1.5rem)] rounded-xl"
-                      >
-                        <DropdownMenuRadioGroup
-                          value={speed?.selected}
-                          onValueChange={(id) => {
-                            if (id !== speed?.selected)
-                              void controller.dispatch({
-                                type: "speed",
-                                chatId,
-                                id,
-                              });
-                          }}
-                        >
-                          {speeds.map(({ id }) => (
-                            <DropdownMenuRadioItem
-                              key={id}
-                              value={id}
-                              disabled={disabled}
-                              className="rounded-lg"
-                            >
-                              <span className="flex min-w-0 flex-col">
-                                <span className="text-sm font-medium">
-                                  {id === "on" ? "Fast" : "Standard"}
-                                </span>
-                                <span className="text-xs text-muted-foreground">
-                                  {id === "on"
-                                    ? "Faster responses, more usage"
-                                    : "Default speed"}
-                                </span>
-                              </span>
-                            </DropdownMenuRadioItem>
-                          ))}
-                        </DropdownMenuRadioGroup>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  )}
-                  <div className="flex min-w-0 flex-col items-center gap-0.5">
-                    <span className="text-sm font-medium text-primary">
-                      {hasEffort
-                        ? labels[index]
-                        : fast
-                          ? "Fast"
-                          : hasSpeed
-                            ? "Standard"
-                            : "Model"}
-                    </span>
-                    {!!choices?.length && (
-                      <button
-                        type="button"
-                        className="flex max-w-full items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-                        disabled={disabled}
-                        onClick={() => setShowModels(true)}
-                      >
-                        <Logo aria-hidden className="size-3.5 shrink-0" />
-                        <span className="truncate">{label}</span>
-                        <ChevronRightIcon className="size-3 shrink-0" />
-                      </button>
-                    )}
-                  </div>
-                  {hasEffort && reset && reset.id !== current && (
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      className="absolute top-0 right-0"
-                      aria-label="Reset effort"
-                      title="Reset effort"
-                      disabled={disabled}
-                      onClick={() => changeEffort(reset.id)}
-                    >
-                      <RotateCcwIcon className="size-3.5 text-muted-foreground" />
-                    </Button>
-                  )}
-                </div>
-                {hasEffort && (
-                  <NativeEffortSlider
-                    labels={labels}
-                    value={index}
-                    onValueChange={(next) => changeEffort(stops[next].id)}
-                  />
-                )}
-                {ultracode && (
-                  <label className="flex items-center justify-between gap-3 border-t pt-2 text-xs">
-                    <span>
-                      Ultracode
-                      <span className="block text-muted-foreground">
-                        Use dynamic workflows on every task
-                      </span>
-                    </span>
-                    <Switch
-                      aria-label="Ultracode"
-                      disabled={disabled}
-                      checked={ultracode.selected === "on"}
-                      onCheckedChange={(on) =>
-                        void controller.dispatch({
-                          type: "ultracode",
-                          chatId,
-                          id: on ? "on" : "off",
-                        })
-                      }
-                    />
-                  </label>
-                )}
-              </div>
-            ) : choices?.length ? (
-              <Command>
-                <div className="flex h-12 items-center gap-1 border-b px-3">
-                  {settings && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label="Back to effort"
-                      onClick={() => setShowModels(false)}
-                    >
-                      <ChevronLeftIcon className="size-3" />
-                    </Button>
-                  )}
-                  <span className="text-xs font-medium">Models</span>
-                </div>
-                <CommandInput autoFocus placeholder="Search all models…" />
-                <CommandList className="max-h-[min(45vh,20rem)]">
-                  <CommandEmpty>No models match your search.</CommandEmpty>
-                  <CommandGroup>
-                    {choices.map(({ id, name }) => (
-                      <CommandItem
-                        key={id}
-                        value={id}
-                        keywords={[name]}
-                        disabled={disabled}
-                        onSelect={() => {
-                          if (id !== selected)
-                            void controller.dispatch({
-                              type: "model",
-                              id,
-                              chatId,
-                            });
-                          setShowModels(false);
-                          if (!settings) setOpen(false);
-                        }}
-                      >
-                        <Logo aria-hidden className="size-3.5" />
-                        <span className="min-w-0 flex-1 truncate">{name}</span>
-                        {id === selected && <CheckIcon className="size-3.5" />}
-                      </CommandItem>
-                    ))}
-                  </CommandGroup>
-                </CommandList>
-              </Command>
-            ) : !error ? (
-              <p role="status" className="p-3 text-xs text-muted-foreground">
-                This agent doesn’t offer model choices.
-              </p>
-            ) : null}
-            {!preparing && error && (
-              <div className="flex items-center gap-2 p-3 text-xs">
-                <span className="min-w-0 wrap-anywhere text-destructive">
-                  {error}
+          <LoaderCircleIcon className="size-3.5 animate-spin" /> Loading models…
+        </div>
+      ) : editing ? (
+        <ModelEffortPanel
+          title={
+            hasEffort
+              ? labels[index]
+              : fast
+                ? "Fast"
+                : hasSpeed
+                  ? "Standard"
+                  : "Model"
+          }
+          label={choices.length ? label : undefined}
+          icon={<Logo aria-hidden className="size-3.5 shrink-0" />}
+          disabled={disabled}
+          speed={responseSpeed}
+          onModels={() => {
+            setShowModels(true);
+            setSearch("");
+            setAllModels(false);
+          }}
+          onReset={
+            hasEffort && reset && reset.id !== current
+              ? () => changeEffort(reset.id)
+              : undefined
+          }
+        >
+          {hasEffort && (
+            <NativeEffortSlider
+              labels={labels}
+              value={index}
+              onValueChange={(next) => changeEffort(stops[next].id)}
+            />
+          )}
+          {ultracode && (
+            <label className="flex items-center justify-between gap-3 border-t pt-2 text-xs">
+              <span>
+                Ultracode
+                <span className="block text-muted-foreground">
+                  Use dynamic workflows on every task
                 </span>
-                {!models && (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={disabled}
-                    onClick={prepare}
-                  >
-                    Retry
-                  </Button>
-                )}
-              </div>
-            )}
-          </div>
-        </motion.div>
-      </PopoverContent>
-    </Popover>
+              </span>
+              <Switch
+                aria-label="Ultracode"
+                disabled={disabled}
+                checked={ultracode.selected === "on"}
+                onCheckedChange={(on) =>
+                  void controller.dispatch({
+                    type: "ultracode",
+                    chatId,
+                    id: on ? "on" : "off",
+                  })
+                }
+              />
+            </label>
+          )}
+        </ModelEffortPanel>
+      ) : visible.length ? (
+        <ModelPickerList
+          search={search}
+          onSearchChange={setSearch}
+          onBack={settings ? () => setShowModels(false) : undefined}
+        >
+          <CommandGroup heading={agent === "claude" ? "Claude" : "Codex"}>
+            {visible.map(({ id, name }) => (
+              <ModelPickerOption
+                key={id}
+                value={name + " " + id}
+                label={name}
+                selected={id === selected}
+                icon={<Logo aria-hidden className="size-3.5" />}
+                disabled={disabled}
+                onSelect={() => {
+                  if (id !== selected)
+                    void controller.dispatch({
+                      type: "model",
+                      id,
+                      chatId,
+                    });
+                  setShowModels(false);
+                  if (!settings) setOpen(false);
+                }}
+              />
+            ))}
+          </CommandGroup>
+          {compact && (
+            <CommandGroup className="border-t">
+              <CommandItem
+                value="Show all models"
+                onSelect={() => setAllModels(true)}
+                className="text-muted-foreground"
+              >
+                Show all models{" "}
+                <ChevronRightIcon className="ml-auto size-3.5" />
+              </CommandItem>
+            </CommandGroup>
+          )}
+        </ModelPickerList>
+      ) : !error ? (
+        <p role="status" className="p-3 text-xs text-muted-foreground">
+          This agent doesn’t offer model choices.
+        </p>
+      ) : null}
+      {!preparing && error && (
+        <div className="flex items-center gap-2 p-3 text-xs">
+          <span className="min-w-0 wrap-anywhere text-destructive">
+            {error}
+          </span>
+          {!models && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={disabled}
+              onClick={prepare}
+            >
+              Retry
+            </Button>
+          )}
+        </div>
+      )}
+    </ModelPickerPopover>
   );
 }

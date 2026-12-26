@@ -663,8 +663,11 @@ local extensions. Use `--build-only` to prepare the bundle or `--no-build`
 to reopen it. Quit the previous instance before testing a rebuild. No editor
 development server is required.
 
-Choose a locally installed agent in the composer. Model and effort choices
-load automatically for the active chat. A read-only options request can
+In an empty chat, click the centered agent icon or name to choose Claude or
+Codex. Switching keeps your draft and returns focus to the composer. Once a
+conversation starts, use **New chat** in the chat list to choose another agent.
+The composer uses the same model picker as Grida Agent. Model and effort
+choices load automatically for the active chat. A read-only options request can
 start the selected CLI without opening a conversation or sending a prompt.
 When the agent identifies its default as a listed model, the picker shows
 that name once. The default still follows the agent until you choose a
@@ -674,8 +677,7 @@ Codex can use its local sign-in. Claude can list tools and models even
 when it cannot send a prompt.
 This launch profile restricts access to macOS Keychain, so a Claude login
 that works in Terminal may be unavailable here. If Claude refuses the first
-prompt, the draft stays in the composer. Switching agents keeps the draft
-and waits for you to press Send.
+prompt, the draft stays in the composer.
 
 Use **File → Open Folder** to select a trusted project. Type `@` and part
 of a filename to insert a project path. Pop out the chat to keep working in

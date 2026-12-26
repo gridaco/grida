@@ -59,7 +59,7 @@ export function AgentComposer({
           />
         </div>
       )}
-      <AgentComposerInput
+      <AgentComposerLayout
         {...input}
         voiceDictation={ComposerVoice.desktopHost}
         commandActions={commands.map((command) => ({
@@ -76,32 +76,57 @@ export function AgentComposer({
           void Promise.resolve(command.run()).catch(() => {});
           return true;
         }}
-        toolbarStart={
-          <AgentComposerActions
-            actions={actions}
-            access={access}
-            intents={intents}
-          />
-        }
-        toolbarEnd={
-          <>
-            {modelLeading}
-            <NativeModelPicker {...model} subscription={subscriptionFeedback} />
-          </>
+        actions={actions}
+        access={access}
+        intents={intents}
+        modelLeading={modelLeading}
+        modelPicker={
+          <NativeModelPicker {...model} subscription={subscriptionFeedback} />
         }
       />
     </>
   );
 }
 
-export function AgentComposerActions({
+export function AgentComposerLayout({
+  actions,
+  access,
+  intents,
+  modelLeading,
+  modelPicker,
+  ...input
+}: Omit<AgentComposerInputProps, "toolbarStart" | "toolbarEnd"> &
+  Pick<
+    AgentComposer.Props,
+    "actions" | "access" | "intents" | "modelLeading"
+  > & {
+    modelPicker: ReactNode;
+  }) {
+  return (
+    <AgentComposerInput
+      {...input}
+      toolbarStart={
+        <AgentComposerActions
+          actions={actions}
+          access={access}
+          intents={intents}
+        />
+      }
+      toolbarEnd={
+        <>
+          {modelLeading}
+          {modelPicker}
+        </>
+      }
+    />
+  );
+}
+
+function AgentComposerActions({
   actions,
   access,
   intents = [],
-  children,
-}: Pick<AgentComposer.Props, "actions" | "access" | "intents"> & {
-  children?: ReactNode;
-}) {
+}: Pick<AgentComposer.Props, "actions" | "access" | "intents">) {
   const menu: ComposerMenuAction[] = [];
   if (actions.files)
     menu.push({
@@ -171,9 +196,7 @@ export function AgentComposerActions({
       actions={menu}
       access={access}
       intents={[...chips, ...intents]}
-    >
-      {children}
-    </AgentComposerTools>
+    />
   );
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useState, type ComponentProps } from "react";
 import type { NativeChatPermissionMode } from "@grida/desktop-bridge";
 import {
   CheckIcon,
@@ -45,7 +45,6 @@ export function AgentComposerTools({
   actions,
   intents = [],
   access,
-  children,
 }: AgentComposerTools.Props) {
   const [accessOpen, setAccessOpen] = useState(false);
   const mode = access?.mode ?? "restricted";
@@ -207,7 +206,6 @@ export function AgentComposerTools({
           </PopoverContent>
         </Popover>
       )}
-      {children}
       {intents.map(({ id, ...intent }) => (
         <ComposerToolbarChip key={id} {...intent} />
       ))}
@@ -238,7 +236,5 @@ export namespace AgentComposerTools {
       onChange(mode: NativeChatPermissionMode): void;
     }>;
     intents?: readonly Intent[];
-    /** Additional toolbar controls, before the intent chips. */
-    children?: ReactNode;
   }>;
 }

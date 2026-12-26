@@ -1,8 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { motion, useReducedMotion } from "motion/react";
-import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
+import { useEffect, useRef, useState } from "react";
+import {
+  ModelPickerPopover,
+  ModelEffortPanel,
+  ModelPickerList,
+  ModelPickerOption,
+  type ModelSpeed,
+} from "./model-picker";
 import { toast } from "sonner";
 import { app, useDesktopBridge } from "@/lib/desktop/bridge";
 import { lifecycleFailures } from "../shared/chat-lifecycle-outcome";
@@ -18,8 +23,6 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   CheckIcon,
-  ChevronDownIcon,
-  ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
   RotateCcwIcon,
@@ -53,19 +56,7 @@ import {
   ComposerToolbarTooltip,
   composerToolbarButtonClassName,
 } from "@/kits/composer";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@app/ui/components/popover";
-import {
-  Command,
-  CommandInput,
-  CommandList,
-  CommandEmpty,
-  CommandGroup,
-  CommandItem,
-} from "@app/ui/components/command";
+import { CommandGroup, CommandItem } from "@app/ui/components/command";
 import {
   Dialog,
   DialogContent,
@@ -78,7 +69,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuPortal,
-  DropdownMenuRadioGroup,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -737,60 +727,6 @@ const EFFORT_LABEL: Record<EffortStop, string> = {
 };
 const DEFAULT_EFFORT: EffortStop = "medium";
 
-const RESPONSE_SPEEDS = [
-  { value: "standard", label: "Standard", description: "Default speed" },
-  {
-    value: "fast",
-    label: "Fast",
-    description: "Faster responses, more usage",
-  },
-  {
-    value: "ultrafast",
-    label: "Ultrafast",
-    description: "Fastest available responses, more usage",
-  },
-] as const;
-
-// Keep the rear bolt open from the turn at its crown to the lower tip.
-const RESPONSE_SPEED_BOLT_RIGHT_EDGE =
-  "M12.5 4.75 13.25 3.75Q14 3 13.75 4.25L12.75 9.5H18.5Q19.5 9.5 18.75 10.5L10.25 20.25";
-const RESPONSE_SPEED_BOLT = `${RESPONSE_SPEED_BOLT_RIGHT_EDGE}Q9.25 21.5 9.5 20L10.5 15H5.25Q4.25 15 5 14Z`;
-
-function ResponseSpeedIcon({
-  speed,
-  className,
-}: {
-  speed: NativeChatSpeed;
-  className: string;
-}) {
-  const doubled = speed === "ultrafast";
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="1 1 22 22"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-    >
-      {doubled && (
-        <path
-          d={RESPONSE_SPEED_BOLT_RIGHT_EDGE}
-          transform="translate(2.75)"
-          strokeWidth="1.55"
-        />
-      )}
-      <path
-        d={RESPONSE_SPEED_BOLT}
-        transform={doubled ? "translate(-2.25)" : undefined}
-        fill={speed === "standard" ? undefined : "currentColor"}
-      />
-    </svg>
-  );
-}
-
 function effortStop(effort: NativeChatEffort | undefined): EffortStop {
   return !effort || effort === "standard" ? DEFAULT_EFFORT : effort;
 }
@@ -871,16 +807,6 @@ export function NativeModelPicker({
   const [allModels, setAllModels] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
   const [settingsError, setSettingsError] = useState<string | null>(null);
-  const [panelHeight, setPanelHeight] = useState<number>();
-  const reducedMotion = useReducedMotion();
-  const measurePanel = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return;
-    const measure = () => setPanelHeight(node.getBoundingClientRect().height);
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    measure();
-    return () => observer.disconnect();
-  }, []);
   const stop = effortStop(effort);
   const stops: readonly EffortStop[] = ultraOffered
     ? EFFORT_STOPS
@@ -948,15 +874,11 @@ export function NativeModelPicker({
   const subscriptionNotice = subscription?.notice;
   const editingEffort = open && showEffort;
   const speedAvailable = !!speed?.capabilities?.speeds.length;
-  const activeSpeed =
-    speed &&
-    RESPONSE_SPEEDS.find(
-      ({ value }) =>
-        value !== "standard" &&
-        value === speed.value &&
-        speed.capabilities?.speeds.includes(value)
-    );
-  const speedDescription = activeSpeed && `${activeSpeed.label} response speed`;
+  const responseSpeed: ModelSpeed | undefined = speed && {
+    value: speed.value,
+    available: speed.capabilities?.speeds ?? [],
+    onChange: (value) => speed.onChange(value),
+  };
   const speedStatus = speed?.capabilities?.status;
   const speedError = subscriptionNotice
     ? null
@@ -1031,12 +953,17 @@ export function NativeModelPicker({
     );
   if (loading) return <ComposerControlSkeleton kind="model" />;
   return (
-    <Popover
+    <ModelPickerPopover
       open={open}
+      disabled={busy}
+      editingEffort={editingEffort}
+      label={label}
+      icon={<ConnectionIcon connection={selected?.connection} />}
+      effort={onEffort ? EFFORT_LABEL[stop] : undefined}
+      speed={responseSpeed}
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          setPanelHeight(undefined);
           setView("effort");
           setAllModels(false);
           setModelSearch("");
@@ -1046,409 +973,217 @@ export function NativeModelPicker({
         }
       }}
     >
-      <ComposerToolbarTooltip
-        label={
-          speedDescription
-            ? `Select efforts & models · ${speedDescription}`
-            : "Select efforts & models"
-        }
-      >
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            role="combobox"
-            aria-label={editingEffort ? "Select effort" : "Model connection"}
-            aria-description={speedDescription}
-            aria-expanded={open}
-            disabled={busy}
-            className={cn(
-              composerToolbarButtonClassName,
-              "min-w-16 max-w-52 shrink gap-1.5 px-1.5 font-normal",
-              editingEffort && "text-muted-foreground"
-            )}
-          >
-            {activeSpeed ? (
-              <ResponseSpeedIcon
-                speed={activeSpeed.value}
-                className="size-3.5 shrink-0"
-              />
-            ) : (
+      {showEffort && (
+        <ModelEffortPanel
+          title={EFFORT_LABEL[stop]}
+          label={
+            !onSelect && label === "Default model"
+              ? "This chat uses the default model"
+              : label
+          }
+          icon={
+            (onSelect || selected) && (
               <ConnectionIcon connection={selected?.connection} />
-            )}
-            <span className="truncate">
-              {editingEffort ? "Select effort" : label}
-            </span>
-            {onEffort && !editingEffort && (
-              <span className="shrink-0 text-muted-foreground">
-                {EFFORT_LABEL[stop]}
-              </span>
-            )}
-            {open && !editingEffort && (
-              <ChevronDownIcon
-                aria-hidden="true"
-                className="size-3 shrink-0 text-muted-foreground"
-              />
-            )}
-          </Button>
-        </PopoverTrigger>
-      </ComposerToolbarTooltip>
-      <PopoverContent
-        align="end"
-        side="top"
-        className="w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl p-0"
-      >
-        <motion.div
-          initial={false}
-          animate={{ height: panelHeight ?? "auto" }}
-          transition={{
-            type: "tween",
-            duration: reducedMotion ? 0 : 0.18,
-            ease: "easeOut",
-          }}
-          className="overflow-hidden"
+            )
+          }
+          speed={responseSpeed}
+          disabled={busy}
+          onModels={
+            onSelect
+              ? () => {
+                  setView("models");
+                  setAllModels(false);
+                  setModelSearch("");
+                  onRefresh();
+                }
+              : undefined
+          }
+          onReset={
+            stop !== DEFAULT_EFFORT ? () => onEffort(DEFAULT_EFFORT) : undefined
+          }
         >
-          <div ref={measurePanel} className="relative">
-            {showEffort && (
-              <div
-                data-testid="native-effort-panel"
-                className="flex flex-col gap-3 p-3"
+          <NativeEffortSlider
+            labels={stops.map((value) => EFFORT_LABEL[value])}
+            value={Math.min(stops.indexOf(stop), stops.length - 1)}
+            onValueChange={(index) => {
+              const next = stops[index];
+              if (next && next !== stop && (next !== "ultra" || ultra))
+                onEffort(next);
+            }}
+          />
+          {goal && (
+            <p className="text-[11px] text-muted-foreground">
+              Goal turns use the model&apos;s default reasoning. Ultra adds an
+              independent review.
+            </p>
+          )}
+          {!goal && selected && !selected.reasoning && (
+            <p className="text-[11px] text-muted-foreground">
+              This model uses its own reasoning level.
+              {ultra && " Ultra still extends the work."}
+            </p>
+          )}
+        </ModelEffortPanel>
+      )}
+      {showModels && (
+        <ModelPickerList
+          onBack={onEffort ? () => setView("effort") : undefined}
+          search={modelSearch}
+          onSearchChange={setModelSearch}
+          empty="No models found. Add a provider in Settings."
+        >
+          {!compact && (
+            <CommandGroup>
+              <CommandItem
+                value="Default model"
+                onSelect={() => choose({ kind: "default" })}
               >
-                <div className="relative px-8">
-                  <DropdownMenu
-                    key={
-                      speedAvailable ? "speed-available" : "speed-unavailable"
-                    }
-                    modal={false}
-                  >
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        className="absolute top-0 left-0"
-                        aria-label="Response speed"
-                        aria-description={speedDescription}
-                        title="Response speed"
-                        disabled={busy || !speedAvailable}
-                      >
-                        <ResponseSpeedIcon
-                          speed={activeSpeed?.value ?? "standard"}
-                          className="size-3.5 text-muted-foreground"
-                        />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    {speedAvailable && speed && (
-                      <DropdownMenuContent
-                        side="right"
-                        align="start"
-                        collisionPadding={12}
-                        className="w-60 max-w-[calc(100vw-1.5rem)] rounded-xl"
-                      >
-                        <DropdownMenuRadioGroup value={speed.value}>
-                          {RESPONSE_SPEEDS.map(
-                            ({ value, label, description }) => (
-                              <DropdownMenuPrimitive.RadioItem
-                                key={value}
-                                value={value}
-                                textValue={label}
-                                disabled={
-                                  busy ||
-                                  (value !== "standard" &&
-                                    !speed.capabilities?.speeds.includes(value))
-                                }
-                                onSelect={() => {
-                                  if (value !== speed.value)
-                                    speed.onChange(value);
-                                }}
-                                className="flex cursor-default items-center gap-3 rounded-lg px-2.5 py-1.5 outline-none select-none focus:bg-accent focus:text-accent-foreground data-[disabled]:opacity-50"
-                              >
-                                <span className="flex min-w-0 flex-1 flex-col">
-                                  <span className="text-sm font-medium">
-                                    {label}
-                                  </span>
-                                  <span className="text-xs text-muted-foreground">
-                                    {description}
-                                  </span>
-                                </span>
-                                <DropdownMenuPrimitive.ItemIndicator>
-                                  <CheckIcon
-                                    aria-hidden="true"
-                                    className="size-3.5"
-                                  />
-                                </DropdownMenuPrimitive.ItemIndicator>
-                              </DropdownMenuPrimitive.RadioItem>
-                            )
-                          )}
-                        </DropdownMenuRadioGroup>
-                      </DropdownMenuContent>
-                    )}
-                  </DropdownMenu>
-                  <div className="flex min-w-0 flex-col items-center gap-0.5">
-                    <span className="text-sm font-medium text-primary">
-                      {EFFORT_LABEL[stop]}
-                    </span>
-                    {onSelect ? (
-                      <button
-                        type="button"
-                        className="flex max-w-full items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-                        onClick={() => {
-                          setView("models");
-                          setAllModels(false);
-                          setModelSearch("");
-                          onRefresh();
-                        }}
-                      >
-                        <ConnectionIcon connection={selected?.connection} />
-                        <span className="truncate">{label}</span>
-                        <ChevronRightIcon className="size-3 shrink-0" />
-                      </button>
-                    ) : (
-                      <span className="flex max-w-full items-center gap-1 text-xs text-muted-foreground">
-                        {selected && (
-                          <ConnectionIcon connection={selected.connection} />
-                        )}
-                        <span className="truncate">
-                          {label === "Default model"
-                            ? "This chat uses the default model"
-                            : label}
-                        </span>
+                <GridaMarkInset className="size-3.5" />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span>Default</span>
+                  <span className="text-[10px] text-muted-foreground">
+                    Recommended model
+                  </span>
+                </span>
+                {profiles?.active === null && !defaultUnavailable && (
+                  <CheckIcon className="ml-auto size-3.5" />
+                )}
+              </CommandItem>
+            </CommandGroup>
+          )}
+          {modelGroups.map((group) => (
+            <CommandGroup key={group.connection} heading={group.connection}>
+              {group.models.map((p) => (
+                <ModelPickerOption
+                  key={p.id}
+                  label={p.model}
+                  icon={<ConnectionIcon connection={p.connection} />}
+                  selected={(selectedId ?? profiles?.active) === p.id}
+                  value={`${p.connection} ${p.model} ${p.id}`}
+                  disabled={
+                    !p.available ||
+                    (!!subscription?.progress &&
+                      ChatGptSubscriptionRecovery.isSubscription(p))
+                  }
+                  onSelect={() =>
+                    choose({
+                      kind: p.saved ? "saved" : "new",
+                      id: p.id,
+                    })
+                  }
+                >
+                  {!p.available &&
+                    (p.id !== selected?.id || !subscriptionNotice) && (
+                      <span className="text-[10px] text-muted-foreground">
+                        Unavailable
                       </span>
                     )}
-                  </div>
-                  {stop !== DEFAULT_EFFORT && (
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      className="absolute top-0 right-0"
-                      aria-label="Reset effort"
-                      title="Reset effort"
-                      onClick={() => onEffort(DEFAULT_EFFORT)}
-                    >
-                      <RotateCcwIcon className="size-3.5 text-muted-foreground" />
-                    </Button>
-                  )}
-                </div>
-                <NativeEffortSlider
-                  labels={stops.map((value) => EFFORT_LABEL[value])}
-                  value={Math.min(stops.indexOf(stop), stops.length - 1)}
-                  onValueChange={(index) => {
-                    const next = stops[index];
-                    if (next && next !== stop && (next !== "ultra" || ultra))
-                      onEffort(next);
+                </ModelPickerOption>
+              ))}
+            </CommandGroup>
+          ))}
+          {!modelSearch.trim() &&
+            (compact || desktop?.window.open_settings) && (
+              <CommandGroup className="border-t">
+                <CommandItem
+                  value={compact ? "Show all models" : "Manage models"}
+                  onSelect={() => {
+                    if (compact) {
+                      setAllModels(true);
+                    } else {
+                      setOpen(false);
+                      void app.openSettings("models").catch(() => {
+                        setSettingsError(
+                          "Couldn't open Settings. Restart Desktop and try again."
+                        );
+                        setView("models");
+                        setOpen(true);
+                      });
+                    }
                   }}
-                />
-                {goal && (
-                  <p className="text-[11px] text-muted-foreground">
-                    Goal turns use the model&apos;s default reasoning. Ultra
-                    adds an independent review.
-                  </p>
-                )}
-                {!goal && selected && !selected.reasoning && (
-                  <p className="text-[11px] text-muted-foreground">
-                    This model uses its own reasoning level.
-                    {ultra && " Ultra still extends the work."}
-                  </p>
-                )}
-              </div>
-            )}
-            {showModels && (
-              <Command>
-                <div className="flex h-12 items-center gap-1 border-b px-3">
-                  {onEffort && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label="Back to effort"
-                      onClick={() => setView("effort")}
-                    >
-                      <ChevronLeftIcon className="size-3" />
-                    </Button>
-                  )}
-                  <span className="text-xs font-medium">Models</span>
-                </div>
-                <CommandInput
-                  placeholder="Search all models…"
-                  value={modelSearch}
-                  onValueChange={setModelSearch}
-                />
-                <CommandList className="max-h-[min(45vh,20rem)]">
-                  <CommandEmpty>
-                    {modelSearch.trim()
-                      ? "No models match your search."
-                      : "No models found. Add a provider in Settings."}
-                  </CommandEmpty>
-                  {!compact && (
-                    <CommandGroup>
-                      <CommandItem
-                        value="Default model"
-                        onSelect={() => choose({ kind: "default" })}
-                      >
-                        <GridaMarkInset className="size-3.5" />
-                        <span className="flex min-w-0 flex-1 flex-col">
-                          <span>Default</span>
-                          <span className="text-[10px] text-muted-foreground">
-                            Recommended model
-                          </span>
-                        </span>
-                        {profiles?.active === null && !defaultUnavailable && (
-                          <CheckIcon className="ml-auto size-3.5" />
-                        )}
-                      </CommandItem>
-                    </CommandGroup>
-                  )}
-                  {modelGroups.map((group) => (
-                    <CommandGroup
-                      key={group.connection}
-                      heading={group.connection}
-                    >
-                      {group.models.map((p) => (
-                        <CommandItem
-                          key={p.id}
-                          value={`${p.connection} ${p.model} ${p.id}`}
-                          disabled={
-                            !p.available ||
-                            (!!subscription?.progress &&
-                              ChatGptSubscriptionRecovery.isSubscription(p))
-                          }
-                          onSelect={() =>
-                            choose({
-                              kind: p.saved ? "saved" : "new",
-                              id: p.id,
-                            })
-                          }
-                        >
-                          <ConnectionIcon connection={p.connection} />
-                          <span className="min-w-0 flex-1 truncate">
-                            {p.model}
-                          </span>
-                          {!p.available &&
-                            (p.id !== selected?.id || !subscriptionNotice) && (
-                              <span className="text-[10px] text-muted-foreground">
-                                Unavailable
-                              </span>
-                            )}
-                          {(selectedId ?? profiles?.active) === p.id && (
-                            <CheckIcon className="size-3.5" />
-                          )}
-                        </CommandItem>
-                      ))}
-                    </CommandGroup>
-                  ))}
-                  {!modelSearch.trim() &&
-                    (compact || desktop?.window.open_settings) && (
-                      <CommandGroup className="border-t">
-                        <CommandItem
-                          value={compact ? "Show all models" : "Manage models"}
-                          onSelect={() => {
-                            if (compact) {
-                              setAllModels(true);
-                            } else {
-                              setOpen(false);
-                              void app.openSettings("models").catch(() => {
-                                setSettingsError(
-                                  "Couldn't open Settings. Restart Desktop and try again."
-                                );
-                                setView("models");
-                                setOpen(true);
-                              });
-                            }
-                          }}
-                          className="text-muted-foreground"
-                        >
-                          {!compact && <SettingsIcon className="size-3.5" />}
-                          {compact ? "Show all models" : "Manage models"}
-                          <ChevronRightIcon className="ml-auto size-3.5" />
-                        </CommandItem>
-                      </CommandGroup>
-                    )}
-                </CommandList>
-              </Command>
-            )}
-            {subscriptionNotice && (
-              <div className="border-t px-3 py-2">
-                <ChatGptRecoveryNotice
-                  notice={subscriptionNotice}
-                  disabled={busy}
-                  onReconnect={subscription?.onReconnect}
-                  onCancel={subscription?.onCancel}
-                  onRetry={onRefresh}
-                />
-              </div>
-            )}
-            {showEffort && speed && (speedError || resetSpeed) && (
-              <div className="flex flex-wrap items-center gap-1.5 border-t px-3 py-2">
-                {speedError && (
-                  <p className="w-full text-xs text-muted-foreground">
-                    {speedError}
-                  </p>
-                )}
-                {speedStatus === "unavailable" && (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={speed.refresh}
-                  >
-                    Retry availability
-                  </Button>
-                )}
-                {resetSpeed && (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => speed.onChange("standard")}
-                  >
-                    Use Standard
-                  </Button>
-                )}
-              </div>
-            )}
-            {showModels && settingsError && (
-              <p role="alert" className="px-3 py-2 text-xs text-destructive">
-                {settingsError}
-              </p>
-            )}
-            {showModels && openAiLoading && (
-              <p
-                role="status"
-                className="px-3 py-2 text-xs text-muted-foreground"
-              >
-                Loading OpenAI API models…
-              </p>
-            )}
-            {showModels &&
-              (modelListError || openAiModelError || gatewayApiKeyError) && (
-                <div
-                  role="alert"
-                  className="flex items-center gap-2 px-3 py-2 text-xs"
+                  className="text-muted-foreground"
                 >
-                  <div className="flex min-w-0 flex-1 flex-col gap-1 text-muted-foreground">
-                    {modelListError && <span>{modelListError}</span>}
-                    {openAiModelError && <span>{openAiModelError}</span>}
-                    {gatewayApiKeyError && <span>{gatewayApiKeyError}</span>}
-                  </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    disabled={busy}
-                    onClick={onRefresh}
-                  >
-                    Retry
-                  </Button>
-                </div>
-              )}
+                  {!compact && <SettingsIcon className="size-3.5" />}
+                  {compact ? "Show all models" : "Manage models"}
+                  <ChevronRightIcon className="ml-auto size-3.5" />
+                </CommandItem>
+              </CommandGroup>
+            )}
+        </ModelPickerList>
+      )}
+      {subscriptionNotice && (
+        <div className="border-t px-3 py-2">
+          <ChatGptRecoveryNotice
+            notice={subscriptionNotice}
+            disabled={busy}
+            onReconnect={subscription?.onReconnect}
+            onCancel={subscription?.onCancel}
+            onRetry={onRefresh}
+          />
+        </div>
+      )}
+      {showEffort && speed && (speedError || resetSpeed) && (
+        <div className="flex flex-wrap items-center gap-1.5 border-t px-3 py-2">
+          {speedError && (
+            <p className="w-full text-xs text-muted-foreground">{speedError}</p>
+          )}
+          {speedStatus === "unavailable" && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={busy}
+              onClick={speed.refresh}
+            >
+              Retry availability
+            </Button>
+          )}
+          {resetSpeed && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => speed.onChange("standard")}
+            >
+              Use Standard
+            </Button>
+          )}
+        </div>
+      )}
+      {showModels && settingsError && (
+        <p role="alert" className="px-3 py-2 text-xs text-destructive">
+          {settingsError}
+        </p>
+      )}
+      {showModels && openAiLoading && (
+        <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
+          Loading OpenAI API models…
+        </p>
+      )}
+      {showModels &&
+        (modelListError || openAiModelError || gatewayApiKeyError) && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 px-3 py-2 text-xs"
+          >
+            <div className="flex min-w-0 flex-1 flex-col gap-1 text-muted-foreground">
+              {modelListError && <span>{modelListError}</span>}
+              {openAiModelError && <span>{openAiModelError}</span>}
+              {gatewayApiKeyError && <span>{gatewayApiKeyError}</span>}
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={busy}
+              onClick={onRefresh}
+            >
+              Retry
+            </Button>
           </div>
-        </motion.div>
-      </PopoverContent>
-    </Popover>
+        )}
+    </ModelPickerPopover>
   );
 }
 

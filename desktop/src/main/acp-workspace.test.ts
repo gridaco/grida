@@ -312,11 +312,19 @@ describe("AcpWorkspace", () => {
     await expect(w.dispatch(command)).rejects.toThrow("Unconfirmed draft");
     await send(w, "once");
     expect(w.view().status).toBe("connecting");
+    const original = w.view().agent;
+    const changeAgent = {
+      type: "select",
+      agent: original === "claude" ? "codex" : "claude",
+    } as const;
+    await expect(w.dispatch(changeAgent)).rejects.toThrow("Agent busy");
     await expect(w.dispatch(command)).rejects.toThrow("Unconfirmed draft");
     await expect(draft(w, "other")).rejects.toThrow("Already sending");
     checked.resolve();
     await setImmediate();
     expect(w.view().status).toBe("running");
+    await expect(w.dispatch(changeAgent)).rejects.toThrow("Agent busy");
+    expect(w.view().agent).toBe(original);
     await expect(w.dispatch(command)).rejects.toThrow("Unconfirmed draft");
     await expect(w.dispatch({ type: "new", agent: "claude" })).rejects.toThrow(
       "Agent busy"
@@ -328,7 +336,12 @@ describe("AcpWorkspace", () => {
       "once",
       expect.any(String)
     );
-    expect(w.view()).toMatchObject({ status: "idle", draft: "next" });
+    await expect(w.dispatch(changeAgent)).rejects.toThrow("Start a new chat");
+    expect(w.view()).toMatchObject({
+      agent: original,
+      status: "idle",
+      draft: "next",
+    });
   });
 
   it("ignores a startup reply after Stop and keeps the draft", async () => {
