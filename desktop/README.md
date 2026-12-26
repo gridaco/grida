@@ -709,6 +709,29 @@ making changes. Codex keeps its access setting while planning. For Claude,
 removing Plan restores the previous standard mode when available. Otherwise
 it returns to **Ask for approval**. It never restores Full access automatically.
 
+Expand a finished turn to inspect the activity the agent reported. A search
+can include a query and sources, a command can include output and an exit
+code, and a file change can include a diff. Open a child agent's row to read
+its assignment, activity and reply. The list is read-only. A checklist or a
+proposed plan appears when the adapter sends one. A suggested follow-up
+fills the draft for review. Answering a question and approving a tool are
+separate actions. Only the outcome of the interaction is recorded by the
+card. The agent may repeat the answer in its reply.
+
+Inline PNG and JPEG previews open in the image viewer. A path alone won't
+load an image from disk. Preview files live beside this workspace's private
+chat history. Each project can retain 32 distinct previews up to 6 MiB each.
+A fork keeps previews it references when the original chat is deleted.
+The agent can retain separate copies. Command excerpts, diffs and other
+reported content can include private project data.
+
+The [transcript gallery](<../editor/app/(dev)/ui/components/transcript/page.tsx>)
+is available at `/ui/components/transcript` on the editor dev server. In
+**UI Components → Transcript gallery**, open an example, switch between
+320, 420 and 740 px, or reset the example. The gallery uses scripted turns
+and never starts an agent. Its permission choices and edits affect only
+sample state. The adjacent Native Chat playground covers Grida's own agent.
+
 Pop out the chat to keep working in the editor. The conversation follows
 the window, including its draft, tool requests and Stop button. An SVG
 selection captured on Send can receive undoable, unsaved edits. Fork and
