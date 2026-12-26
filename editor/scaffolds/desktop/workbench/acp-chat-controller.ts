@@ -17,7 +17,9 @@ export class AcpChatController {
 
   readonly pickFiles: AcpBridge["pickFiles"];
   readonly searchPaths: AcpBridge["searchPaths"];
+  readonly readImage: AcpBridge["readImage"];
   constructor(private readonly bridge: AcpBridge) {
+    this.readImage = bridge.readImage;
     this.pickFiles = bridge.pickFiles;
     this.searchPaths = bridge.searchPaths;
   }
@@ -205,6 +207,13 @@ export class AcpChatController {
             request.id === action.id &&
             request.options.some((option) => option.id === action.option)
         )
+      )
+        return;
+    } else if (action.type === "answerQuestion") {
+      if (
+        view.status !== "running" ||
+        action.chatId !== view.chatId ||
+        !view.questions?.some((question) => question.id === action.id)
       )
         return;
     } else if (busy) return;

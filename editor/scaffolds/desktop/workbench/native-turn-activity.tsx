@@ -201,28 +201,18 @@ export function NativeTurnActivity({
         (block.finished &&
           (subagentEvents.length > 0 || !!visibleReviews?.length))) && (
         <div className="border-b pb-1">
-          {hasWork ? (
-            <button
-              type="button"
-              aria-expanded={open}
-              className="text-muted-foreground hover:text-foreground flex cursor-pointer items-center gap-1 text-xs"
-              onClick={() => {
-                if (revealing) reveal.dismiss();
-                setExpanded(!open);
-              }}
-            >
-              {turn_activity.header(block.outcome, block.durationMs)}
-              {open ? (
-                <ChevronDownIcon className="size-3.5" />
-              ) : (
-                <ChevronRightIcon className="size-3.5" />
-              )}
-            </button>
-          ) : (
-            <p className="text-muted-foreground text-xs">
-              {turn_activity.header(block.outcome, block.durationMs)}
-            </p>
-          )}
+          <TurnDisclosure
+            open={open}
+            label={turn_activity.header(block.outcome, block.durationMs)}
+            onToggle={
+              hasWork
+                ? () => {
+                    if (revealing) reveal.dismiss();
+                    setExpanded(!open);
+                  }
+                : undefined
+            }
+          />
         </div>
       )}
       {decisions?.map((approvalReview, index) => (
@@ -404,7 +394,32 @@ export function TurnTimeDivider({ atMs }: { atMs: number }) {
   );
 }
 
-function ModelChangeDivider({ from, to }: { from: string; to: string }) {
+export function TurnDisclosure({
+  label,
+  onToggle,
+  open,
+}: {
+  label: string;
+  onToggle?: () => void;
+  open: boolean;
+}) {
+  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+  return onToggle ? (
+    <button
+      type="button"
+      aria-expanded={open}
+      className="text-muted-foreground hover:text-foreground flex cursor-pointer items-center gap-1 text-xs"
+      onClick={onToggle}
+    >
+      {label}
+      <Chevron className="size-3.5" aria-hidden />
+    </button>
+  ) : (
+    <p className="text-muted-foreground text-xs">{label}</p>
+  );
+}
+
+export function ModelChangeDivider({ from, to }: { from: string; to: string }) {
   const fromLabel = modelLabel(from);
   const toLabel = modelLabel(to);
   const sameLabel = fromLabel === toLabel;

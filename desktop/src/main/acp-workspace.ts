@@ -1,4 +1,6 @@
 // GRIDA-SEC-004 — Main binds the active project, chat, session and tool grants.
+import { TranscriptActivity } from "../../../editor/lib/agent-chat/transcript-activity";
+import { AcpTranscriptImages } from "./acp-transcript-images";
 import { AcpEditorInput } from "./acp-editor-input";
 import { randomUUID } from "node:crypto";
 import {
@@ -102,6 +104,7 @@ function validMessage(message: AcpMessage) {
     (message.role === "user" || message.role === "assistant") &&
     typeof message.id === "string" &&
     typeof message.text === "string" &&
+    TranscriptActivity.valid(message) &&
     (message.guidance === undefined ||
       (typeof message.guidance === "string" &&
         message.guidance.length <= 4096)) &&
@@ -197,6 +200,7 @@ export class AcpWorkspace {
     "models" | "effort" | "speed" | "ultracode" | "plan" | "mode"
   >;
   private probe?: { owner?: ReturnType<typeof AcpProcess.launch> };
+  private suggestions: string[] = [];
   private commands?: AcpView["commands"];
   private usage?: AcpView["usage"];
   private quota?: AcpView["quota"];
@@ -207,6 +211,7 @@ export class AcpWorkspace {
   private sessionId?: string;
   private error?: string;
   private permissions: AcpView["permissions"] = [];
+  private questions: NonNullable<AcpView["questions"]> = [];
   private timer?: NodeJS.Timeout;
   private saving?: NodeJS.Timeout;
   private closed = false;
@@ -480,6 +485,7 @@ export class AcpWorkspace {
       status: this.status,
       error: this.error,
       permissions: this.permissions,
+      ...(this.questions.length && { questions: this.questions }),
       selectionLabel:
         this.toolRestriction === "plan" ||
         this.connection?.client.hasMcpTools === false
@@ -498,6 +504,7 @@ export class AcpWorkspace {
       }),
       preparing: this.preparing,
       commands: this.commands,
+      ...(this.suggestions.length && { suggestions: this.suggestions }),
       usage: this.usage,
       canFork:
         !!this.chat.peer &&
@@ -605,6 +612,7 @@ export class AcpWorkspace {
     const previous = this.connection;
     this.connection = undefined;
     this.permissions = [];
+    this.questions = [];
     this.models = undefined;
     this.effort = undefined;
     this.speed = undefined;
@@ -615,6 +623,7 @@ export class AcpWorkspace {
     this.usage = undefined;
     this.setQuota();
     this.commands = undefined;
+    this.suggestions = [];
     this.cursors.clear();
     this.sessionId = undefined;
     if (previous)
@@ -624,10 +633,52 @@ export class AcpWorkspace {
         .finally(() => desktop?.close());
     else desktop?.close();
   }
+  readImage(chatId: string, digest: string) {
+    if (this.closed || this.chat.id !== chatId) throw Error("Inactive chat");
+    try {
+      return AcpTranscriptImages.read(this.host.file, this.chat, digest);
+    } catch {
+      throw Error("Image unavailable");
+    }
+  }
+  private activity(item: TranscriptActivity.Item) {
+    const last = this.chat.messages.at(-1);
+    if (!this.chat.outstanding || last?.role !== "assistant") return;
+    TranscriptActivity.apply(last, item);
+    this.publish(false);
+  }
   private receive(event: AcpClientEvent, revision: number) {
     if (this.closed || revision !== this.generation) return;
     const last = this.chat.messages.at(-1);
     switch (event.type) {
+      case "activity":
+        this.activity(event.item);
+        return;
+      case "tokens":
+        if (this.chat.outstanding && last?.role === "assistant") {
+          last.usage = event.usage;
+          this.publish(false);
+        }
+        return;
+      case "picture":
+        if (
+          this.chat.outstanding &&
+          last?.role === "assistant" &&
+          (last.timeline?.length ?? 0) < 1024 &&
+          !last.timeline?.some(
+            ({ item }) =>
+              item.id === event.item.id &&
+              item.kind === "image" &&
+              item.status === "ready"
+          )
+        )
+          this.activity(
+            AcpTranscriptImages.retain(this.host.file, this.chats, event)
+          );
+        return;
+      case "suggestions":
+        this.suggestions = event.suggestions;
+        break;
       case "commands":
         this.commands = event.commands;
         break;
@@ -674,6 +725,21 @@ export class AcpWorkspace {
         this.mode = event.mode;
         if (this.toolRestriction) this.desktop?.restrict(this.toolRestriction);
         break;
+      case "question":
+        this.questions = [...this.questions, event.question];
+        break;
+      case "questionClosed":
+        this.questions = this.questions.filter((q) => q.id !== event.id);
+        if (event.answers !== undefined)
+          this.activity({
+            kind: "interaction",
+            id: event.id,
+            label: "Question",
+            outcome: event.answers.some((a) => a.length)
+              ? "Answered"
+              : "Dismissed",
+          });
+        break;
       case "permission":
         this.permissions.push(event.permission);
         break;
@@ -704,6 +770,7 @@ export class AcpWorkspace {
             };
           else if (last.tools.length < 512)
             last.tools.push({ ...event.tool, textOffset: last.text.length });
+          TranscriptActivity.apply(last, { kind: "tool", id: event.tool.id });
         }
         this.publish(false);
         return;
@@ -831,6 +898,22 @@ export class AcpWorkspace {
       }
       return;
     }
+    if (action.type === "answerQuestion") {
+      const owner = this.connection;
+      if (!owner || this.status !== "running" || action.chatId !== chat.id)
+        throw new Error("Question expired");
+      await this.host.check();
+      if (
+        this.closed ||
+        this.connection !== owner ||
+        this.status !== "running" ||
+        this.chat.id !== action.chatId ||
+        !this.questions.some((q) => q.id === action.id)
+      )
+        throw new Error("Question expired");
+      owner.client.answerQuestion(action.id, action.answers);
+      return;
+    }
     if (action.type === "answer") {
       if (!this.connection || this.status !== "running")
         throw new Error("Approval expired");
@@ -843,12 +926,22 @@ export class AcpWorkspace {
         !this.permissions.some((p) => p.id === action.id)
       )
         throw new Error("Approval expired");
+      const choice = this.permissions
+        .find((p) => p.id === action.id)
+        ?.options.find((o) => o.id === action.option);
       const review = this.reviews.get(action.id);
       if (review) {
         if (action.option !== "allow" && action.option !== "deny")
           throw new Error("Invalid choice");
         review(action.option === "allow");
       } else owner.client.answer(action.id, action.option);
+      if (choice)
+        this.activity({
+          kind: "interaction",
+          id: action.id,
+          label: "Approval",
+          outcome: choice.kind.startsWith("allow") ? "Allowed" : "Declined",
+        });
       return;
     }
     if (
@@ -1012,6 +1105,7 @@ export class AcpWorkspace {
               .sort(recentFirst)[0];
             await this.activate(next ?? blank(chat.agent), remaining);
           }
+          AcpTranscriptImages.release(this.host.file, row, this.chats);
           void this.workbench?.forget(row.id);
           return;
         }
@@ -1258,6 +1352,7 @@ export class AcpWorkspace {
       chat.peer = this.sessionId;
       // Record the handoff before sending. An unfinished dispatch can only
       // be inspected after restart. Never repeat it as part of recovery.
+      this.suggestions = [];
       chat.outstanding = true;
       const { updatedAtMs, unread } = chat;
       chat.updatedAtMs = Date.now();
@@ -1268,9 +1363,14 @@ export class AcpWorkspace {
         ? undefined
         : AcpEditorInput.guidance(this.host.film);
       const createdAtMs = chat.updatedAtMs;
+      const model = this.models?.options.find(
+        (m) =>
+          m.id === (this.models?.resolvedDefaultId ?? this.models?.selected)
+      )?.name;
       chat.messages.push(
         {
           id: userId,
+          ...(model && model.length <= 256 && { model }),
           role: "user",
           text,
           tools: [],
@@ -1350,6 +1450,7 @@ export class AcpWorkspace {
       if (current()) {
         this.endTurn();
         this.permissions = [];
+        this.questions = [];
         this.preparing = false;
         this.status = chat.outstanding ? "uncertain" : "idle";
         this.save();

@@ -78,6 +78,7 @@ function agent(pendingQuota?: Promise<void>, supportsImages = true) {
     prompt: vi.fn<AcpClient["prompt"]>().mockResolvedValue("completed"),
     cancel: vi.fn<AcpClient["cancel"]>().mockResolvedValue(undefined),
     answer: vi.fn<AcpClient["answer"]>(),
+    answerQuestion: vi.fn<AcpClient["answerQuestion"]>(),
     setEffort: vi.fn<AcpClient["setEffort"]>(async () => {}),
     setPlan: vi.fn<AcpClient["setPlan"]>(async () => {}),
     setMode: vi.fn<AcpClient["setMode"]>(async () => {}),
@@ -146,6 +147,54 @@ async function send(w: AcpWorkspace, text: string) {
 }
 
 describe("AcpWorkspace", () => {
+  it("loads preview bytes only for the current chat, retains across reopen and removes on deletion", async () => {
+    const { w, host, open } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "Create an image");
+    const chatId = w.view().chatId;
+    const item = {
+      kind: "image",
+      source: "generated",
+      status: "unavailable",
+      id: "i",
+    } as const;
+    const data =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    peer.emit({ type: "picture", item, data, mime: "image/png" });
+    peer.emit({ type: "activity", item });
+    peer.emit({
+      type: "picture",
+      item: { ...item, id: "bad" },
+      data: "not raster",
+      mime: "image/png",
+    });
+    peer.emit({ type: "suggestions", suggestions: ["Open a preview"] });
+    turn.resolve("completed");
+    await setImmediate();
+    const rows = w.view().messages[1].timeline!;
+    expect(rows).toMatchObject([
+      { item: { status: "ready" } },
+      { item: { status: "unavailable" } },
+    ]);
+    const pic = rows[0].item;
+    if (pic.kind !== "image" || !pic.digest) throw Error("Missing picture");
+    const { digest } = pic;
+    const file = host.file + "." + digest;
+    expect(w.readImage(chatId, digest)).toEqual(Buffer.from(data, "base64"));
+    expect(w.view().suggestions).toEqual(["Open a preview"]);
+    expect(() => w.readImage("other", digest)).toThrow("Inactive chat");
+    expect(() => w.readImage(chatId, "../x")).toThrow("Image unavailable");
+    await w.close();
+    expect(readFileSync(host.file, "utf8")).not.toMatch(/iVBOR|Open a preview/);
+    const next = open();
+    expect(next.readImage(chatId, digest)).toEqual(Buffer.from(data, "base64"));
+    writeFileSync(file, "wrong content");
+    expect(() => next.readImage(chatId, digest)).toThrow("Image unavailable");
+    await next.dispatch({ type: "delete", id: chatId });
+    expect(existsSync(file)).toBe(false);
+  });
+
   it.each(["codex", "claude"] as const)(
     "opens a %s session only on Send when no chat window has been presented",
     async (name) => {
@@ -416,6 +465,69 @@ describe("AcpWorkspace", () => {
       expect.any(String)
     );
     expect(restored.view().models?.selected).toBe("b");
+  });
+
+  it("keeps live question answers scoped to the chat and out of saved history", async () => {
+    const { w, host } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "edit");
+    const question = { id: "q1", questions: [{ question: "Pick a clip" }] };
+    const action = {
+      type: "answerQuestion" as const,
+      id: "q1",
+      chatId: w.view().chatId,
+      answers: [["private choice"]],
+    };
+    peer.emit({ type: "question", question });
+    expect(w.view().questions).toEqual([question]);
+    await expect(w.dispatch({ ...action, chatId: "other" })).rejects.toThrow(
+      "Question expired"
+    );
+    await w.dispatch(action);
+    expect(peer.answerQuestion).toHaveBeenCalledExactlyOnceWith(
+      "q1",
+      action.answers
+    );
+    peer.emit({
+      type: "questionClosed",
+      id: question.id,
+      answers: action.answers,
+    });
+    expect(w.view().questions).toBeUndefined();
+    await expect(w.dispatch(action)).rejects.toThrow("Question expired");
+    turn.resolve("completed");
+    await setImmediate();
+    const history = readFileSync(host.file, "utf8");
+    expect(history).not.toContain("private choice");
+    expect(history).not.toContain("Pick a clip");
+    expect(history).toContain("Answered");
+  });
+
+  it("expires a pending question if Stop overtakes the workspace check", async () => {
+    const { w, host } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "edit");
+    peer.emit({
+      type: "question",
+      question: { id: "q1", questions: [{ question: "Pick a clip" }] },
+    });
+    const check = Promise.withResolvers<void>();
+    host.check.mockReturnValueOnce(check.promise);
+    const decision = w.dispatch({
+      type: "answerQuestion",
+      chatId: w.view().chatId,
+      id: "q1",
+      answers: [["A"]],
+    });
+    await w.dispatch({ type: "stop" });
+    check.resolve();
+    await expect(decision).rejects.toThrow("Question expired");
+    expect(peer.answerQuestion).not.toHaveBeenCalled();
+    turn.resolve("cancelled");
+    await setImmediate();
+    expect(w.view().questions).toBeUndefined();
   });
 
   it("routes an answer to the connected peer and clears the review on completion", async () => {

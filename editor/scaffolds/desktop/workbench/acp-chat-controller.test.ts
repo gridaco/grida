@@ -351,3 +351,29 @@ it("keeps a newer action locked when an interrupted fork settles late", async ()
   next.resolve();
   await opening;
 });
+
+it("only accepts live questions in the connected window and active chat", async () => {
+  const { chat, publish, controller, disconnect, dispatch } = setup();
+  const active = {
+    ...chat,
+    status: "running" as const,
+    questions: [{ id: "q", questions: [{ question: "When?" }] }],
+  };
+  const action = {
+    type: "answerQuestion" as const,
+    chatId: chat.chatId,
+    id: "q",
+    answers: [["Dawn"]],
+  };
+  publish(active);
+  await controller.dispatch({ ...action, id: "old" });
+  await controller.dispatch({ ...action, chatId: "old" });
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(await controller.dispatch(action)).toBe(true);
+  publish({ ...active, status: "stopping" });
+  await controller.dispatch(action);
+  publish(active);
+  disconnect();
+  await controller.dispatch(action);
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(action);
+});

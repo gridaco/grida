@@ -161,6 +161,9 @@ async function start() {
     if (!active || stopping) throw new Error("Inactive workspace");
     return active.windows;
   }
+  ipcMain.handle("acp:read-image", (event, chatId, digest) =>
+    windows().readImage(event, chatId, digest)
+  );
   ipcMain.handle("acp:read", (event) => windows().read(event));
   ipcMain.handle("acp:copy-directory", (event, chatId) =>
     windows().copyWorkingDirectory(event, chatId)

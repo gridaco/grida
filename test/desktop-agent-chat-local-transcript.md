@@ -1,0 +1,46 @@
+---
+id: TC-DESKTOP-AGENT-CHAT-040
+title: Inspect a local agent turn across pop-out and restart
+module: desktop
+area: agent-chat
+tags: [agent-chat, local, subagents, transcript, history]
+status: untested
+severity: high
+date: 2026-12-27
+updated: 2026-12-27
+automatable: partial
+covered_by:
+  - desktop/src/main/acp-workspace.test.ts
+  - desktop/src/main/acp-child-activity.test.ts
+  - desktop/src/main/acp-turn-events.test.ts
+  - desktop/scripts/acp-chat-windows.test.ts
+  - editor/lib/agent-chat/transcript-activity.test.ts
+  - editor/scaffolds/desktop/workbench/acp-tool-activity.browser.tsx
+  - editor/scaffolds/desktop/workbench/acp-chat-pane.browser.tsx
+---
+
+## Behavior
+
+A local chat keeps the same activity in the same order when moved to another
+window or reopened. The parent answer is readable without expanding the work.
+Child output stays with its author. An image remains visible even when the
+turn's details are collapsed. Reopening never runs the commands a second time.
+
+## Steps
+
+1. Use the local development launch in a disposable folder with two short
+   text files. Select Claude or Codex. Ask for one child agent to read the
+   first file and for the parent to count lines in the second.
+2. Pop out chat while the request is in progress. Expand the completed turn.
+   Check the child row, the parent command and the final answer. Return the
+   conversation to the main window and compare them.
+3. If the agent supports image generation, request an inline image. Collapse
+   the turn and open the preview. Confirm that closing it restores the chat.
+4. Quit the app and reopen the same folder. Check the earlier turn again,
+   including any preview. No task should be sent again. Repeat with the
+   other agent. Record unavailable capabilities separately.
+
+## Notes
+
+Use the Transcript gallery to compare sizes and themes without starting a
+session. It cannot demonstrate a real provider handoff or restart.

@@ -173,3 +173,140 @@ it("allows copying a settled answer and the latest request while the new reply s
   expect(copy).toHaveBeenLastCalledWith("Check again");
   expect(dispatch).not.toHaveBeenCalled();
 });
+
+it("opens bounded web reports as sources, including search, page and find actions", async () => {
+  const tool: AcpTool = {
+    id: "private-id",
+    title: "WebSearch",
+    kind: "search",
+    status: "completed",
+    report: {
+      kind: "web",
+      action: "search",
+      query: "design docs",
+      hits: [{ title: "Docs", url: "https://grida.co/docs" }],
+    },
+  };
+  const { container, report } = setup([tool]);
+  await button("Searched the web").click();
+  await expect.element(page.getByText("design docs")).toBeVisible();
+  await expect
+    .element(page.getByRole("link", { name: /Docs/ }))
+    .toHaveAttribute("href", "https://grida.co/docs");
+  expect(container.innerText).not.toContain("private-id");
+  report([
+    {
+      ...tool,
+      report: { kind: "web", action: "open", url: "https://grida.co/" },
+    },
+  ]);
+  await expect.element(button("Opened web page")).toBeVisible();
+  report([
+    {
+      ...tool,
+      report: {
+        kind: "web",
+        action: "find",
+        query: "components",
+        url: "https://grida.co/",
+      },
+    },
+  ]);
+  await expect.element(button("Searched page")).toBeVisible();
+  report([
+    {
+      ...tool,
+      report: { kind: "web", action: "open", url: "file:///home/private" },
+    },
+  ]);
+  await expect.element(page.getByRole("link")).not.toBeInTheDocument();
+  expect(container.innerText).not.toContain("private");
+});
+
+it("shares command and change cards and keeps extension progress out of the shell transcript", async () => {
+  const tool: AcpTool = {
+    id: "one",
+    title: "Run command",
+    kind: "execute",
+    status: "completed",
+    report: {
+      kind: "command",
+      command: "git status",
+      output: "clean",
+      exitCode: 0,
+      truncated: true,
+    },
+  };
+  const { report, container } = setup([tool]);
+  await button("Ran command").click();
+  await expect
+    .element(page.getByText("Showing part of the result"))
+    .toBeVisible();
+  expect(container.querySelector("pre")?.innerText).toContain("$ git status");
+  expect(container.innerText).toMatch(/exit 0/);
+  expect(container.innerText).toContain("clean");
+  report([
+    {
+      ...tool,
+      id: "two",
+      title: "Edit file",
+      kind: "edit",
+      report: {
+        kind: "edit",
+        files: [{ path: "docs/note.md", before: "old", after: "new" }],
+      },
+    },
+  ]);
+  await button("Edited file · note.md").click();
+  await expect.element(page.getByText("docs/note.md")).toBeVisible();
+  report([
+    {
+      ...tool,
+      id: "three",
+      report: {
+        kind: "mcp",
+        server: "docs",
+        name: "lookup",
+        progress: "Indexing",
+      },
+    },
+  ]);
+  await button("Lookup").click();
+  await expect.element(page.getByText("Indexing")).toBeVisible();
+  expect(container.innerText).not.toMatch(
+    /Run command|Ran command|Show details|undefined/
+  );
+  expect(container.querySelector("a")).toBeNull();
+});
+
+it("distinguishes waiting for a subagent from sleeping and looking up tools", async () => {
+  const wait: AcpTool = {
+    id: "wait",
+    title: "Tool",
+    kind: "other",
+    status: "in_progress",
+    report: { kind: "agents", action: "wait", count: 1 },
+  };
+  const { report } = setup([wait]);
+  await button("Waiting for agents").click();
+  await expect
+    .element(page.getByText("1 agent", { exact: true }))
+    .toBeVisible();
+  report([{ ...wait, status: "completed" }]);
+  await expect.element(button("Finished waiting")).toBeVisible();
+  report([
+    { ...wait, id: "sleep", report: { kind: "wait", durationMs: 1500 } },
+  ]);
+  await button("Waiting").click();
+  await expect.element(page.getByText("1.5 s")).toBeVisible();
+  report([
+    {
+      ...wait,
+      id: "tools",
+      status: "completed",
+      report: { kind: "tools", query: "select:TodoWrite" },
+    },
+  ]);
+  await button("Searched tools").click();
+  await expect.element(page.getByText("select:TodoWrite")).toBeVisible();
+});

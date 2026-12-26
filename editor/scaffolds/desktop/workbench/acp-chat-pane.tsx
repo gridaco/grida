@@ -25,7 +25,7 @@ import {
 } from "@app/ui/components/dropdown-menu";
 import { Button } from "@app/ui/components/button";
 import { TooltipProvider } from "@app/ui/components/tooltip";
-import { AgentPromptCard } from "@/kits/agent-chat";
+import { AgentPromptCard, QuestionPrompt } from "@/kits/agent-chat";
 import type { AcpBridge, AcpView } from "@/lib/agent-chat/acp-contract";
 import { AcpChatController } from "./acp-chat-controller";
 import type { AgentComposerDraft } from "../shared/agent-composer-input";
@@ -163,6 +163,7 @@ function Chat({ controller, state, view, popOut }: ChatProps) {
     AcpChatController.tooLong(view.draft);
   const needsNewChat = status === "uncertain" && !state.error;
   const permission = view.permissions[0];
+  const questions = view.questions ?? [];
   const error =
     state.error ??
     view.error ??
@@ -230,7 +231,7 @@ function Chat({ controller, state, view, popOut }: ChatProps) {
       <div
         className={`flex max-h-[75%] shrink-0 flex-col gap-2 pt-2 pb-3 ${layout.contentInset}`}
       >
-        {(error || permission) && (
+        {(error || permission || questions.length > 0) && (
           <div className="flex min-h-0 flex-col gap-2 overflow-y-auto">
             {error && (
               <div
@@ -303,8 +304,65 @@ function Chat({ controller, state, view, popOut }: ChatProps) {
                 </div>
               </AgentPromptCard>
             )}
+            {questions.map((question) => (
+              <div className="min-w-0 shrink-0" key={question.id}>
+                {question.owner && (
+                  <p className="mb-1 truncate text-xs text-muted-foreground">
+                    {question.owner.name}
+                  </p>
+                )}
+                <QuestionPrompt
+                  input={question}
+                  submitDisabled={!!state.pending || status !== "running"}
+                  onSubmit={async (survey) =>
+                    (await dispatch({
+                      type: "answerQuestion",
+                      chatId,
+                      id: question.id,
+                      answers: survey.questions.map((_, i) =>
+                        survey.answersFor(i)
+                      ),
+                    })) === true
+                  }
+                />
+              </div>
+            ))}
           </div>
         )}
+        {!locked &&
+        !error &&
+        !view.draft &&
+        view.suggestions?.length &&
+        messages.length > 0 ? (
+          <div
+            className="flex flex-wrap gap-1.5"
+            aria-label="Suggested follow-ups"
+          >
+            {view.suggestions.map((text) => (
+              <Button
+                key={text}
+                size="sm"
+                variant="outline"
+                className="max-w-full"
+                onClick={() => {
+                  const latest = controller.read().view;
+                  if (
+                    !latest ||
+                    latest.chatId !== chatId ||
+                    latest.draft ||
+                    latest.status !== "idle" ||
+                    !latest.suggestions?.includes(text)
+                  )
+                    return;
+                  void dispatch({ type: "draft", text, chatId });
+                  editing.current?.focus();
+                }}
+              >
+                <span className="truncate">{text}</span>
+              </Button>
+            ))}
+          </div>
+        ) : null}
         <AcpComposer
           key={chatId}
           editing={editing}

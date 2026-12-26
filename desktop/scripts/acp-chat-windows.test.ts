@@ -84,7 +84,12 @@ function setup(search: Lookup = async () => []) {
   const present = vi.fn<() => AcpView>(() => data);
   const windows = new AcpChatWindows(
     main,
-    { present, view: () => data, dispatch },
+    {
+      present,
+      view: () => data,
+      dispatch,
+      readImage: () => new Uint8Array([42]),
+    },
     () => {
       const child = endpoint(
         base + "chat-window=1&launch=" + popups.length + "&" + id
@@ -119,6 +124,22 @@ function setup(search: Lookup = async () => []) {
 }
 
 afterEach(() => vi.useRealTimers());
+it("limits media to the active chat frame before and after transfer", async () => {
+  const { main, windows, detach } = setup();
+  expect(windows.readImage(main.event(), "active", "image")).toEqual(
+    new Uint8Array([42])
+  );
+  expect(() => windows.readImage(main.event(), "other", "image")).toThrow(
+    "Inactive chat"
+  );
+  const child = await detach();
+  expect(() => windows.readImage(main.event(), "active", "image")).toThrow(
+    "Inactive chat window"
+  );
+  expect(windows.readImage(child.event(), "active", "image")).toEqual(
+    new Uint8Array([42])
+  );
+});
 
 it("only presents the chat to an admitted main frame", () => {
   const { windows, main, present } = setup();

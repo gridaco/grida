@@ -6,6 +6,7 @@ export type {
   AcpMessage,
   AcpModels,
   AcpPermission,
+  AcpQuestion,
   AcpTool,
   AcpView,
 } from "../../editor/lib/agent-chat/acp-contract";

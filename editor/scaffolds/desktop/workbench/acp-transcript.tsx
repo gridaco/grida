@@ -17,12 +17,7 @@ import {
   type RefObject,
 } from "react";
 import { isSameDay } from "date-fns";
-import {
-  ChevronDownIcon,
-  ChevronRightIcon,
-  GitForkIcon,
-  RotateCcwIcon,
-} from "lucide-react";
+import { GitForkIcon, RotateCcwIcon } from "lucide-react";
 import {
   Conversation,
   ConversationContent,
@@ -30,71 +25,39 @@ import {
   useConversationContext,
 } from "@app/ui/ai-elements/conversation";
 import { MessageAction } from "@app/ui/ai-elements/message";
-import type { NativeChatMessage } from "@grida/desktop-bridge";
+import { TranscriptActivity } from "@/lib/agent-chat/transcript-activity";
+import {
+  TranscriptActivityView,
+  TranscriptUsage,
+  type ReadImage,
+} from "@/kits/agent-chat/transcript-activity";
 import {
   ChatMessageView,
   ChatResponseCards,
   PendingTurnIndicator,
   workspace_links,
 } from "@/kits/agent-chat";
-import type {
-  AcpMessage,
-  AcpTool,
-  AcpView,
-} from "@/lib/agent-chat/acp-contract";
+import type { AcpMessage, AcpView } from "@/lib/agent-chat/acp-contract";
 import { ResponseCards } from "@/lib/agent-chat/response-cards";
 import { BrowserOpen } from "@/lib/desktop/browser-open-context";
 import { NativeChatFindHistory } from "@/lib/agent-chat/native-chat-find-history";
 import { NativeChatOutline } from "@/lib/agent-chat/native-chat-outline";
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
-import { AcpToolActivity } from "./acp-tool-activity";
+import { TranscriptTools } from "@/kits/agent-chat/transcript-tools";
 import { AcpChatController } from "./acp-chat-controller";
 import { ConversationNavigator } from "./conversation-navigator";
 import { DeferredTranscript } from "./deferred-transcript";
 import { NativeChatFind } from "./native-chat-find";
 import { bindChatFindShortcut } from "./native-chat-find-shortcuts";
 import { ReadingPosition } from "./native-conversation-navigator";
-import { TurnTimeDivider } from "./native-turn-activity";
+import {
+  TurnTimeDivider,
+  ModelChangeDivider,
+  TurnDisclosure,
+} from "./native-turn-activity";
 import layout from "./native-chat-layout.module.css";
 
-type Row =
-  | { kind: "message"; message: NativeChatMessage }
-  | { kind: "tools"; tools: AcpTool[] };
-
-// ACP stores a single text stream per reply. Break it only at recorded tool
-// boundaries so the visible text, Find and navigator have identical anchors.
-function split(message: AcpMessage): Row[] {
-  const { id, role, text, tools } = message;
-  const rows: Row[] = [];
-  let start = 0;
-  for (const tool of tools) {
-    const end = Math.min(text.length, Math.max(start, tool.textOffset ?? 0));
-    const before = text.slice(start, end);
-    if (before.trim()) {
-      rows.push({
-        kind: "message",
-        message: {
-          messageId: id + ":" + start,
-          role,
-          text: before,
-          phase: "progress",
-        },
-      });
-    }
-    const previous = rows.at(-1);
-    if (previous?.kind === "tools") previous.tools.push(tool);
-    else rows.push({ kind: "tools", tools: [tool] });
-    start = end;
-  }
-  const answer = text.slice(start);
-  if (answer.trim()) {
-    rows.push({
-      kind: "message",
-      message: { messageId: id, role, text: answer },
-    });
-  }
-  return rows;
-}
+type Row = TranscriptActivity.Row;
 
 // A local chat already contains its entire retained history. Find never
 // opens a session, makes a request, or attempts to page past that history.
@@ -141,7 +104,8 @@ export function AcpTranscript({
   );
   const last = messages.at(-1);
   const running = status === "running";
-  const working = running && !view.permissions.length;
+  const working =
+    running && !view.permissions.length && !view.questions?.length;
   const locked =
     !!state.pending ||
     AcpChatController.busy(view) ||
@@ -204,7 +168,14 @@ export function AcpTranscript({
     () => AcpChatController.forkableMessages(view),
     [view]
   );
-  const rows = useMemo(() => messages.map(split), [messages]);
+  const rows = useMemo(
+    () => messages.map((m) => TranscriptActivity.project(m)),
+    [messages]
+  );
+  const readImage = useMemo(() => {
+    const load = controller.readImage;
+    return load ? (id: string) => load(chatId, id) : undefined;
+  }, [controller, chatId]);
   const blocks = useMemo(
     () => rows.flat().filter((row) => row.kind === "message"),
     [rows]
@@ -233,6 +204,8 @@ export function AcpTranscript({
               <TranscriptMessage
                 key={message.id}
                 message={message}
+                readImage={readImage}
+                priorModel={messages[index - 2]?.model}
                 rows={rows[index]}
                 previous={messages[index - 1]}
                 active={active}
@@ -347,7 +320,11 @@ function Navigator({
   ) : null;
 }
 
+// Keep live activity, restored history and the detached view aligned
+// (see test/desktop-agent-chat-local-transcript.md).
 function TranscriptMessage({
+  priorModel,
+  readImage,
   message,
   rows,
   previous,
@@ -363,6 +340,8 @@ function TranscriptMessage({
 }: {
   message: AcpMessage;
   rows: Row[];
+  priorModel?: string;
+  readImage?: ReadImage;
   previous?: AcpMessage;
   active: boolean;
   uncertain: boolean;
@@ -389,7 +368,11 @@ function TranscriptMessage({
   // Keep partial output in view. With no final answer, the work itself may
   // contain the only response. ACP doesn't provide a separate answer phase.
   const lastText = rows.findLastIndex((item) => item.kind === "message");
-  const hasWork = message.tools.length > 0;
+  const hasWork = rows.some(
+    (row) =>
+      row.kind === "tools" ||
+      (row.kind === "activity" && row.item.kind !== "image")
+  );
   const showHeader =
     role === "assistant" &&
     !active &&
@@ -420,10 +403,12 @@ function TranscriptMessage({
     stopped ? "cancelled" : uncertain ? "uncertain" : "succeeded",
     duration
   );
-  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
 
   return (
     <>
+      {priorModel && message.model && message.model !== priorModel && (
+        <ModelChangeDivider from={priorModel} to={message.model} />
+      )}
       {divider && <TurnTimeDivider atMs={start} />}
       {role === "user" && message.messageContext && (
         <div className="flex justify-end">
@@ -437,22 +422,18 @@ function TranscriptMessage({
       )}
       {showHeader && (
         <div className="flex items-center justify-between border-b pb-1">
-          {canCollapse ? (
-            <button
-              type="button"
-              aria-expanded={open}
-              className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-              onClick={() => {
-                if (revealing) dismiss();
-                setExpanded(!open);
-              }}
-            >
-              {label}
-              <Chevron className="size-3.5" aria-hidden />
-            </button>
-          ) : (
-            <p className="text-xs text-muted-foreground">{label}</p>
-          )}
+          <TurnDisclosure
+            open={open}
+            onToggle={
+              canCollapse
+                ? () => {
+                    if (revealing) dismiss();
+                    setExpanded(!open);
+                  }
+                : undefined
+            }
+            label={label}
+          />
           {lastText === -1 && fork && (
             <MessageAction
               tooltip="Fork chat"
@@ -465,10 +446,31 @@ function TranscriptMessage({
         </div>
       )}
       {rows.map((row, index) => {
-        if (!open && index !== rows.length - 1) return null;
+        if (
+          !open &&
+          index !== rows.length - 1 &&
+          !(
+            row.kind === "activity" &&
+            (row.item.kind === "image" ||
+              (row.item.kind === "notice" && row.item.warning))
+          )
+        )
+          return null;
+        if (row.kind === "activity")
+          return (
+            <TranscriptActivityView
+              key={row.item.id}
+              item={row.item}
+              active={
+                active &&
+                (row.item.kind !== "thinking" || index === rows.length - 1)
+              }
+              readImage={readImage}
+            />
+          );
         if (row.kind === "tools")
           return (
-            <AcpToolActivity
+            <TranscriptTools
               key={"tool:" + row.tools[0].id}
               tools={row.tools}
               active={active}
@@ -484,6 +486,7 @@ function TranscriptMessage({
             role={role}
             text={text}
             at={at}
+            usage={final ? message.usage : undefined}
             streaming={active}
             completed={
               role === "assistant" &&
@@ -505,6 +508,9 @@ function TranscriptMessage({
           />
         );
       })}
+      {message.usage && lastText === -1 && (
+        <TranscriptUsage usage={message.usage} />
+      )}
     </>
   );
 }
@@ -518,6 +524,7 @@ const Bubble = memo(function Bubble({
   text,
   at,
   streaming,
+  usage,
   completed,
   hidden,
   reveal,
@@ -532,6 +539,7 @@ const Bubble = memo(function Bubble({
   role: AcpMessage["role"];
   text: string;
   at?: number;
+  usage?: TranscriptActivity.Usage;
   streaming: boolean;
   completed: boolean;
   hidden: boolean;
@@ -565,19 +573,25 @@ const Bubble = memo(function Bubble({
         disabled,
         onEdit:
           user && fork ? () => setEdit({ id: sourceId, text }) : undefined,
-        extra: fork && (
-          <MessageAction
-            label={user ? "Rewind to here" : "Fork chat"}
-            tooltip={
-              user
-                ? "Rewind to here. Opens a new chat. Files stay unchanged."
-                : "Fork chat"
-            }
-            disabled={disabled}
-            onClick={() => fork(sourceId)}
-          >
-            {user ? <RotateCcwIcon /> : <GitForkIcon />}
-          </MessageAction>
+        extra: (
+          <>
+            {" "}
+            {fork && (
+              <MessageAction
+                label={user ? "Rewind to here" : "Fork chat"}
+                tooltip={
+                  user
+                    ? "Rewind to here. Opens a new chat. Files stay unchanged."
+                    : "Fork chat"
+                }
+                disabled={disabled}
+                onClick={() => fork(sourceId)}
+              >
+                {user ? <RotateCcwIcon /> : <GitForkIcon />}
+              </MessageAction>
+            )}
+            {usage && <TranscriptUsage usage={usage} />}
+          </>
         ),
       }}
       edit={

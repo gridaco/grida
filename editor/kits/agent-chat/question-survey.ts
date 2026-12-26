@@ -16,15 +16,14 @@
  * skip and a `skipped: true` sentinel when the entire survey was skipped.
  */
 
-export type QuestionOption = { label: string; description?: string };
-
-export type QuestionSpec = {
-  id?: string;
-  question: string;
-  header?: string;
-  options?: QuestionOption[];
-  multi_select?: boolean;
-};
+import type {
+  QuestionOption,
+  QuestionSpec,
+} from "@/lib/agent-chat/chat-question";
+export type {
+  QuestionOption,
+  QuestionSpec,
+} from "@/lib/agent-chat/chat-question";
 
 /** The legacy positional survey result. */
 export type QuestionAnswerOutput = { answers: string[][]; skipped?: boolean };
@@ -128,6 +127,7 @@ export class QuestionSurvey {
 
   /** Set the custom write-in text for `qi` (also makes it exclusive + un-skips). */
   setWriteIn(qi: number, text: string): QuestionSurvey {
+    if (this.questions[qi]?.allowCustom === false) return this;
     return this.selectWriteIn(qi).with({
       writeIns: replace(this.writeIns, qi, text),
     });
@@ -135,7 +135,8 @@ export class QuestionSurvey {
 
   /** Choose the write-in as the answer source, keeping any text already entered. */
   selectWriteIn(qi: number): QuestionSurvey {
-    if (this.isWriteInSelected(qi)) return this;
+    if (this.questions[qi]?.allowCustom === false || this.isWriteInSelected(qi))
+      return this;
     return this.with({
       picked: replace(this.picked, qi, []),
       writeInSelected: replace(this.writeInSelected, qi, true),
@@ -276,5 +277,6 @@ export function parseQuestions(input: unknown): QuestionSpec[] {
             }))
         : undefined,
       multi_select: Boolean(q.multi_select),
+      ...(q.allowCustom === false && { allowCustom: false }),
     }));
 }

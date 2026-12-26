@@ -83,6 +83,21 @@ const input = page.getByRole("textbox", { name: "Message", exact: true });
 const sidebar = page.getByRole("dialog", { name: "Chat list" });
 const chatList = sidebar.getByRole("listbox", { name: "Chats" });
 
+it("accepts a suggested follow-up as editable text without submitting it", async () => {
+  const { dispatch } = setup({
+    messages: [{ role: "assistant", id: "r", text: "Done", tools: [] }],
+    suggestions: ["Preview it"],
+  });
+  await button("Preview it").click();
+  await expect.element(input).toHaveTextContent("Preview it");
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "draft",
+    text: "Preview it",
+    chatId: "current",
+  });
+  await expect.element(button("Preview it")).not.toBeInTheDocument();
+});
+
 it("shows file names in the header and sidebar even if a mention was clipped", async () => {
   const { container } = setup({
     chats: [
@@ -1571,4 +1586,80 @@ it("uses the workspace browser policy for the preview of a settled reply", async
     messages: [request, { ...messages[1], stopped: true }],
   });
   await expect.element(preview).not.toBeInTheDocument();
+});
+
+it("answers a local question with the native survey while another review stays available", async () => {
+  const { dispatch, update } = setup({
+    status: "running",
+    permissions: [
+      {
+        id: "ask",
+        title: "Open README?",
+        options: [{ id: "yes", label: "Allow once", kind: "allow_once" }],
+      },
+    ],
+    questions: [
+      {
+        id: "q",
+        owner: { id: "child", name: "Scout" },
+        questions: [
+          {
+            question: "Which clip?",
+            options: [{ label: "Dawn" }, { label: "Dusk" }],
+            allowCustom: false,
+          },
+        ],
+      },
+    ],
+  });
+  await expect.element(page.getByText("Scout")).toBeVisible();
+  await expect.element(button("Allow once")).toBeVisible();
+  await expect
+    .element(page.getByPlaceholder("Write your own…"))
+    .not.toBeInTheDocument();
+  await page.getByRole("radio", { name: "Dawn" }).click();
+  await button("Submit").click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "answerQuestion",
+    chatId: "current",
+    id: "q",
+    answers: [["Dawn"]],
+  });
+  update({ questions: [] });
+  await expect.element(page.getByText("Which clip?")).not.toBeInTheDocument();
+  await button("Allow once").click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "answer",
+    id: "ask",
+    option: "yes",
+  });
+});
+
+it("lets a local question accept a write-in or skip without editing the composer", async () => {
+  const { dispatch, update } = setup({
+    status: "running",
+    draft: "Next",
+    questions: [{ id: "q", questions: [{ question: "Which clip?" }] }],
+  });
+  await expect.element(page.getByText("Input needed")).toBeVisible();
+  await page.getByPlaceholder("Type your answer…").fill("Opening");
+  await button("Submit").click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "answerQuestion",
+    chatId: "current",
+    id: "q",
+    answers: [["Opening"]],
+  });
+  update({
+    questions: [{ id: "q2", questions: [{ question: "What color?" }] }],
+  });
+  await expect.element(page.getByText("What color?")).toBeVisible();
+  await button("Skip").click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "answerQuestion",
+    chatId: "current",
+    id: "q2",
+    answers: [[]],
+  });
+  await expect.element(input).toHaveTextContent("Next");
 });

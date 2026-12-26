@@ -28,11 +28,19 @@ import type {
   AcpTool,
 } from "../acp-contract";
 
+import { AcpQuestions, type QuestionEvent } from "./acp-questions";
+import { AcpChildActivity } from "./acp-child-activity";
+import { AcpToolReport } from "./acp-tool-report";
+import { ToolReport } from "../../../editor/lib/agent-chat/tool-report";
+import { AcpTurnEvents, type TurnEvent } from "./acp-turn-events";
 import { AcpQuota } from "./acp-quota";
 import { AcpMcp, type AcpMcpTools, type ToolRegistration } from "./acp-mcp";
 export type { AcpMcpTools } from "./acp-mcp";
 
 export type AcpClientEvent =
+  | TurnEvent
+  | { type: "suggestions"; suggestions: string[] }
+  | QuestionEvent
   | { type: "text"; text: string }
   | { type: "tool"; tool: AcpTool }
   | { type: "permission"; permission: AcpPermission }
@@ -103,6 +111,7 @@ type ToolUpdate = Extract<
 >;
 type ToolLocations = NonNullable<AcpTool["locations"]>;
 type ToolState = {
+  terminal?: string | null;
   tool: AcpTool;
   locations: ToolLocations;
   diff?: { locations: ToolLocations; detail: string };
@@ -246,8 +255,40 @@ function toolState(
   const reviewTitle = update.title ?? previous?.reviewTitle;
   let title = toolTitles[kind ?? "other"];
   if (reviewTitle && staticTitles.has(reviewTitle)) title = reviewTitle;
-  const name = gridaToolName(mcp, update.name ?? previous?.name);
+
+  // Never persist partial terminal lines. Redact once, on the complete stream.
+  let terminal = previous?.terminal;
+  const fragment =
+    update._meta?.terminal_output ?? update._meta?.terminal_output_delta;
+  if (
+    terminal !== null &&
+    fragment &&
+    typeof fragment === "object" &&
+    "data" in fragment &&
+    typeof fragment.data === "string"
+  ) {
+    terminal = update._meta?.terminal_output
+      ? fragment.data
+      : (terminal ?? "") + fragment.data;
+    if (terminal.length > 65536) terminal = null;
+  }
+  const report = AcpToolReport.read(
+    cwd,
+    terminal === undefined
+      ? update
+      : {
+          ...update,
+          _meta: { ...update._meta, terminal_output: { data: terminal ?? "" } },
+        },
+    previous?.tool.report
+  );
+  const name =
+    gridaToolName(mcp, update.name ?? previous?.name) ??
+    (report?.kind === "mcp" && report.server === "grida"
+      ? gridaToolName(mcp, "mcp.grida." + report.name)
+      : undefined);
   const tool: AcpTool = {
+    ...(report && { report }),
     id: previous?.tool.id ?? randomUUID(),
     title: name ?? gridaToolName(mcp, reviewTitle) ?? title,
     status: update.status ?? previous?.tool.status ?? "pending",
@@ -257,6 +298,12 @@ function toolState(
   };
   return {
     tool,
+    terminal:
+      update._meta?.terminal_exit ||
+      update.status === "completed" ||
+      update.status === "failed"
+        ? undefined
+        : terminal,
     locations,
     diff,
     name,
@@ -270,6 +317,7 @@ export function validTool(tool: AcpTool) {
   return (
     !!tool &&
     validId(tool.id) &&
+    (tool.report === undefined || ToolReport.valid(tool.report)) &&
     typeof tool.title === "string" &&
     tool.title.length <= 512 &&
     ["pending", "in_progress", "completed", "failed"].includes(tool.status) &&
@@ -298,6 +346,7 @@ export function validTool(tool: AcpTool) {
         "title",
         "status",
         "textOffset",
+        "report",
         "kind",
         "locations",
         "detail",
@@ -670,6 +719,8 @@ export class AcpClient {
   private readonly mcpProvider = new McpOverAcpProvider();
   private mcp?: AcpMcp;
   private readonly reviews = new Map<string, Review>();
+  private readonly childActivity = new AcpChildActivity();
+  private readonly turnEvents = new AcpTurnEvents();
   private readonly tools = new Map<string, ToolState>();
   private pickers: Partial<Record<Picker, AcpModels>> = {};
   private quotaSupported = false;
@@ -684,6 +735,7 @@ export class AcpClient {
   private cursors?: ForkPoints;
   private started = false;
   private configuring = false;
+  private readonly questions = new AcpQuestions();
   private prompting = false;
   private stopping?: NodeJS.Timeout;
   private closed?: ClientError;
@@ -701,7 +753,7 @@ export class AcpClient {
     const stream = ndJsonStream(
       Writable.toWeb(child.stdin),
       Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
-      { maxMessageBytes: 4 * 1024 * 1024 }
+      { maxMessageBytes: 20 * 1024 * 1024 }
     );
     this.connection = client({ name: "grida-desktop" })
       .onNotification(methods.client.quota.statusUpdate, ({ params }) => {
@@ -715,6 +767,27 @@ export class AcpClient {
         methods.client.session.requestPermission,
         ({ params, signal }) => this.permission(params, signal)
       )
+      .onRequest(methods.client.elicitation.create, ({ params, signal }) => {
+        if (
+          this.closed ||
+          this.stopping ||
+          !this.prompting ||
+          !this.sessionId ||
+          !("sessionId" in params) ||
+          typeof params.sessionId !== "string"
+        )
+          return { action: "cancel" as const };
+        const owner = this.childActivity.owner(params.sessionId);
+        if (params.sessionId !== this.sessionId && !owner)
+          return { action: "cancel" as const };
+        return this.questions.ask(
+          this.agent,
+          params,
+          signal,
+          this.onEvent,
+          owner
+        );
+      })
       .onRequest(methods.client.mcp.message, this.mcpProvider.handleRequest)
       .connect(stream);
 
@@ -747,7 +820,19 @@ export class AcpClient {
     const { protocolVersion, agentCapabilities } =
       await this.connection.agent.request(methods.agent.initialize, {
         protocolVersion: PROTOCOL_VERSION,
-        clientCapabilities: { session: { cursors: {} } },
+        clientCapabilities: {
+          session: {
+            cursors: {},
+            compaction: {},
+            notices: {},
+            tokenUsage: {},
+            promptSuggestions: {},
+          },
+          plan: {},
+          subagents: {},
+          _meta: { terminal_output_delta: true },
+          elicitation: { form: {} },
+        },
         clientInfo: {
           name: "grida-desktop",
           title: "Grida Desktop",
@@ -997,6 +1082,8 @@ export class AcpClient {
         "The message and its editor context must fit in 96 KiB."
       );
     }
+    this.turnEvents.reset();
+    this.childActivity.beginTurn();
     this.prompting = true;
     this.mcp?.beginTurn();
     this.cursors?.begin(userId, text);
@@ -1141,6 +1228,15 @@ export class AcpClient {
     }
   }
 
+  answerQuestion(id: string, answers: string[][]): void {
+    if (
+      !this.questions.answer(id, answers, (sessionId) =>
+        this.childActivity.owner(sessionId)
+      )
+    )
+      throw new ClientError("This question is unavailable.");
+  }
+
   answer(id: string, option: string): void {
     const review = this.reviews.get(id);
     if (!review?.options.has(option))
@@ -1179,6 +1275,7 @@ export class AcpClient {
   private disconnect(message: string, notify = true): void {
     if (this.closed) return;
     this.closed = new ClientError(message);
+    this.childActivity.reset();
     this.mcp?.dispose();
     this.mcp = undefined;
     clearTimeout(this.stopping);
@@ -1189,7 +1286,34 @@ export class AcpClient {
   }
 
   private update({ sessionId, update }: SessionNotification): void {
-    if (this.closed || sessionId !== (this.sessionId ?? this.loadingId)) return;
+    if (this.closed) return;
+    const root = this.sessionId ?? this.loadingId;
+    if (root && !this.prompting && update.sessionUpdate === "subagent_update") {
+      this.childActivity.route(root, { sessionId, update });
+      return;
+    }
+    if (this.sessionId && this.prompting) {
+      if (
+        (sessionId === this.sessionId || this.childActivity.owner(sessionId)) &&
+        this.questions.observe(sessionId, update)
+      ) {
+        if (sessionId === this.sessionId) this.toolSinceText = true;
+        return;
+      }
+      const routed = this.childActivity.route(this.sessionId, {
+        sessionId,
+        update,
+      });
+      if (routed.child) {
+        this.toolSinceText = true;
+        this.onEvent({
+          type: "activity",
+          item: { kind: "child", id: routed.child.id, child: routed.child },
+        });
+      }
+      if (routed.handled) return;
+    }
+    if (sessionId !== (this.sessionId ?? this.loadingId)) return;
     if (this.cursors?.observe(update) && this.sessionId)
       this.onEvent({ type: "forkPoints", points: this.cursors.points });
     if (update.sessionUpdate === "usage_update") {
@@ -1212,11 +1336,34 @@ export class AcpClient {
       return;
     }
     if (!this.sessionId) return;
+    if (update.sessionUpdate === "prompt_suggestions_update") {
+      const suggestions = update.suggestions
+        .slice(0, 3)
+        .flatMap(({ prompt }) => {
+          if (prompt.length !== 1 || prompt[0].type !== "text") return [];
+          const text = prompt[0].text.trim();
+          return text &&
+            text.length <= 256 &&
+            !text.startsWith("/") &&
+            !/[\p{Cc}\p{Bidi_Control}]/u.test(text)
+            ? [text]
+            : [];
+        });
+      this.onEvent({
+        type: "suggestions",
+        suggestions: [...new Set(suggestions)],
+      });
+      return;
+    }
     if (update.sessionUpdate === "config_option_update") {
       this.models(update.configOptions);
       return;
     }
     if (!this.prompting) return;
+    if (this.turnEvents.consume(update, this.workspaceRoot!, this.onEvent)) {
+      if (update.sessionUpdate !== "token_usage") this.toolSinceText = true;
+      return;
+    }
     switch (update.sessionUpdate) {
       case "current_mode_update":
         // Claude announces Plan before publishing the revised configuration.
@@ -1317,7 +1464,8 @@ export class AcpClient {
       signal.aborted ||
       this.stopping ||
       !this.prompting ||
-      request.sessionId !== this.sessionId ||
+      (request.sessionId !== this.sessionId &&
+        !this.childActivity.owner(request.sessionId)) ||
       this.reviews.size >= 16
     )
       return cancelled;
@@ -1364,11 +1512,24 @@ export class AcpClient {
       };
       this.reviews.set(id, { options: allowed, resolve: complete });
       signal.addEventListener("abort", abort, { once: true });
-      this.onEvent({ type: "permission", permission: { id, title, options } });
+      this.onEvent({
+        type: "permission",
+        permission: {
+          id,
+          title:
+            request.sessionId === this.sessionId
+              ? title
+              : this.childActivity.owner(request.sessionId)!.name +
+                " · " +
+                title,
+          options,
+        },
+      });
     });
   }
 
   private cancelReviews(): void {
+    this.questions.cancel();
     for (const review of this.reviews.values()) review.resolve(cancelled);
   }
 }

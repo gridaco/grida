@@ -1,12 +1,14 @@
 "use client";
 
 import { ActivityGroupView, type ToolCallEntry } from "@/kits/agent-chat";
+import { ToolReportContent } from "@/kits/agent-chat/tool-report";
+import { ToolReport } from "@/lib/agent-chat/tool-report";
 import { ToolCardContent } from "@/kits/agent-chat/tool-card";
 import {
   toolDisplay,
   type ToolDisplayAction,
 } from "@/kits/agent-chat/tool-display";
-import type { AcpTool } from "@/lib/agent-chat/acp-contract";
+import type { TranscriptActivity } from "@/lib/agent-chat/transcript-activity";
 import { chat_vocabulary } from "@/lib/agent-chat/chat-vocabulary";
 
 const gridaActivity = new Map([
@@ -45,26 +47,113 @@ const fileTools = new Map([
   ["Grep", names.grep_files],
 ]);
 
-function pending(tool: AcpTool) {
+const agentTitles = {
+  wait: ["Wait for agents", "Waiting for agents", "Finished waiting"],
+  start: ["Start agent", "Starting agent", "Started agent"],
+  send: ["Message agents", "Messaging agents", "Messaged agents"],
+  resume: ["Resume agents", "Resuming agents", "Resumed agents"],
+  interrupt: ["Interrupt agents", "Interrupting agents", "Interrupted agents"],
+  list: ["List agents", "Listing agents", "Listed agents"],
+  close: ["Close agents", "Closing agents", "Closed agents"],
+};
+
+function pending(tool: TranscriptActivity.Tool) {
   return tool.status === "pending" || tool.status === "in_progress";
 }
 
-// Project only the operations reported by the host. An ACP title isn't a
+// Project only the operations reported by the host. A title isn't a
 // command, a search query or a result. Never pass it to a generic JSON card.
-function activity(tool: AcpTool, active: boolean) {
+function activity(tool: TranscriptActivity.Tool, active: boolean) {
   const { locations, status, kind } = tool;
-  const path = locations?.length === 1 ? locations[0].path : undefined;
+  const report = ToolReport.valid(tool.report) ? tool.report : undefined;
+  const changes =
+    report?.kind === "edit"
+      ? new Set(report.files.map((file) => file.path))
+      : undefined;
+  const multiple =
+    changes && (changes.size > 1 || (locations?.length ?? 0) > 1);
+  const path =
+    report?.kind === "file"
+      ? report.path
+      : report?.kind === "edit"
+        ? multiple
+          ? undefined
+          : report.files[0].path
+        : locations?.length === 1
+          ? locations[0].path
+          : undefined;
   const name = /^(?:mcp\.grida\.|mcp__grida__)(\w+)$/.exec(tool.title)?.[1];
   const grida = name && gridaActivity.get(name);
-  const title = grida || (name ? "Grida tool" : tool.title);
+  let title = grida || (name ? "Grida tool" : tool.title);
   const unconfirmed = !active && pending(tool);
   const running = active && pending(tool);
 
   let toolName: string | undefined;
   let action: ToolDisplayAction = "tool";
   let locationCard = false;
-  if (grida) {
+  let input: Record<string, unknown> = {};
+  if (report?.kind === "web") {
+    toolName = "web_search";
+    action = "web_search";
+    input = {
+      type:
+        report.action === "open"
+          ? "open_page"
+          : report.action === "find"
+            ? "find_in_page"
+            : "search",
+      query: report.query,
+      url: report.url,
+    };
+  } else if (report?.kind === "command") {
+    toolName = names.exec_command;
+    action = "command";
+    input = { command: report.command };
+  } else if (report?.kind === "file") {
+    toolName =
+      report.action === "read"
+        ? names.read_file
+        : report.action === "list"
+          ? names.list_files
+          : names.grep_files;
+    action = report.action;
+    input = { path, pattern: report.query };
+  } else if (multiple) {
+    // A single patch can affect many files. Don't count it as one file.
+    title = running
+      ? "Editing files"
+      : status === "completed"
+        ? "Edited files"
+        : "Edit files";
+    action = "edit";
+  } else if (report?.kind === "edit") {
+    toolName =
+      fileTools.get(title) === names.write_file
+        ? names.write_file
+        : names.edit_file;
+    action = "edit";
+    input = { path };
+  } else if (report?.kind === "skill") {
+    toolName = "skill";
+    action = "skill";
+    input = { name: report.name };
+  } else if (grida) {
     toolName = name === "workbench_list_tabs" ? names.surface_list_open : name;
+  } else if (report?.kind === "tools") {
+    toolName = "tool_search";
+    action = "tool_search";
+    input = { query: report.query };
+  } else if (report?.kind === "agents") {
+    title =
+      agentTitles[report.action][running ? 1 : status === "completed" ? 2 : 0];
+  } else if (report?.kind === "review") {
+    title = "Safety review";
+  } else if (report?.kind === "wait") {
+    title = running ? "Waiting" : status === "completed" ? "Waited" : "Wait";
+  } else if (report?.kind === "mcp" || report?.kind === "other") {
+    title = report.name
+      .replace(/[_-]+/g, " ")
+      .replace(/^./, (letter) => letter.toUpperCase());
   } else if (title === "WebSearch" || title === "Web search") {
     toolName = "web_search";
     action = "web_search";
@@ -92,13 +181,20 @@ function activity(tool: AcpTool, active: boolean) {
     type: "dynamic-tool" as const,
     toolName: toolName ?? "tool",
     toolCallId: tool.id,
-    input: locationCard ? { path } : {},
+    input: locationCard ? { path } : input,
   };
   const entry: ToolCallEntry = running
     ? { ...base, state: "input-available" }
     : status === "failed"
       ? { ...base, state: "output-error", errorText: "" }
-      : { ...base, state: "output-available", output: undefined };
+      : {
+          ...base,
+          state: "output-available",
+          output:
+            report?.kind === "command"
+              ? { exit_code: report.exitCode }
+              : undefined,
+        };
   const description =
     toolName && !unconfirmed ? toolDisplay.describe(entry) : undefined;
   // Preserve specific Grida verbs (e.g. "Capture page") when the shared
@@ -107,17 +203,23 @@ function activity(tool: AcpTool, active: boolean) {
     description &&
     description.action !== "desktop_tool" &&
     description.action !== "tool";
+  const showPath =
+    locationCard ||
+    (path &&
+      (report?.kind === "edit" ||
+        (report?.kind === "file" && report.action === "read")));
   return {
     tool,
+    report,
     title: semantic
-      ? [description.title, locationCard && description.detail]
+      ? [description.title, showPath && description.detail]
           .filter(Boolean)
           .join(" · ")
       : title,
     action: description?.action ?? action,
     running,
     unconfirmed,
-    entry: unconfirmed ? undefined : entry,
+    entry: unconfirmed || multiple ? undefined : entry,
     card: locationCard && !unconfirmed ? entry : undefined,
     known: !!description && description.action !== "tool",
     failed: status === "failed",
@@ -127,10 +229,45 @@ function activity(tool: AcpTool, active: boolean) {
 
 type Activity = ReturnType<typeof activity>;
 
+function hasDetail(report: ToolReport) {
+  switch (report.kind) {
+    case "web":
+      return !!(report.query || report.url || report.hits);
+    case "file":
+      return !!(report.query || report.path);
+    case "agents":
+      return !!report.count;
+    case "tools":
+      return !!report.query;
+    case "review":
+      return !!(report.status || report.reason || report.risk);
+    case "wait":
+      return report.durationMs !== undefined;
+    case "command":
+      return (
+        !!(report.command || report.output) || report.exitCode !== undefined
+      );
+    default:
+      return true;
+  }
+}
+
 function ToolRow({ row }: { row: Activity }) {
   const { tool, running, failed, unconfirmed, card, title, action } = row;
-  const { detail, locations } = tool;
-  const line = card && locations?.[0].line;
+  const { detail } = tool;
+  const { report } = row;
+  const single = tool.locations?.length === 1 ? tool.locations[0] : undefined;
+  const locations = tool.locations?.filter(
+    ({ path, line }) =>
+      (line !== undefined && !single) ||
+      !(
+        (report?.kind === "file" && report.path === path) ||
+        (report?.kind === "edit" &&
+          report.files.some((file) => file.path === path))
+      )
+  );
+  const showReport = report && hasDetail(report);
+  const line = card || !locations?.length ? single?.line : undefined;
   return (
     <ActivityGroupView
       action={action}
@@ -145,14 +282,12 @@ function ToolRow({ row }: { row: Activity }) {
         )
       }
     >
-      {detail || locations?.length ? (
+      {detail || locations?.length || showReport ? (
         <div className="space-y-1 text-[11px] text-muted-foreground">
           {detail && <div>{detail}</div>}
+          {showReport && <ToolReportContent report={report} />}
           {card ? (
-            <>
-              <ToolCardContent entry={card} />
-              {line !== undefined && <div>Line {line}</div>}
-            </>
+            <ToolCardContent entry={card} />
           ) : (
             locations?.map(({ path, line }, index) => (
               <div key={index} className="truncate font-mono" title={path}>
@@ -161,17 +296,18 @@ function ToolRow({ row }: { row: Activity }) {
               </div>
             ))
           )}
+          {line !== undefined && <div>Line {line}</div>}
         </div>
       ) : null}
     </ActivityGroupView>
   );
 }
 
-export function AcpToolActivity({
+export function TranscriptTools({
   tools,
   active,
 }: {
-  tools: AcpTool[];
+  tools: TranscriptActivity.Tool[];
   active: boolean;
 }) {
   const rows = tools.map((tool) => activity(tool, active));

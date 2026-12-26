@@ -290,6 +290,7 @@ export function AcpChatHeader({
     );
   }
 
+  const inputNeeded = view.permissions.length > 0 || !!view.questions?.length;
   const inline = editing?.kind === "rename" && editing.row.id === chatId;
   const deleting = editing?.kind === "delete";
   return (
@@ -303,7 +304,7 @@ export function AcpChatHeader({
       }}
       activityFor={(id) => ({
         running: id === chatId && AcpChatController.busy(view),
-        inputNeeded: id === chatId && view.permissions.length > 0,
+        inputNeeded: id === chatId && inputNeeded,
       })}
       disabled={!!editing}
       readOnly={readOnly}
@@ -348,10 +349,7 @@ export function AcpChatHeader({
           {current?.archived && " · Archived"}
         </span>
       )}
-      <ChatActivityIndicators
-        running={false}
-        inputNeeded={view.permissions.length > 0}
-      />
+      <ChatActivityIndicators running={false} inputNeeded={inputNeeded} />
       {popOut && !editing && (
         <Button
           type="button"

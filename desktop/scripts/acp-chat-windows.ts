@@ -17,6 +17,7 @@ type ChatWindow = Endpoint & {
   };
 };
 type Chat = {
+  readImage?(chatId: string, digest: string): Uint8Array;
   present(): AcpView;
   view(): AcpView;
   dispatch(action: AcpAction): Promise<void>;
@@ -127,6 +128,13 @@ export class AcpChatWindows {
     if (this.popup?.opening) throw new Error("Chat is moving");
     this.check(event, this.popup ?? this.workspace);
     if (this.chat.view().chatId !== chatId) throw new Error("Inactive chat");
+  }
+
+  readImage(event: IpcMainInvokeEvent, chatId: string, digest: string) {
+    this.checkChat(event, chatId);
+    if (typeof digest !== "string" || !this.chat.readImage)
+      throw Error("Image unavailable");
+    return this.chat.readImage(chatId, digest);
   }
 
   async copyWorkingDirectory(event: IpcMainInvokeEvent, chatId: string) {

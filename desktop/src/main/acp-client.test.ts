@@ -170,7 +170,10 @@ function peer(
       method: "initialize",
       params: {
         protocolVersion: 1,
-        clientCapabilities: { session: { cursors: {} } },
+        clientCapabilities: {
+          session: { cursors: {} },
+          elicitation: { form: {} },
+        },
       },
     });
     send({
@@ -532,6 +535,26 @@ describe("AcpClient", () => {
     }
   );
 
+  it("passes plain follow-ups only from the current session, including a late or empty set", async () => {
+    const p = peer("claude");
+    await p.start();
+    const update = {
+      sessionUpdate: "prompt_suggestions_update",
+      suggestions: ["Continue", "/clear", "Continue"].map((value) => ({
+        prompt: [{ type: "text", text: value }],
+      })),
+    };
+    p.update(update, "elsewhere");
+    p.update(update);
+    p.update({ ...update, suggestions: [] });
+    await vi.waitFor(() =>
+      expect(p.events.filter((e) => e.type === "suggestions")).toEqual([
+        { type: "suggestions", suggestions: ["Continue"] },
+        { type: "suggestions", suggestions: [] },
+      ])
+    );
+  });
+
   it("withdraws writes on Claude’s first Plan notification for the current turn", async () => {
     const p = peer("claude");
     await p.start([permissionMode("auto", ["auto", "plan"])]);
@@ -588,6 +611,7 @@ describe("AcpClient", () => {
     p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
     expect(await first).toBe("completed");
     expect(p.events.slice(1)).toEqual([
+      { type: "activity", item: { kind: "thinking", id: expect.any(String) } },
       { type: "text", text: "one" },
       {
         type: "tool",
@@ -1897,7 +1921,7 @@ describe("AcpClient", () => {
       const turn = p.client.prompt("edit");
       await p.read();
       if (failure === "eof") p.stdout.end();
-      else p.stdout.write(Buffer.alloc(4 * 1024 * 1024 + 1, 65));
+      else p.stdout.write(Buffer.alloc(20 * 1024 * 1024 + 1, 65));
       await expect(turn).rejects.toThrow("disconnected");
       expect(p.events.at(-1)).toMatchObject({ type: "disconnected" });
       await expect(p.client.prompt("again")).rejects.toThrow("Connect");
@@ -2294,3 +2318,85 @@ describe("Grida MCP over ACP", () => {
     await expect(turn).rejects.toThrow("disconnected");
   });
 });
+
+it.each(["codex", "claude"] as const)(
+  "round-trips %s built-in survey forms on the current session only",
+  async (agent) => {
+    const p = peer(agent);
+    await p.start();
+    const running = p.client.prompt("Ask for a clip");
+    const turn = await p.read();
+    const choice = {
+      type: "string",
+      oneOf: [{ const: "Dawn", title: "Dawn" }],
+    };
+    const properties =
+      agent === "claude"
+        ? {
+            question_0: choice,
+            question_0_custom: { type: "string", title: "Other" },
+          }
+        : {
+            clip: {
+              ...choice,
+              title: "Which clip?",
+              _meta: { codex: { isSecret: false, isOther: false } },
+            },
+          };
+    const params = {
+      sessionId,
+      toolCallId: "ask",
+      message:
+        agent === "claude"
+          ? "Which clip?"
+          : "Codex needs your input to continue.",
+      _meta: { codex: {} },
+      mode: "form",
+      requestedSchema: { type: "object", properties },
+    };
+    p.send({
+      id: 80,
+      method: "elicitation/create",
+      params: { ...params, sessionId: "other" },
+    });
+    expect(await p.read()).toMatchObject({
+      id: 80,
+      result: { action: "cancel" },
+    });
+    if (agent === "claude")
+      p.update({
+        sessionUpdate: "tool_call",
+        name: "AskUserQuestion",
+        title: "Ask",
+        toolCallId: "ask",
+      });
+    p.send({ id: 81, method: "elicitation/create", params });
+    await vi.waitFor(() => expect(p.events.at(-1)?.type).toBe("question"));
+    const question = p.events.find((e) => e.type === "question")!.question;
+    expect(question.questions[0].question).toBe("Which clip?");
+    p.client.answerQuestion(question.id, [["Dawn"]]);
+    expect(await p.read()).toMatchObject({
+      id: 81,
+      result: {
+        action: "accept",
+        content: agent === "claude" ? { question_0: "Dawn" } : { clip: "Dawn" },
+      },
+    });
+    expect(p.events.at(-1)).toMatchObject({
+      type: "questionClosed",
+      id: question.id,
+    });
+    expect(() => p.client.answerQuestion(question.id, [["Dawn"]])).toThrow(
+      "This question is unavailable."
+    );
+    if (agent === "claude")
+      p.update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "ask",
+        status: "completed",
+      });
+    p.send({ id: turn.id, result: { stopReason: "end_turn" } });
+    await running;
+    expect(p.events.filter((e) => e.type === "tool")).toEqual([]);
+  }
+);

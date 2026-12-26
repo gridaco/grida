@@ -57,6 +57,7 @@ it("exposes only chat controls to the exact dedicated main frame", () => {
     "dispatch",
     "pickFiles",
     "read",
+    "readImage",
     "searchPaths",
     "subscribe",
     "window",
@@ -67,6 +68,12 @@ it("exposes only chat controls to the exact dedicated main frame", () => {
   });
   if (bridge.window?.role === "chat") void bridge.window.returnToMainWindow();
   expect(invoke).toHaveBeenCalledExactlyOnceWith("acp:return");
+  void bridge.readImage?.("current", "digest");
+  expect(invoke).toHaveBeenLastCalledWith(
+    "acp:read-image",
+    "current",
+    "digest"
+  );
   void bridge.pickFiles?.("current");
   expect(invoke).toHaveBeenLastCalledWith("acp:pick-files", "current");
   void bridge.copyWorkingDirectory?.("current");

@@ -32,6 +32,8 @@ export function exposeChat(role: "workspace" | "chat") {
 
   const bridge: AcpBridge = {
     read: () => ipcRenderer.invoke("acp:read"),
+    readImage: (chatId, digest) =>
+      ipcRenderer.invoke("acp:read-image", chatId, digest),
     copyWorkingDirectory: (chatId) =>
       ipcRenderer.invoke("acp:copy-directory", chatId),
     pickFiles: (chatId) => ipcRenderer.invoke("acp:pick-files", chatId),

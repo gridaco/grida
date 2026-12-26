@@ -2,30 +2,20 @@ import type {
   NativeChatMessageContext,
   NativeChatWindowState,
 } from "@grida/desktop-bridge";
+import type { TranscriptActivity } from "./transcript-activity";
+import type { QuestionSpec } from "./chat-question";
 import type { AccountQuota } from "./account-quota";
 
 /** Isolated development workspace chat. Only Main can select a directory or launch a CLI. */
 export type AcpAgent = "codex" | "claude";
-export type AcpTool = {
+export type AcpTool = TranscriptActivity.Tool;
+/** A live survey. Its transport schema and response mapping stay in main. */
+export type AcpQuestion = {
   id: string;
-  title: string;
-  textOffset?: number;
-  kind?:
-    | "read"
-    | "edit"
-    | "delete"
-    | "move"
-    | "search"
-    | "execute"
-    | "think"
-    | "fetch"
-    | "switch_mode"
-    | "other";
-  /** Display only. Paths are relative to the selected workspace. */
-  locations?: { path: string; line?: number }[];
-  detail?: string;
-  status: "pending" | "in_progress" | "completed" | "failed";
+  owner?: { id: string; name: string };
+  questions: QuestionSpec[];
 };
+
 export type AcpPermission = {
   id: string;
   title: string;
@@ -37,10 +27,9 @@ export type AcpModels = {
   resolvedDefaultId?: string;
   options: { id: string; name: string; description?: string }[];
 };
-export type AcpMessage = {
+export type AcpMessage = TranscriptActivity.Record & {
   id: string;
   role: "user" | "assistant";
-  text: string;
   tools: AcpTool[];
   selectionLabel?: string;
   /** Passive editor context, separate from the visible note. No image bytes. */
@@ -72,6 +61,8 @@ export type AcpView = {
   error?: string;
   selectionLabel?: string;
   permissions: AcpPermission[];
+  questions?: AcpQuestion[];
+  suggestions?: string[];
   models?: AcpModels;
   mode?: AcpModels;
   /** Claude session preference to restore when explicitly leaving Plan. */
@@ -128,6 +119,7 @@ export type AcpAction =
   | { type: "rename"; id: string; title: string }
   | { type: "archive" | "restore" | "unread" | "delete"; id: string }
   | { type: "draft" | "send"; text: string; chatId: string }
+  | { type: "answerQuestion"; chatId: string; id: string; answers: string[][] }
   | { type: "answer"; id: string; option: string }
   | { type: "stop" }
   | { type: "refresh"; installationsOnly?: boolean };
@@ -152,6 +144,7 @@ export type AcpBridge = {
     chatId: string,
     query: string
   ): Promise<import("@grida/desktop-bridge").WorkspacePathMatch[]>;
+  readImage?(chatId: string, digest: string): Promise<Uint8Array>;
   read(): Promise<AcpView>;
   subscribe(fn: (view: AcpView) => void): () => void;
   dispatch(action: AcpAction): Promise<void>;

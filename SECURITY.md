@@ -1135,6 +1135,20 @@ actions.
   after a permission change. [Process tests](desktop/src/main/acp-process.test.ts)
   check the preview and session environments. [Signature tests](desktop/src/main/acp-claude-session.test.ts)
   cover rejection of a different signed executable.
+  [Turn events](desktop/src/main/acp-turn-events.ts) and
+  [tool reports](desktop/src/main/acp-tool-report.ts) select bounded display
+  fields for local history. Command output and edits are sensitive even
+  after filtering. Do not export them as telemetry. Child notifications
+  must pass [session routing](desktop/src/main/acp-child-activity.ts).
+  [Questions](desktop/src/main/acp-questions.ts) admit known survey forms
+  during a live request. Answers are separate from permission options.
+  [Preview storage](desktop/src/main/acp-transcript-images.ts) admits bounded
+  inline PNG and JPEG data. Main checks active window and chat membership
+  before reading a digest, rejects links and verifies ownership, size and
+  content hash. A tool's file name or remote URL never grants a preview read.
+  [Workspace](desktop/src/main/acp-workspace.test.ts) and
+  [window tests](desktop/scripts/acp-chat-windows.test.ts) cover chat changes,
+  reload, corruption, deletion and pop-out handoff.
   This entry point stays outside the packaged app.
 - The private [chat protocol](crates/grida-agent/src/acp/extensions/chats.rs)
   binds [workspace access](crates/grida-agent/src/host/chats.rs),
