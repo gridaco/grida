@@ -1,4 +1,12 @@
-import type { ComponentProps, ReactNode } from "react";
+"use client";
+
+import {
+  useSyncExternalStore,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import { Tabs, TabsList, TabsTrigger } from "@app/ui/components/tabs";
+import { SettingsNavigation } from "@/lib/desktop/settings-navigation";
 import { cn } from "@app/ui/lib/utils";
 
 export function SettingsSection({
@@ -32,5 +40,54 @@ export function SettingsSection({
 export function SettingsGroup({ className, ...props }: ComponentProps<"div">) {
   return (
     <div className={cn("divide-y rounded-xl border", className)} {...props} />
+  );
+}
+
+/** Use the same categories and deep links in windows exposing a subset of Settings. */
+export function SettingsTabs({
+  sections,
+  children,
+}: {
+  sections?: readonly SettingsNavigation.Section[];
+  children: ReactNode;
+}) {
+  const section = useSyncExternalStore(
+    SettingsNavigation.subscribe,
+    SettingsNavigation.getSnapshot,
+    SettingsNavigation.getServerSnapshot
+  );
+  return (
+    <Tabs
+      orientation="vertical"
+      value={section}
+      onValueChange={SettingsNavigation.select}
+      className="min-h-0 flex-1 gap-0"
+      data-testid="desktop-settings"
+    >
+      <aside className="flex w-40 shrink-0 flex-col overflow-y-auto border-r bg-muted/20 px-2 py-5 sm:w-44">
+        <header className="px-3 pb-5">
+          <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
+        </header>
+        <TabsList
+          aria-label="Settings categories"
+          className="w-full items-stretch justify-start gap-1 bg-transparent p-0"
+        >
+          {SettingsNavigation.sections
+            .filter((item) => !sections || sections.includes(item.id))
+            .map((item) => (
+              <TabsTrigger
+                key={item.id}
+                value={item.id}
+                className="h-9 flex-none justify-start rounded-lg px-3 py-2 text-left text-xs font-normal data-[state=active]:bg-muted data-[state=active]:shadow-none"
+              >
+                {item.label}
+              </TabsTrigger>
+            ))}
+        </TabsList>
+      </aside>
+      <main className="min-w-0 min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-7">
+        {children}
+      </main>
+    </Tabs>
   );
 }

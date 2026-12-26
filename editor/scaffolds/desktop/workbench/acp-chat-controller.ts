@@ -1,7 +1,8 @@
-import type {
-  AcpAction,
-  AcpBridge,
-  AcpView,
+import {
+  ACP_QUEUE_LIMIT,
+  type AcpAction,
+  type AcpBridge,
+  type AcpView,
 } from "@/lib/agent-chat/acp-contract";
 
 /** Presentation only. Main owns each conversation, its draft and the ACP connection. */
@@ -14,6 +15,7 @@ export class AcpChatController {
   private checkingAgents = false;
   private queuedEffort?: { type: "effort"; id: string; chatId: string };
   private edit?: { chatId: string; text: string };
+  private queueWrite?: { chatId: string; id: string; text: string };
 
   readonly pickFiles: AcpBridge["pickFiles"];
   readonly searchPaths: AcpBridge["searchPaths"];
@@ -64,6 +66,17 @@ export class AcpChatController {
     this.observation++;
     // A streamed update can have been produced just before the last keystroke.
     if (this.edit?.chatId !== view.chatId) this.edit = undefined;
+    const write = this.queueWrite;
+    if (
+      write &&
+      write.chatId === view.chatId &&
+      view.queue?.editing?.id === write.id
+    ) {
+      view = {
+        ...view,
+        queue: { ...view.queue, editing: { id: write.id, text: write.text } },
+      };
+    } else this.queueWrite = undefined;
     this.update({
       view: this.edit ? { ...view, draft: this.edit.text } : view,
     });
@@ -118,6 +131,32 @@ export class AcpChatController {
       }
       return;
     }
+    if (action.type === "queue" && action.change.type === "write") {
+      const queue = view.queue;
+      const { id, text } = action.change;
+      if (
+        action.chatId !== view.chatId ||
+        queue?.editing?.id !== id ||
+        queue.revision !== action.revision ||
+        AcpChatController.locksDraft(this.snapshot)
+      )
+        return;
+      const write = (this.queueWrite = { id, text, chatId: view.chatId });
+      this.update({
+        view: { ...view, queue: { ...queue, editing: { id, text } } },
+      });
+      if (AcpChatController.tooLong(text)) return;
+      try {
+        await this.bridge.dispatch(action);
+      } catch {
+        if (this.lifetime === lifetime && this.queueWrite === write)
+          this.update({
+            error:
+              "Couldn’t save this queued edit. Copy it before leaving this chat.",
+          });
+      }
+      return;
+    }
     if (action.type === "draft") {
       if (
         action.chatId !== view.chatId ||
@@ -150,6 +189,7 @@ export class AcpChatController {
         action.chatId !== view.chatId ||
         (action.type === "mode" && action.agent !== view.agent) ||
         AcpChatController.archived(view) ||
+        !!view.queue?.items.length ||
         view.status !== "idle" ||
         view.preparing
       )
@@ -175,7 +215,10 @@ export class AcpChatController {
         (action.command && view.draft.trim() !== "/fork"))
     )
       return;
-    if (pending && !(pending === "fork" && action.type === "stop")) {
+    if (
+      pending &&
+      !(action.type === "stop" && AcpChatController.canStopPending(pending))
+    ) {
       // The slider can cross several stops during a single network request.
       // Serialize changes and retain the user's last position.
       if (pending === "effort" && action.type === "effort") {
@@ -216,6 +259,74 @@ export class AcpChatController {
         !view.questions?.some((question) => question.id === action.id)
       )
         return;
+    } else if (action.type === "enqueue") {
+      if (
+        !AcpChatController.canEnqueue(this.snapshot) ||
+        action.chatId !== view.chatId ||
+        action.turnId !== view.turnId ||
+        action.text !== view.draft ||
+        !action.text.trim() ||
+        action.delivery !== AcpChatController.delivery(view)
+      )
+        return;
+      this.edit = undefined;
+    } else if (action.type === "queue") {
+      const { queue } = view;
+      const change = action.change;
+      if (
+        !queue ||
+        action.chatId !== view.chatId ||
+        queue.revision !== action.revision ||
+        queue.steeringId ||
+        view.preparing ||
+        (view.status !== "idle" && view.status !== "running")
+      )
+        return;
+      if (change.type === "resume") {
+        if (
+          !queue.held ||
+          view.status !== "idle" ||
+          !queue.items.some((item) => item.id !== queue.editing?.id)
+        )
+          return;
+      } else {
+        if (!queue.items.some((item) => item.id === change.id)) return;
+        if (change.type === "apply" || change.type === "cancel") {
+          if (queue.editing?.id !== change.id) return;
+          if (
+            change.type === "apply" &&
+            (change.text !== queue.editing.text ||
+              !change.text.trim() ||
+              AcpChatController.tooLong(change.text) ||
+              AcpChatController.followUpIssue(view))
+          )
+            return;
+        } else if (change.id === queue.editing?.id) return;
+        if (change.type === "edit" && queue.editing) return;
+        if (
+          change.type === "steer" &&
+          (!view.canSteer ||
+            !view.turnId ||
+            view.turnId !== change.turnId ||
+            view.status !== "running" ||
+            queue.editing)
+        )
+          return;
+        if (
+          change.type === "move" &&
+          (!Number.isInteger(change.position) ||
+            change.position < 0 ||
+            change.position >= queue.items.length)
+        )
+          return;
+      }
+    } else if (action.type === "clearSelection") {
+      if (
+        view.chatId !== action.chatId ||
+        view.queue?.editing ||
+        (busy && view.status !== "running")
+      )
+        return;
     } else if (busy) return;
     if (action.type === "send") {
       if (
@@ -227,7 +338,7 @@ export class AcpChatController {
       // The host now keeps the original draft until the prompt is handed off.
       this.edit = undefined;
     }
-    // Stop can overtake an in-flight fork. Its late receipt must not unlock
+    // Stop can overtake a fork or follow-up. Its late receipt must not unlock
     // a newer operation, even when the same chat is still selected.
     const request = ++this.request;
     this.update({ pending: action.type, error: undefined });
@@ -285,10 +396,21 @@ export namespace AcpChatController {
     );
   }
 
+  export function canStopPending(pending: Snapshot["pending"]) {
+    return (
+      !pending ||
+      pending === "fork" ||
+      pending === "queue" ||
+      pending === "enqueue"
+    );
+  }
+
   export function locksDraft({ view, pending }: Snapshot) {
     return (
       view?.status === "connecting" ||
       pending === "send" ||
+      pending === "enqueue" ||
+      (pending === "queue" && !!view?.queue?.editing) ||
       pending === "fork" ||
       pending === "open" ||
       pending === "new" ||
@@ -310,6 +432,7 @@ export namespace AcpChatController {
   export function canFork(view: AcpView, messageId?: string) {
     if (
       !view.canFork ||
+      !!view.queue?.items.length ||
       view.status !== "idle" ||
       view.preparing ||
       !view.messages.length ||
@@ -340,6 +463,39 @@ export namespace AcpChatController {
     return view.chats.some((chat) => chat.id === view.chatId && chat.archived);
   }
 
+  export function delivery(view: AcpView) {
+    // Main acknowledges an unsupported or late correction by queueing it once
+    // and explaining the fallback. Preserve the caller's intent until then.
+    return view.followUp ?? "queue";
+  }
+
+  export function followUpIssue(view: AcpView) {
+    const editing = view.queue?.editing;
+    if (!editing && (!view.turnId || view.status !== "running")) return;
+    if (!editing && (view.queue?.items.length ?? 0) >= ACP_QUEUE_LIMIT)
+      return "Queue full. Remove a message or wait for the next turn.";
+    if (!editing && view.selectionLabel)
+      return "Clear the editor selection to send a follow-up.";
+    const text = (editing?.text ?? view.draft).trim();
+    if (/^\/(?:plan|fork)(?:\s|$)/i.test(text) || /\s\/plan$/i.test(text))
+      return "Use /plan or /fork in a new message after the turn ends.";
+  }
+
+  export function canEnqueue({ view, pending, error }: Snapshot) {
+    return (
+      !!view &&
+      !pending &&
+      !error &&
+      !!view.turnId &&
+      view.status === "running" &&
+      !view.preparing &&
+      !view.queue?.editing &&
+      !view.queue?.steeringId &&
+      !tooLong(view.draft) &&
+      !followUpIssue(view)
+    );
+  }
+
   // The composer can finish dictation as part of Send, even from an empty draft.
   export function canSubmit({ view, pending, error }: Snapshot) {
     return (
@@ -349,6 +505,7 @@ export namespace AcpChatController {
       view.status === "idle" &&
       !view.preparing &&
       !archived(view) &&
+      !view.queue?.items.length &&
       !tooLong(view.draft) &&
       view.agents.some((entry) => entry.agent === view.agent && entry.available)
     );

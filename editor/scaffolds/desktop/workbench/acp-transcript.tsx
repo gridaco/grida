@@ -367,7 +367,9 @@ function TranscriptMessage({
       (previousEnd !== undefined && start - previousEnd >= 10 * 60_000));
   // Keep partial output in view. With no final answer, the work itself may
   // contain the only response. ACP doesn't provide a separate answer phase.
-  const lastText = rows.findLastIndex((item) => item.kind === "message");
+  const lastText = rows.findLastIndex(
+    (item) => item.kind === "message" && !item.message.steering
+  );
   const hasWork = rows.some(
     (row) =>
       row.kind === "tools" ||
@@ -449,6 +451,7 @@ function TranscriptMessage({
         if (
           !open &&
           index !== rows.length - 1 &&
+          !(row.kind === "message" && row.message.steering) &&
           !(
             row.kind === "activity" &&
             (row.item.kind === "image" ||
@@ -476,7 +479,31 @@ function TranscriptMessage({
               active={active}
             />
           );
-        const { messageId, text } = row.message;
+        const { messageId, text, steering } = row.message;
+        if (steering)
+          return (
+            <div key={messageId}>
+              <Bubble
+                id={messageId}
+                sourceId={messageId}
+                role="user"
+                text={text}
+                at={steering.createdAtMs}
+                streaming={false}
+                completed={false}
+                hidden={false}
+                reveal={reveal === messageId}
+                setEdit={setEdit}
+                disabled={disabled}
+                submitting={false}
+              />
+              {steering.uncertain && (
+                <p className="text-muted-foreground text-right text-xs">
+                  Delivery unconfirmed. Check the reply before resending.
+                </p>
+              )}
+            </div>
+          );
         const final = index === lastText;
         return (
           <Bubble

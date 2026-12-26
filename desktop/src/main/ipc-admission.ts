@@ -10,7 +10,8 @@ export type DesktopIpcRole =
   | "onboarding"
   | "main"
   | "voice-composer"
-  | "voice-settings";
+  | "voice-settings"
+  | "follow-up-settings";
 
 const SIGN_IN_CHANNELS = new Set<IpcChannel>([
   // The contained sign-in page asks the fixed same-origin start route for its
@@ -90,7 +91,16 @@ export namespace ipc_admission {
     nestedDeck?: boolean;
   }): boolean {
     switch (role) {
-      // The standalone chat and its Voice settings have no general Desktop authority.
+      // Standalone chat and its settings sections have no general Desktop authority.
+      case "follow-up-settings":
+        return (
+          !nestedDeck &&
+          !selectedDocument &&
+          pathname === "/desktop/settings" &&
+          (channel === IPC_CHANNELS.PERSONALIZATION_GET ||
+            channel === IPC_CHANNELS.PERSONALIZATION_SET ||
+            channel === IPC_CHANNELS.PERSONALIZATION_CHANGED)
+        );
       case "voice-composer":
       case "voice-settings": {
         const composer = role === "voice-composer";

@@ -10,7 +10,15 @@ export namespace TranscriptActivity {
     text: string;
     status: "pending" | "in_progress" | "completed";
   };
+  export type Steering = {
+    kind: "steering";
+    id: string;
+    text: string;
+    createdAtMs: number;
+    uncertain?: boolean;
+  };
   export type Item =
+    | Steering
     | { kind: "tool"; id: string }
     | { kind: "child"; id: string; child: ChildActivity }
     | { kind: "plan"; id: string; tasks: Task[]; proposal?: string }
@@ -80,6 +88,7 @@ export namespace TranscriptActivity {
           role: "user" | "assistant";
           text: string;
           phase?: "progress";
+          steering?: Steering;
         };
       }
     | { kind: "tools"; tools: Tool[] }
@@ -95,6 +104,16 @@ export namespace TranscriptActivity {
   function validItem(e: Item) {
     if (!e || !short(e.id, 80) || !e.id) return false;
     switch (e.kind) {
+      case "steering":
+        return (
+          keys(e, "kind id text createdAtMs uncertain") &&
+          short(e.text, 65536) &&
+          !!e.text.trim() &&
+          Number.isSafeInteger(e.createdAtMs) &&
+          e.createdAtMs >= 0 &&
+          e.createdAtMs <= 8.64e15 &&
+          (e.uncertain === undefined || typeof e.uncertain === "boolean")
+        );
       case "tool":
       case "thinking":
         return keys(e, "kind id");
@@ -242,7 +261,17 @@ export namespace TranscriptActivity {
       const tool = item.kind === "tool" ? byId.get(item.id) : undefined;
       if (item.kind === "tool" && !tool) continue;
       flush(Math.min(text.length, Math.max(start, at)));
-      if (item.kind !== "tool") rows.push({ kind: "activity", item });
+      if (item.kind === "steering") {
+        rows.push({
+          kind: "message",
+          message: {
+            messageId: item.id,
+            role: "user",
+            text: item.text,
+            steering: item,
+          },
+        });
+      } else if (item.kind !== "tool") rows.push({ kind: "activity", item });
       else if (tool) {
         const last = rows.at(-1);
         if (last?.kind === "tools") last.tools.push(tool);
@@ -251,7 +280,7 @@ export namespace TranscriptActivity {
     }
     flush(text.length);
     const tail = rows.at(-1);
-    if (tail?.kind === "message") {
+    if (tail?.kind === "message" && !tail.message.steering) {
       tail.message.messageId = id;
       delete tail.message.phase;
     }

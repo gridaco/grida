@@ -1159,6 +1159,16 @@ actions.
   settings window can change the key or preferences. The local agent receives
   submitted text through the existing prompt path. [Permission tests](desktop/src/main/voice-microphone.test.ts)
   and [role tests](desktop/src/main/ipc-admission.test.ts) pin these limits.
+  The Personalization section has a separate window role that can read
+  preferences and update only the follow-up behavior in this development
+  profile. [Settings tests](desktop/src/main/settings-ipc.test.ts) cover
+  section changes and rejected writes. The [follow-up rules](editor/lib/agent-chat/acp-follow-ups.ts)
+  bound waiting work and preserve independent message identities. Main
+  checks the current chat, observed turn and queue revision before acting.
+  The [client](desktop/src/main/acp-client.ts) uses negotiated steering
+  with an explicit idle response. A missing receipt cannot trigger a second
+  dispatch. Queued work starts without a later editor selection. Restart
+  and interruption hold pending work for explicit review.
   This entry point stays outside the packaged app.
 - The private [chat protocol](crates/grida-agent/src/acp/extensions/chats.rs)
   binds [workspace access](crates/grida-agent/src/host/chats.rs),

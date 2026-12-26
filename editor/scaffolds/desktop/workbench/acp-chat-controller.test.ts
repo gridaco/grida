@@ -386,3 +386,140 @@ it("only accepts live questions in the connected window and active chat", async 
   await controller.dispatch(action);
   expect(dispatch).toHaveBeenCalledExactlyOnceWith(action);
 });
+
+it("targets the observed active turn and keeps a newer draft across late receipts", async () => {
+  const { controller, chat, dispatch, publish } = setup();
+  const running = {
+    ...chat,
+    status: "running" as const,
+    turnId: "a",
+    followUp: "steer" as const,
+  };
+  publish(running);
+  const enqueue = {
+    type: "enqueue" as const,
+    chatId: chat.chatId,
+    turnId: "a",
+    text: chat.draft,
+    delivery: "steer" as const,
+  };
+  await controller.dispatch({ ...enqueue, turnId: "stale" });
+  await controller.dispatch({ ...enqueue, text: "stale" });
+  await controller.dispatch({ ...enqueue, chatId: "another" });
+  expect(dispatch).not.toHaveBeenCalled();
+  const flight = Promise.withResolvers<void>();
+  dispatch.mockReturnValueOnce(flight.promise);
+  const pending = controller.dispatch(enqueue);
+  await controller.dispatch(enqueue);
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(enqueue);
+  await controller.dispatch({ type: "stop" });
+  expect(dispatch).toHaveBeenLastCalledWith({ type: "stop" });
+  publish({ ...chat, draft: "" });
+  await controller.dispatch({
+    type: "draft",
+    chatId: chat.chatId,
+    text: "More recent",
+  });
+  flight.resolve();
+  await pending;
+  expect(controller.read().view?.draft).toBe("More recent");
+  expect(controller.read().error).toBeUndefined();
+});
+
+it("refuses a stale queue revision, unavailable steering and unsafe transfers", async () => {
+  const { controller, chat, dispatch, publish } = setup();
+  const queue = {
+    revision: "r1",
+    items: [{ id: "one", text: "First" }],
+    held: false,
+  };
+  const running = { ...chat, status: "running" as const, turnId: "now", queue };
+  publish(running);
+  const action = {
+    type: "queue" as const,
+    chatId: chat.chatId,
+    revision: "r1",
+  };
+  const steer = { type: "steer" as const, id: "one", turnId: "now" };
+  await controller.dispatch({ ...action, change: steer });
+  publish({ ...running, canSteer: true });
+  await controller.dispatch({
+    ...action,
+    change: { ...steer, turnId: "stale" },
+  });
+  await controller.dispatch({ ...action, revision: "stale", change: steer });
+  await controller.dispatch({
+    ...action,
+    change: { type: "move", id: "one", position: 1 },
+  });
+  publish({
+    ...running,
+    canSteer: true,
+    queue: { ...queue, editing: queue.items[0] },
+  });
+  await controller.dispatch({ ...action, change: steer });
+  await controller.dispatch({
+    ...action,
+    change: { type: "remove", id: "one" },
+  });
+  expect(dispatch).not.toHaveBeenCalled();
+  publish({ ...running, canSteer: true });
+  await controller.dispatch({ ...action, change: steer });
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    ...action,
+    change: steer,
+  });
+});
+
+it("keeps typed queue edits isolated across stream updates, cancellation and chat changes", async () => {
+  const { controller, chat, dispatch, publish } = setup();
+  const item = { id: "item", text: "Queued" };
+  const queue = { revision: "r1", items: [item], held: false, editing: item };
+  const view = { ...chat, queue };
+  publish(view);
+  const write = {
+    type: "queue" as const,
+    chatId: chat.chatId,
+    revision: "r1",
+    change: { id: "item", type: "write" as const, text: "Revised" },
+  };
+  await controller.dispatch(write);
+  publish({ ...view, queue: { ...queue, revision: "r2" } });
+  expect(controller.read().view?.queue?.editing?.text).toBe("Revised");
+  expect(controller.read().view?.draft).toBe(chat.draft);
+  await controller.dispatch(write);
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(write);
+  publish({ ...view, queue: { ...queue, editing: undefined } });
+  expect(controller.read().view?.queue?.editing).toBeUndefined();
+  publish(view);
+  expect(controller.read().view?.queue?.editing?.text).toBe("Queued");
+  await controller.dispatch(write);
+  publish({ ...view, chatId: "other" });
+  expect(controller.read().view?.queue?.editing?.text).toBe("Queued");
+});
+
+it("prevents sending, forking or resubmitting unsafe text over a held queue", async () => {
+  const { controller, chat, dispatch, publish } = setup();
+  const queue = {
+    revision: "r1",
+    items: [{ id: "a", text: "First" }],
+    held: true,
+  };
+  publish({ ...chat, queue });
+  await controller.dispatch({
+    type: "send",
+    chatId: chat.chatId,
+    text: chat.draft,
+  });
+  expect(AcpChatController.canSend(controller.read())).toBe(false);
+  for (const text of ["/plan more", "/fork", " "]) {
+    publish({ ...chat, queue: { ...queue, editing: { id: "a", text } } });
+    await controller.dispatch({
+      type: "queue",
+      chatId: chat.chatId,
+      revision: "r1",
+      change: { type: "apply", id: "a", text },
+    });
+  }
+  expect(dispatch).not.toHaveBeenCalled();
+});

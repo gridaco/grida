@@ -223,11 +223,13 @@ export function AgentComposerInput({
   ...rest
 }: AgentComposerInputProps) {
   // Surface action commands in the `/` menu alongside catalog commands.
+  const controlled = rest.prompt !== undefined;
   const effectiveCatalog = useMemo<ComposerCatalog>(() => {
     if (editing)
       return {
         commands: [],
         mentions: catalog.mentions,
+        searchMentions: controlled ? catalog.searchMentions : undefined,
         skillMentions: undefined,
       };
     if (!commandActions || commandActions.length === 0) return catalog;
@@ -240,7 +242,7 @@ export function AgentComposerInput({
       ...catalog,
       commands: [...actionCommands, ...catalog.commands],
     };
-  }, [catalog, commandActions, !!editing]);
+  }, [catalog, commandActions, controlled, !!editing]);
 
   return (
     <ComposerProvider
@@ -381,6 +383,7 @@ function AgentComposerInner({
   );
 
   const editingId = editing?.id;
+  const controlled = prompt !== undefined;
   const [submission] = useState(() => new AgentComposerSubmission());
   const submitScope = useMemo(
     () => ({}),
@@ -392,8 +395,10 @@ function AgentComposerInner({
     () =>
       submitScopeRef.current === submitScope &&
       isDraftBound() &&
-      (editingId === undefined || editSession.owns(editingId, editOwner)),
-    [submitScope, isDraftBound, editingId, editSession, editOwner]
+      (controlled ||
+        editingId === undefined ||
+        editSession.owns(editingId, editOwner)),
+    [submitScope, isDraftBound, controlled, editingId, editSession, editOwner]
   );
   const pendingSubmission = useSyncExternalStore(
     submission.subscribe,
@@ -461,6 +466,9 @@ function AgentComposerInner({
     [history, editing?.id]
   );
   useLayoutEffect(() => {
+    // A controlled host owns the swap between an edit and the ordinary draft.
+    // Restoring a second document here would overwrite its serialized prompt.
+    if (controlled) return;
     const result = editSession.sync(
       editing,
       editOwner,
@@ -470,6 +478,7 @@ function AgentComposerInner({
     if (result === "changed" || result === "rejected") notify(null);
     if (result === "rejected") editing?.onCancel();
   }, [
+    controlled,
     editSession,
     editing,
     editOwner,

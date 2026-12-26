@@ -48,7 +48,10 @@ export function AcpModelPicker({
   const Logo = agent === "claude" ? ClaudeLogo : CodexLogo;
   const preparing =
     view.loadingModels || view.preparing || state.pending === "prepare";
-  const busy = view.status !== "idle" || AcpChatController.archived(view);
+  const busy =
+    !!view.queue?.items.length ||
+    view.status !== "idle" ||
+    AcpChatController.archived(view);
   const disabled = busy || !!state.pending || !!preparing;
   const error =
     state.error ??

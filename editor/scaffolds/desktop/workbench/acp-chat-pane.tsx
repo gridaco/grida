@@ -331,6 +331,7 @@ function Chat({ controller, state, view, popOut }: ChatProps) {
         )}
         {!locked &&
         !error &&
+        !view.queue?.items.length &&
         !view.draft &&
         view.suggestions?.length &&
         messages.length > 0 ? (

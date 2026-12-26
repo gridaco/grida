@@ -1067,3 +1067,276 @@ it("restores the same inline reference in a returned draft without an extra writ
   ).toBe("docs old/index.ts");
   expect(dispatch).not.toHaveBeenCalled();
 });
+
+const running = { status: "running", turnId: "last", messages } as const;
+const waiting = {
+  revision: "r1",
+  items: [
+    { id: "one", text: "First follow-up" },
+    { id: "two", text: "Next follow-up" },
+  ],
+  held: false,
+};
+
+it.each([
+  ["claude", undefined, false, "queue"],
+  ["codex", "steer", true, "steer"],
+  ["claude", "steer", false, "steer"],
+] as const)(
+  "sends to the observed %s turn with preference %s and steering capability %s",
+  async (agent, followUp, canSteer, delivery) => {
+    const { dispatch, update } = await setup({
+      ...running,
+      agent,
+      agents: [{ agent, available: true }],
+      followUp,
+      canSteer,
+    });
+    await expect.element(stop).toBeEnabled();
+    await userEvent.keyboard("Continue");
+    await expect.element(send).toBeEnabled();
+    if (delivery === "queue") await userEvent.keyboard("{Enter}");
+    else await send.click();
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "enqueue",
+      chatId: "current",
+      turnId: "last",
+      text: "Continue",
+      delivery,
+    });
+    update({ draft: "", queue: waiting });
+    await expectPrompt("");
+    await expect.element(stop).toBeEnabled();
+    await stop.click();
+    expect(dispatch).toHaveBeenLastCalledWith({ type: "stop" });
+  }
+);
+
+it("renders native queue actions and uses the observed order, turn and item IDs", async () => {
+  const { dispatch, update } = await setup({
+    ...running,
+    queue: waiting,
+    canSteer: true,
+  });
+  await expect
+    .element(page.getByText("First follow-up", { exact: true }))
+    .toBeVisible();
+  await page
+    .getByRole("button", { name: "Steer", exact: true })
+    .first()
+    .click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "queue",
+    chatId: "current",
+    revision: "r1",
+    change: { type: "steer", id: "one", turnId: "last" },
+  });
+  update({
+    canSteer: false,
+    queueNotice: "The turn ended. Your follow-up was queued.",
+  });
+  await expect
+    .element(page.getByText("The turn ended. Your follow-up was queued."))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Steer", exact: true }))
+    .not.toBeInTheDocument();
+  await page
+    .getByRole("button", { name: "More queue actions" })
+    .first()
+    .click();
+  await page.getByRole("menuitem", { name: "Move down" }).click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "queue",
+    chatId: "current",
+    revision: "r1",
+    change: { type: "move", id: "one", position: 1 },
+  });
+  update({
+    queue: { ...waiting, revision: "r2", items: [...waiting.items].reverse() },
+  });
+  await page.getByRole("button", { name: "Remove from queue" }).first().click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "queue",
+    chatId: "current",
+    revision: "r2",
+    change: { type: "remove", id: "two" },
+  });
+});
+
+it("edits a waiting message without replacing the ordinary draft and Esc restores it", async () => {
+  const { dispatch, update } = await setup({
+    ...running,
+    queue: waiting,
+    draft: "My normal draft",
+  });
+  await page
+    .getByRole("button", { name: "More queue actions" })
+    .first()
+    .click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "queue",
+    chatId: "current",
+    revision: "r1",
+    change: { type: "edit", id: "one" },
+  });
+  const edit = { ...waiting, revision: "r2", editing: waiting.items[0] };
+  update({ queue: edit });
+  await expectPrompt("First follow-up");
+  await input.click();
+  await userEvent.keyboard("{End}! ");
+  await expectPrompt("First follow-up! ");
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "queue",
+    chatId: "current",
+    revision: "r2",
+    change: { type: "write", id: "one", text: "First follow-up! " },
+  });
+  update({ queue: edit });
+  await userEvent.keyboard("{Enter}");
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "queue",
+    chatId: "current",
+    revision: "r2",
+    change: { type: "apply", id: "one", text: "First follow-up! " },
+  });
+  update({ queue: waiting });
+  await expectPrompt("My normal draft");
+  update({ queue: edit });
+  await expectPrompt("First follow-up");
+  await input.click();
+  await userEvent.keyboard("{Escape}");
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "queue",
+    chatId: "current",
+    revision: "r2",
+    change: { type: "cancel", id: "one" },
+  });
+  update({ queue: waiting });
+  await expectPrompt("My normal draft");
+  expect(dispatch.mock.calls.every(([a]) => a.type === "queue")).toBe(true);
+});
+
+it("keeps held rows visible until resumed and recalls the last queued message before history", async () => {
+  const { dispatch } = await setup({
+    messages,
+    queue: { ...waiting, held: true },
+  });
+  await page.getByRole("button", { name: "Resume", exact: true }).click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "queue",
+    chatId: "current",
+    revision: "r1",
+    change: { type: "resume" },
+  });
+  await input.click();
+  await userEvent.keyboard("{ArrowUp}");
+  await expect
+    .poll(() => dispatch.mock.calls.at(-1)?.[0])
+    .toEqual({
+      type: "queue",
+      chatId: "current",
+      revision: "r1",
+      change: { type: "edit", id: "two" },
+    });
+});
+
+it("keeps Stop available when a selection or local command prevents queueing", async () => {
+  const { dispatch, update } = await setup({
+    ...running,
+    draft: "Later",
+    selectionLabel: "Selection",
+  });
+  await expect
+    .element(page.getByText("Clear the editor selection to send a follow-up."))
+    .toBeVisible();
+  await expect.element(stop).toBeEnabled();
+  await userEvent.keyboard("{Enter}");
+  expect(dispatch).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: "Clear selection" }).click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "clearSelection",
+    chatId: "current",
+  });
+  dispatch.mockClear();
+  for (const draft of ["/plan draft", "/fork"]) {
+    update({ draft, selectionLabel: undefined });
+    await expectPrompt(draft);
+    await expect
+      .element(
+        page.getByText(
+          "Use /plan or /fork in a new message after the turn ends."
+        )
+      )
+      .toBeVisible();
+    await expect.element(stop).toBeEnabled();
+    await userEvent.keyboard("{Enter}");
+    expect(dispatch).not.toHaveBeenCalled();
+  }
+});
+
+it("clears only the accepted follow-up and preserves new typing over a stream update", async () => {
+  const { dispatch, update } = await setup({
+    ...running,
+    draft: "  Follow up  ",
+  });
+  await userEvent.keyboard("{Enter}");
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "enqueue",
+    chatId: "current",
+    turnId: "last",
+    text: "  Follow up  ",
+    delivery: "queue",
+  });
+  update({ queue: waiting, draft: "" });
+  await expectPrompt("");
+  await input.click();
+  await userEvent.keyboard("Newer");
+  update({ queue: waiting, draft: "" });
+  await expectPrompt("Newer");
+  await expect.element(send).toBeEnabled();
+});
+
+it("undoing beyond a queue edit restores the original row without sending it", async () => {
+  const { dispatch } = await setup({
+    ...running,
+    draft: "Unrelated",
+    queue: { ...waiting, editing: waiting.items[0] },
+  });
+  await expectPrompt("First follow-up");
+  await userEvent.keyboard("{End}x");
+  await expectPrompt("First follow-upx");
+  const undo = "{" + mod + ">}z{/" + mod + "}";
+  await userEvent.keyboard(undo);
+  await expectPrompt("First follow-up");
+  await userEvent.keyboard(undo);
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "queue",
+    chatId: "current",
+    revision: "r1",
+    change: { type: "cancel", id: "one" },
+  });
+});
+
+it("retains a refused follow-up and keeps the original queue untouched", async () => {
+  const { dispatch } = await setup({
+    ...running,
+    queue: waiting,
+    draft: "My follow-up",
+  });
+  dispatch.mockRejectedValueOnce(new Error("Queue changed"));
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByRole("alert")).toBeVisible();
+  await expectPrompt("My follow-up");
+  await expect
+    .element(page.getByText("First follow-up", { exact: true }))
+    .toBeVisible();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "enqueue",
+    chatId: "current",
+    turnId: "last",
+    text: "My follow-up",
+    delivery: "queue",
+  });
+});

@@ -98,6 +98,7 @@ export function useAcpAccess(
   const [review, setReview] = useState<Review>();
   const { mode, agent, chatId } = view;
   const busy =
+    !!view.queue?.items.length ||
     view.status !== "idle" ||
     !!state.pending ||
     !!view.preparing ||

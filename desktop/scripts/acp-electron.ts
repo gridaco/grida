@@ -1,5 +1,8 @@
 // Opt-in development app with separate preferences and no Grida account session.
 import { isDesktopVoiceReady } from "@grida/desktop-bridge";
+import { DesktopPersonalization } from "../src/main/desktop-personalization";
+import { NativeAgentConfig } from "../src/main/native-agent-config";
+import { NativeAgentProcess } from "../src/main/native-agent-process";
 import { DesktopPreferences } from "../src/main/desktop-preferences";
 import { VoiceService } from "../src/main/voice";
 import { installVoiceMicrophonePolicy } from "../src/main/voice-microphone";
@@ -124,7 +127,16 @@ async function start() {
     { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] },
     (_request, respond) => respond({ cancel: true })
   );
-  // GRIDA-SEC-004 — only the exact, current app documents can use Voice.
+  // GRIDA-SEC-004 — keep the ordinary Desktop configuration and credentials separate.
+  const personalization = new DesktopPersonalization(
+    path.join(profile, "config.toml"),
+    new NativeAgentConfig(profile, () =>
+      NativeAgentProcess.executable(__dirname)
+    )
+  );
+  // Unreadable preferences default to Queue without blocking access to the chat.
+  await personalization.getPersonalization().catch(() => {});
+  personalization.onPersonalizationChange(() => active?.chat.refreshFollowUp());
   const voice = new VoiceService(
     await DesktopPreferences.open({ user_data_path: browser })
   );
@@ -134,11 +146,16 @@ async function start() {
       return null;
     const url = window.webContents.getURL();
     if (window.webContents.mainFrame.url !== url) return null;
-    if (
-      window === settings &&
-      url === BUNDLED_RENDERER_BASE_URL + "/desktop/settings#voice"
-    )
-      return "voice-settings";
+    if (window === settings) {
+      if (url === BUNDLED_RENDERER_BASE_URL + "/desktop/settings#voice")
+        return "voice-settings";
+      if (
+        url ===
+        BUNDLED_RENDERER_BASE_URL + "/desktop/settings#personalization"
+      )
+        return "follow-up-settings";
+      return null;
+    }
     if (active?.window === window && url === active.url) return "main";
     return active?.windows.ownsChatWindow(window) ? "voice-composer" : null;
   }
@@ -180,17 +197,23 @@ async function start() {
       nativeChat: "disabled",
     },
     native_chat_disabled: true,
+    personalization,
     voice,
     resolve_ipc_role: role,
     open_settings: (section) => {
-      if (section === "voice") openVoiceSettings();
+      if (section === "voice") openSettings(true);
     },
     open_tools: () => {},
   });
 
-  function openVoiceSettings() {
+  function openSettings(voiceRequested = false) {
     if (stopping) return;
     if (settings && !settings.isDestroyed()) {
+      if (voiceRequested && role(settings) === "follow-up-settings") {
+        void settings.loadURL(
+          BUNDLED_RENDERER_BASE_URL + "/desktop/settings#voice"
+        );
+      }
       if (settings.isMinimized()) settings.restore();
       settings.show();
       settings.focus();
@@ -305,6 +328,8 @@ async function start() {
           throw new ClientError("Reopen the workspace before continuing.");
       };
       const chat: AcpWorkspace = new AcpWorkspace({
+        followUp: () =>
+          personalization.personalizationSnapshot.followUpBehavior ?? "queue",
         selection: video ? undefined : selection,
         film: video?.film,
         extensions: () =>
@@ -421,9 +446,9 @@ async function start() {
           { role: "about" },
           { type: "separator" },
           {
-            label: "Voice Settings…",
+            label: "Settings…",
             accelerator: "Command+,",
-            click: openVoiceSettings,
+            click: () => openSettings(),
           },
           { type: "separator" },
           { role: "services", submenu: [] },

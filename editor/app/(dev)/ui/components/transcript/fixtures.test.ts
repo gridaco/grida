@@ -26,3 +26,30 @@ it("isolates approval decisions between the overview and a reset example", async
   expect((await second.read()).permissions).toEqual([permission]);
   expect((await second.read()).status).toBe("running");
 });
+
+it("steers a waiting message and resumes only the other row after Stop", async () => {
+  const example = scenario(scenes.find((scene) => scene.id === "queue")!);
+  const { queue, chatId, turnId } = await example.read();
+  const [first, next] = queue!.items;
+  await example.dispatch({
+    type: "queue",
+    chatId,
+    revision: queue!.revision,
+    change: { type: "steer", id: first.id, turnId: turnId! },
+  });
+  expect(
+    TranscriptActivity.project((await example.read()).messages[1]).at(-1)
+  ).toMatchObject({ message: { role: "user", text: first.text } });
+  await example.dispatch({ type: "stop" });
+  const held = (await example.read()).queue!;
+  expect(held.items).toEqual([next]);
+  expect(held.held).toBe(true);
+  await example.dispatch({
+    type: "queue",
+    chatId,
+    revision: held.revision,
+    change: { type: "resume" },
+  });
+  expect((await example.read()).messages[2].text).toBe(next.text);
+  expect((await example.read()).queue).toBeUndefined();
+});

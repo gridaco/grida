@@ -1,3 +1,4 @@
+import { TranscriptActivity } from "../../../editor/lib/agent-chat/transcript-activity";
 import {
   copyFileSync,
   existsSync,
@@ -57,6 +58,8 @@ function agent(pendingQuota?: Promise<void>, supportsImages = true) {
   const client = {
     hasMcpTools: true,
     supportsImages,
+    supportsSteering: true,
+    steer: vi.fn<AcpClient["steer"]>().mockResolvedValue("injected"),
     pendingQuota,
     supportsQuota: true,
     refreshQuota: vi.fn<AcpClient["refreshQuota"]>(),
@@ -145,6 +148,279 @@ async function send(w: AcpWorkspace, text: string) {
   // Owner dispatch acknowledges admission separately from agent completion.
   await setImmediate();
 }
+
+async function enqueue(
+  w: AcpWorkspace,
+  text: string,
+  delivery: "queue" | "steer" = "queue"
+) {
+  const { chatId, turnId } = w.view();
+  if (!turnId) throw new Error("Missing turn");
+  await draft(w, text);
+  await w.dispatch({ type: "enqueue", chatId, turnId, text, delivery });
+}
+function changeQueue(
+  w: AcpWorkspace,
+  change: Extract<AcpAction, { type: "queue" }>["change"]
+) {
+  const { chatId, queue } = w.view();
+  if (!queue) throw new Error("Missing queue");
+  return w.dispatch({
+    type: "queue",
+    chatId,
+    revision: queue.revision,
+    change,
+  });
+}
+
+describe("local follow-ups", () => {
+  it("keeps a rejected draft, limits waiting work and never queues a fork command", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "start");
+    await expect(enqueue(w, "/fork")).rejects.toThrow("Cannot queue");
+    for (let i = 0; i < 20; i++) await enqueue(w, "waiting");
+    await expect(enqueue(w, "over limit")).rejects.toThrow("Cannot queue");
+    expect(w.view().draft).toBe("over limit");
+    expect(w.view().queue?.items).toHaveLength(20);
+    await w.dispatch({ type: "stop" });
+    turn.resolve("cancelled");
+    await setImmediate();
+    expect(peer.prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("queues a last-moment correction once after the observed turn has already ended", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "start");
+    const { turnId, chatId } = w.view();
+    await draft(w, "late");
+    turn.resolve("completed");
+    await setImmediate();
+    await w.dispatch({
+      type: "enqueue",
+      delivery: "steer",
+      chatId,
+      turnId: turnId!,
+      text: "late",
+    });
+    await setImmediate();
+    expect(peer.steer).not.toHaveBeenCalled();
+    expect(peer.prompt.mock.calls.slice(1).map(([text]) => text)).toEqual([
+      "late",
+    ]);
+    expect(w.view().queueNotice).toContain("queued");
+  });
+  it("keeps duplicate prompts separate, reserves edits and preserves the ordinary draft across handoff", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    const next = peer.pending();
+    await send(w, "start");
+    await enqueue(w, "one");
+    await enqueue(w, "one");
+    await enqueue(w, "two");
+    await draft(w, "later");
+    const { items, revision } = w.view().queue!;
+    expect(items[0].id).not.toBe(items[1].id);
+    await changeQueue(w, { type: "move", id: items[2].id, position: 0 });
+    await expect(
+      w.dispatch({
+        type: "queue",
+        chatId: w.view().chatId,
+        revision,
+        change: { type: "remove", id: items[0].id },
+      })
+    ).rejects.toThrow("Queue changed");
+    await changeQueue(w, { type: "remove", id: items[1].id });
+    await changeQueue(w, { type: "edit", id: items[2].id });
+    await changeQueue(w, { type: "write", id: items[2].id, text: "edited" });
+    expect(w.view().canSteer).toBe(false);
+    turn.resolve("completed");
+    await setImmediate();
+    expect(peer.prompt).toHaveBeenLastCalledWith("one", items[0].id);
+    expect(w.view().queue?.editing?.text).toBe("edited");
+    next.resolve("completed");
+    await setImmediate();
+    expect(w.view().status).toBe("idle");
+    await changeQueue(w, { type: "apply", id: items[2].id, text: "edited" });
+    await setImmediate();
+    expect(peer.prompt).toHaveBeenLastCalledWith("edited", items[2].id);
+    expect(w.view().draft).toBe("later");
+    expect(w.view().queue).toBeUndefined();
+    expect(peer.prompt).toHaveBeenCalledTimes(3);
+  });
+
+  it("holds Stop across restart, retains an edit and resumes exactly once", async () => {
+    const { w, open } = fixture();
+    const first = agent();
+    const turn = first.pending();
+    await send(w, "start");
+    await enqueue(w, "original");
+    const id = w.view().queue!.items[0].id;
+    await changeQueue(w, { type: "edit", id });
+    await changeQueue(w, { type: "write", id, text: "unfinished" });
+    await w.dispatch({ type: "stop" });
+    turn.resolve("cancelled");
+    await setImmediate();
+    expect(w.view().queue?.held).toBe(true);
+    await w.close();
+    const resumed = agent();
+    const other = open();
+    expect(other.view().queue?.editing).toEqual({ id, text: "unfinished" });
+    await changeQueue(other, { type: "cancel", id });
+    expect(resumed.prompt).not.toHaveBeenCalled();
+    await changeQueue(other, { type: "resume" });
+    await setImmediate();
+    expect(resumed.prompt).toHaveBeenCalledExactlyOnceWith("original", id);
+    expect(other.view().queue).toBeUndefined();
+  });
+
+  it("steers the exact observed turn and shows the correction between assistant chunks without another prompt", async () => {
+    const { w, open } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "start");
+    const turnId = w.view().turnId;
+    peer.emit({ type: "text", text: "before" });
+    await enqueue(w, "correction", "steer");
+    expect(peer.steer).toHaveBeenCalledExactlyOnceWith("correction", turnId);
+    expect(w.view().queue).toBeUndefined();
+    peer.emit({ type: "text", text: "after" });
+    turn.resolve("completed");
+    await setImmediate();
+    expect(peer.prompt).toHaveBeenCalledTimes(1);
+    await w.close();
+    const reply = open().view().messages.at(-1)!;
+    expect(TranscriptActivity.project(reply)).toMatchObject([
+      { message: { role: "assistant", text: "before" } },
+      { message: { role: "user", text: "correction" } },
+      { message: { role: "assistant", text: "after" } },
+    ]);
+  });
+
+  it("waits for the steer receipt before normal queue handoff and never double-sends", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    const receipt = Promise.withResolvers<"injected">();
+    peer.steer.mockReturnValueOnce(receipt.promise);
+    await send(w, "start");
+    const turnId = w.view().turnId!;
+    await enqueue(w, "correction");
+    await enqueue(w, "follow up");
+    const { items } = w.view().queue!;
+    await expect(
+      changeQueue(w, { type: "steer", id: items[0].id, turnId: "other" })
+    ).rejects.toThrow("Cannot steer this turn");
+    const steering = changeQueue(w, { type: "steer", id: items[0].id, turnId });
+    turn.resolve("completed");
+    await setImmediate();
+    expect(peer.prompt).toHaveBeenCalledTimes(1);
+    receipt.resolve("injected");
+    await steering;
+    await setImmediate();
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    expect(peer.prompt).toHaveBeenLastCalledWith("follow up", items[1].id);
+    expect(peer.steer).toHaveBeenCalledExactlyOnceWith("correction", turnId);
+  });
+
+  it("keeps one waiting row on an explicit idle receipt and queues rather than steering through a permission", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    peer.steer.mockResolvedValueOnce("promptRequired");
+    await send(w, "start");
+    await enqueue(w, "first", "steer");
+    expect(w.view().queueNotice).toContain("queued");
+    peer.emit({ type: "permission", permission: review });
+    await enqueue(w, "second", "steer");
+    expect(peer.steer).toHaveBeenCalledTimes(1);
+    expect(w.view().queue?.items.map((row) => row.text)).toEqual([
+      "first",
+      "second",
+    ]);
+    turn.resolve("completed");
+    await setImmediate();
+    expect(peer.prompt.mock.calls.slice(1).map(([text]) => text)).toEqual([
+      "first",
+      "second",
+    ]);
+  });
+
+  it("never retries a correction without an acknowledgement, even on abrupt reopen", async () => {
+    const { w, open } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    const receipt = Promise.withResolvers<"injected">();
+    peer.steer.mockReturnValueOnce(receipt.promise);
+    await send(w, "start");
+    await enqueue(w, "second");
+    const steering = enqueue(w, "maybe", "steer");
+    await setImmediate();
+    const restored = open().view();
+    expect(restored.queue).toMatchObject({
+      held: true,
+      items: [{ text: "second" }],
+    });
+    expect(restored.messages[1].timeline?.at(-1)?.item).toMatchObject({
+      kind: "steering",
+      text: "maybe",
+      uncertain: true,
+    });
+    receipt.reject(new Error("lost receipt"));
+    await steering;
+    turn.resolve("completed");
+    await setImmediate();
+    expect(w.view().queue?.held).toBe(true);
+    expect(w.view().messages[1].timeline?.at(-1)?.item).toMatchObject({
+      kind: "steering",
+      text: "maybe",
+      uncertain: true,
+    });
+    expect(peer.prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects stale chat and turn submissions and cannot substitute future editor context or permissions", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "start");
+    const { chatId, turnId } = w.view();
+    await draft(w, "pending");
+    const action = {
+      type: "enqueue",
+      chatId,
+      turnId: turnId!,
+      delivery: "queue",
+      text: "pending",
+    } as const;
+    await expect(w.dispatch({ ...action, chatId: "other" })).rejects.toThrow(
+      "Inactive queue"
+    );
+    await expect(w.dispatch({ ...action, turnId: "other" })).rejects.toThrow(
+      "Unconfirmed follow-up"
+    );
+    await expect(w.dispatch({ ...action, text: "different" })).rejects.toThrow(
+      "Unconfirmed follow-up"
+    );
+    await w.dispatch(action);
+    await expect(w.dispatch(action)).rejects.toThrow("Unconfirmed follow-up");
+    peer.emit({
+      type: "models",
+      models: { selected: "b", options: [{ id: "b", name: "Beta" }] },
+    });
+    turn.resolve("completed");
+    await setImmediate();
+    expect(w.view().queue?.held).toBe(true);
+    expect(peer.prompt).toHaveBeenCalledTimes(1);
+    await expect(
+      w.dispatch({ type: "model", chatId, id: "b" })
+    ).rejects.toThrow("Connect first");
+  });
+});
 
 describe("AcpWorkspace", () => {
   it("loads preview bytes only for the current chat, retains across reopen and removes on deletion", async () => {

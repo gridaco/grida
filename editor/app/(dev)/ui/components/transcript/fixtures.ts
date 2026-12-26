@@ -5,6 +5,7 @@ import type {
   AcpTool,
   AcpView,
 } from "@/lib/agent-chat/acp-contract";
+import { AcpFollowUps } from "@/lib/agent-chat/acp-follow-ups";
 import type { ToolReport } from "@/lib/agent-chat/tool-report";
 import { TranscriptActivity as Activity } from "@/lib/agent-chat/transcript-activity";
 
@@ -17,7 +18,7 @@ type Scene = {
   events: Event[];
   reply?: string;
   state?: AcpView["status"] | "stopped";
-  input?: "approval" | "question" | "dictation";
+  input?: "approval" | "question" | "dictation" | "queue";
   selection?: string;
   note: string;
 };
@@ -291,6 +292,17 @@ export const scenes: Scene[] = [
     note: "Turn token counts are separate from context capacity and account limits.",
   },
   {
+    id: "queue",
+    name: "Queue and Steer",
+    agent: "codex",
+    prompt: "Polish the opening scene.",
+    events: [{ kind: "thinking", id: "thinking" }],
+    reply: "I’ll adjust the timing of the title.",
+    state: "running",
+    input: "queue",
+    note: "Send another message to queue it. Use Steer to move one into the current turn, or Stop to pause the queue.",
+  },
+  {
     id: "dictation",
     name: "Voice dictation",
     agent: "claude",
@@ -477,6 +489,14 @@ export function scenario(scene: Scene): AcpBridge {
     workspace: "Studio",
     agent,
     chatId: scene.id,
+    ...(input === "queue" && {
+      turnId: "u",
+      canSteer: true,
+      queue: AcpFollowUps.append(
+        AcpFollowUps.append(undefined, "Keep the original typeface."),
+        "Export a preview."
+      ),
+    }),
     agents: [{ agent, available: true }],
     chats: [{ agent, title: scene.name, id: scene.id }],
     messages: [
@@ -542,6 +562,53 @@ export function scenario(scene: Scene): AcpBridge {
     },
     async dispatch(action) {
       switch (action.type) {
+        case "enqueue":
+          publish({
+            queue: AcpFollowUps.append(view.queue, action.text),
+            draft: "",
+          });
+          break;
+        case "queue": {
+          if (!view.queue || view.queue.revision !== action.revision) break;
+          const queue = AcpFollowUps.change(view.queue, action.change);
+          const row = queue?.items.find((item) => item.id === queue.steeringId);
+          if (row && queue) {
+            const reply = structuredClone(view.messages.at(-1)!);
+            Activity.apply(reply, {
+              kind: "steering",
+              ...row,
+              createdAtMs: Date.now(),
+            });
+            publish({
+              queue: AcpFollowUps.take(queue, row.id),
+              messages: [...view.messages.slice(0, -1), reply],
+            });
+          } else if (
+            queue &&
+            !queue.held &&
+            view.status === "idle" &&
+            AcpFollowUps.next(queue)
+          ) {
+            const next = AcpFollowUps.next(queue)!;
+            publish({
+              queue: AcpFollowUps.take(queue, next.id),
+              status: "running",
+              turnId: next.id,
+              canSteer: true,
+              messages: [
+                ...view.messages,
+                { role: "user", ...next, tools: [] },
+                {
+                  role: "assistant",
+                  id: crypto.randomUUID(),
+                  text: "I’ll check that now.",
+                  tools: [],
+                },
+              ],
+            });
+          } else publish({ queue });
+          break;
+        }
         case "draft":
           publish({ draft: action.text });
           break;
@@ -549,7 +616,7 @@ export function scenario(scene: Scene): AcpBridge {
         case "answer":
         case "stop": {
           const ended = {
-            ...structuredClone(answer),
+            ...structuredClone(view.messages.at(-1)!),
             completedAtMs: at + 28000,
           };
           if (action.type === "stop") ended.stopped = true;
@@ -577,7 +644,10 @@ export function scenario(scene: Scene): AcpBridge {
               : outcome + ".";
           }
           publish({
-            messages: [view.messages[0], ended],
+            messages: [...view.messages.slice(0, -1), ended],
+            turnId: undefined,
+            canSteer: false,
+            queue: view.queue && { ...view.queue, held: true },
             permissions: [],
             questions: [],
             status: "idle",
@@ -587,6 +657,9 @@ export function scenario(scene: Scene): AcpBridge {
         case "new":
           publish({
             messages: [],
+            queue: undefined,
+            turnId: undefined,
+            canSteer: false,
             status: "idle",
             draft: "",
             permissions: [],

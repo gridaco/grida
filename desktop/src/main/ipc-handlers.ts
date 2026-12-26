@@ -1798,7 +1798,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     run: (signal: AbortSignal, check: () => void) => Promise<T>,
     owner?: (window: BrowserWindow, frameUrl: string) => boolean,
     onNavigation?: () => T,
-    auxiliary?: "voice-composer" | "voice-settings"
+    auxiliary?: "voice-composer" | "voice-settings" | "follow-up-settings"
   ): Promise<T> {
     const { sender, senderFrame: frame } = event;
     const window = BrowserWindow.fromWebContents(sender);
@@ -2161,7 +2161,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         "personalization settings denied",
         (signal, check) =>
           personalization.setPersonalization(change, check, signal),
-        (_window, url) => ipc_sender.pathname(url) === "/desktop/settings"
+        (_window, url) => ipc_sender.pathname(url) === "/desktop/settings",
+        undefined,
+        "followUpBehavior" in change ? "follow-up-settings" : undefined
       );
     }
   );

@@ -675,10 +675,28 @@ When the agent identifies its default as a listed model, the picker shows
 that name once. The default still follows the agent until you choose a
 different model.
 
+While a reply is running, press Enter or click Send to queue a follow-up.
+You can edit, reorder or remove waiting messages above the composer. Use
+**Steer** on a row to give that message to the current turn. To make Send
+steer by default, choose **Settings → Personalization → Follow-up behavior**
+with **⌘,**. This preference applies to Claude and Codex in both windows.
+
+A waiting message runs after the previous turn finishes normally. **Stop**
+pauses the queue until you choose **Resume**. Opening a saved project never
+resends an unfinished turn. Check the transcript before retrying a message
+marked unconfirmed. An agent that reports the turn has already finished
+leaves the correction in the queue for a separate turn.
+
+These controls accept text and inline workspace file references. Clear an
+active editor selection before sending a follow-up. Send frame comments
+and session commands separately when the agent is idle. The development
+app keeps up to 20 waiting messages per chat and locks the model and access
+controls while work is queued.
+
 Use the microphone next to Send to dictate in the workspace or popped-out
 chat. On first use it opens [Voice settings](../docs/agent/desktop-settings.md#voice-dictation).
 This development app has its own profile. Configure Voice once here for both
-Claude and Codex. Press **⌘,** to change it later. Stop adds editable text to
+Claude and Codex. Return to **Settings → Voice** to change it later. Stop adds editable text to
 your draft. Send during recording finishes dictation and sends the prompt.
 Only your chosen transcription provider receives the recording.
 
@@ -737,7 +755,8 @@ is available at `/ui/components/transcript` on the editor dev server. In
 **UI Components → Transcript gallery**, open an example, switch between
 320, 420 and 740 px, or reset the example. The gallery uses scripted turns
 and never starts an agent. Its permission choices and edits affect only
-sample state. **Voice dictation** uses a scripted transcript and leaves the
+sample state. In **Queue and Steer**, move a row into the reply, stop the turn
+and resume the remaining work. **Voice dictation** uses a scripted transcript and leaves the
 microphone off. The adjacent Native Chat playground covers Grida's own agent.
 
 Pop out the chat to keep working in the editor. The conversation follows

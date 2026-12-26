@@ -835,6 +835,36 @@ it("allows Personalization edits only from the live Settings frame", async () =>
       "personalization_preference_invalid"
     );
   }
+  f.role("follow-up-settings");
+  f.mainFrame.url = "grida-app://desktop/desktop/settings#personalization";
+  const change = { followUpBehavior: "steer" };
+  expect(await f.hook(IPC_CHANNELS.PERSONALIZATION_SET, change)).toEqual(state);
+  expect(owner.setPersonalization).toHaveBeenLastCalledWith(
+    change,
+    expect.any(Function),
+    expect.any(AbortSignal)
+  );
+  owner.setPersonalization.mockClear();
+  for (const other of [{ suggestedPrompts: true }, { webSearch: "disabled" }]) {
+    await expect(
+      f.hook(IPC_CHANNELS.PERSONALIZATION_SET, other)
+    ).rejects.toThrow("denied");
+  }
+  expect(owner.setPersonalization).not.toHaveBeenCalled();
+  owner.setPersonalization.mockImplementationOnce(async (_change, check) => {
+    f.role("voice-settings");
+    check?.();
+    return state;
+  });
+  await expect(
+    f.hook(IPC_CHANNELS.PERSONALIZATION_SET, change)
+  ).rejects.toThrow("denied");
+  expect(() => f.hook(IPC_CHANNELS.PERSONALIZATION_SET, change)).toThrow(
+    "denied"
+  );
+
+  f.role("main");
+  f.mainFrame.url = "grida-app://desktop/desktop/settings";
   owner.setPersonalization.mockImplementationOnce(async (_change, check) => {
     navigation.emit("did-start-navigation", { isMainFrame: true });
     check?.();

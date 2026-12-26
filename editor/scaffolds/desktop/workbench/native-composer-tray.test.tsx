@@ -58,13 +58,17 @@ function fixture() {
       .fn<NativeComposerQueue.Controller["editQueue"]>()
       .mockResolvedValue(true),
     showQueuePage: vi
-      .fn<NativeComposerQueue.Controller["showQueuePage"]>()
+      .fn<NonNullable<NativeComposerQueue.Controller["showQueuePage"]>>()
       .mockResolvedValue(),
     readQueuedText: vi
       .fn<NativeComposerQueue.Controller["readQueuedText"]>()
       .mockResolvedValue("Full queued text"),
     readQueuedAttachmentPreview: vi
-      .fn<NativeComposerQueue.Controller["readQueuedAttachmentPreview"]>()
+      .fn<
+        NonNullable<
+          NativeComposerQueue.Controller["readQueuedAttachmentPreview"]
+        >
+      >()
       .mockRejectedValue(new Error("No retained preview")),
     canSteerQueued: () => false,
     canEditQueuedText: (item) => !item.goalStart && item.textOnly !== false,

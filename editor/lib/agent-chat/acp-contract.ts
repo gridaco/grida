@@ -41,7 +41,28 @@ export type AcpMessage = TranscriptActivity.Record & {
   completedAtMs?: number;
   stopped?: boolean;
 };
+export const ACP_QUEUE_LIMIT = 20;
+export type AcpQueue = {
+  revision: string;
+  items: { id: string; text: string }[];
+  held: boolean;
+  editing?: { id: string; text: string };
+  steeringId?: string;
+};
+export type AcpQueueChange =
+  | { type: "remove" | "edit" | "cancel"; id: string }
+  | { type: "move"; id: string; position: number }
+  | { type: "apply" | "write"; id: string; text: string }
+  | { type: "resume" }
+  | { type: "steer"; id: string; turnId: string };
+
 export type AcpView = {
+  /** The observed prompt is the only eligible target for a correction. */
+  turnId?: string;
+  canSteer?: boolean;
+  followUp?: "queue" | "steer";
+  queue?: AcpQueue;
+  queueNotice?: string;
   workspace: string;
   film?: { projectId: string; channel: string };
   agents: { agent: AcpAgent; available: boolean; reason?: string }[];
@@ -82,6 +103,14 @@ export type AcpView = {
   quota?: AccountQuota;
 };
 export type AcpAction =
+  | {
+      type: "enqueue";
+      chatId: string;
+      turnId: string;
+      text: string;
+      delivery: "queue" | "steer";
+    }
+  | { type: "queue"; chatId: string; revision: string; change: AcpQueueChange }
   | { type: "openFile"; chatId: string; path: string }
   | {
       type: "capturedInput";

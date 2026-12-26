@@ -105,31 +105,12 @@ export function NativeComposerTray({
   const loadingRows = count > 0 && !items.length && !outgoing.length && !held;
   if (!showQueue && !loadingRows && !held && !showGoal) return null;
   return (
-    <div
-      data-testid="workspace-composer-tray"
-      className="mx-2 divide-y overflow-hidden rounded-t-xl border border-b-0 bg-background text-sm"
+    <ComposerTray
+      held={held}
+      interrupted={interrupted}
+      disabled={view.acting}
+      resume={() => void controller.editQueue({ action: "resume" })}
     >
-      {held && (
-        <div className="flex items-center gap-2 py-1 pr-1.5 pl-3">
-          <PauseIcon className="text-muted-foreground size-4 shrink-0" />
-          <span className="text-muted-foreground min-w-0 flex-1 truncate">
-            {interrupted
-              ? "Queue paused because you interrupted"
-              : "Queued messages are waiting"}
-          </span>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            className="text-muted-foreground shrink-0"
-            disabled={view.acting}
-            onClick={() => void controller.editQueue({ action: "resume" })}
-          >
-            <PlayIcon className="size-3.5" />
-            Resume
-          </Button>
-        </div>
-      )}
       {loadingRows && (
         <p role="status" className="text-muted-foreground px-3 py-2">
           {count === 1 ? "1 queued message" : `${count} queued messages`}
@@ -170,6 +151,50 @@ export function NativeComposerTray({
       {showGoal && (
         <GoalStrip controller={controller} view={view} goal={goal ?? null} />
       )}
+    </ComposerTray>
+  );
+}
+
+export function ComposerTray({
+  children,
+  held,
+  interrupted,
+  disabled,
+  resume,
+}: {
+  children: ReactNode;
+  held: boolean;
+  interrupted?: boolean;
+  disabled: boolean;
+  resume: () => void;
+}) {
+  return (
+    <div
+      data-testid="workspace-composer-tray"
+      className="mx-2 divide-y overflow-hidden rounded-t-xl border border-b-0 bg-background text-sm"
+    >
+      {held && (
+        <div className="flex items-center gap-2 py-1 pr-1.5 pl-3">
+          <PauseIcon className="text-muted-foreground size-4 shrink-0" />
+          <span className="text-muted-foreground min-w-0 flex-1 truncate">
+            {interrupted
+              ? "Queue paused because you interrupted"
+              : "Queued messages are waiting"}
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="text-muted-foreground shrink-0"
+            disabled={disabled}
+            onClick={resume}
+          >
+            <PlayIcon className="size-3.5" />
+            Resume
+          </Button>
+        </div>
+      )}
+      {children}
     </div>
   );
 }
@@ -267,7 +292,7 @@ export function NativeComposerQueue({
               type="button"
               disabled={view.queueLoading || view.acting}
               onClick={() =>
-                void controller.showQueuePage(queue.previousOffset!)
+                void controller.showQueuePage?.(queue.previousOffset!)
               }
             >
               Earlier in queue
@@ -279,7 +304,7 @@ export function NativeComposerQueue({
               variant="ghost"
               type="button"
               disabled={view.queueLoading || view.acting}
-              onClick={() => void controller.showQueuePage(queue.nextOffset!)}
+              onClick={() => void controller.showQueuePage?.(queue.nextOffset!)}
             >
               Later in queue
             </Button>
@@ -295,14 +320,18 @@ export namespace NativeComposerQueue {
     NativeChatController,
     | "queueCurrent"
     | "editQueue"
-    | "showQueuePage"
     | "readQueuedText"
-    | "readQueuedAttachmentPreview"
     | "canSteerQueued"
     | "steerQueued"
     | "editQueuedText"
     | "canEditQueuedText"
-  >;
+  > &
+    Partial<
+      Pick<
+        NativeChatController,
+        "showQueuePage" | "readQueuedAttachmentPreview"
+      >
+    >;
   export type View = Pick<
     NativeChatView,
     "acting" | "queueDraft" | "queueLoading"
@@ -387,8 +416,11 @@ function QueueRow({
         label={label}
         attachments={item.attachments}
         displayParts={item.displayParts}
-        readImage={(previewId) =>
-          controller.readQueuedAttachmentPreview(item.inputId, previewId)
+        readImage={
+          controller.readQueuedAttachmentPreview
+            ? (previewId) =>
+                controller.readQueuedAttachmentPreview!(item.inputId, previewId)
+            : undefined
         }
         readText={
           controller.queueCurrent && !item.goalStart

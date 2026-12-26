@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, type RefObject } from "react";
 import { NATIVE_CHAT_MAX_ATTACHMENTS } from "@grida/desktop-bridge";
 import { toast } from "sonner";
+import { SquareIcon } from "lucide-react";
 import type { ComposerCatalog } from "@/kits/composer";
 import { WorkspaceMention } from "@/kits/composer/workspace-mention";
 import type { AcpAction, AcpView } from "@/lib/agent-chat/acp-contract";
@@ -11,6 +12,7 @@ import { AgentComposerLayout } from "../shared/agent-composer";
 import type { AgentComposerDraft } from "../shared/agent-composer-input";
 import { ContextMeter } from "../shared/context-meter";
 import { AcpChatController } from "./acp-chat-controller";
+import { AcpComposerQueue } from "./acp-composer-queue";
 import { useAcpAccess } from "./acp-access";
 import { AcpModelPicker } from "./acp-model-picker";
 
@@ -100,7 +102,11 @@ export function AcpComposer({
   view: AcpView;
   editing: RefObject<AgentComposerDraft | null>;
 }) {
-  const { agent, chatId, status, messages, draft } = view;
+  const { agent, chatId, status, messages, queue, turnId } = view;
+  const edit = queue?.editing;
+  const draft = edit?.text ?? view.draft;
+  const followUp = status === "running" && !!turnId;
+  const issue = AcpChatController.followUpIssue(view);
   const { dispatch, searchPaths, pickFiles } = controller;
   const { access, confirmation } = useAcpAccess(controller, state, view);
   const busy = AcpChatController.busy(view);
@@ -108,11 +114,15 @@ export function AcpComposer({
   const canStop =
     busy &&
     status !== "stopping" &&
-    (!state.pending || state.pending === "fork");
+    AcpChatController.canStopPending(state.pending);
+  const stop = () => {
+    if (canStop) void dispatch({ type: "stop" });
+  };
   const previous = messages.findLast((m) => m.role === "user");
   const plan = planMode(view);
   const unprepared = !view.models && !view.plan && !view.mode && !view.commands;
   const canChangePlan =
+    !queue?.items.length &&
     !AcpChatController.archived(view) &&
     !busy &&
     status === "idle" &&
@@ -125,7 +135,7 @@ export function AcpComposer({
   } | null>(null);
   const command = draft.trim();
   const forkWarning =
-    state.pending === "fork" || !forkCommand.test(command)
+    issue || state.pending === "fork" || !forkCommand.test(command)
       ? undefined
       : command !== "/fork"
         ? "Use /fork without arguments to branch this chat."
@@ -144,7 +154,7 @@ export function AcpComposer({
     () => () => {
       picking.current = null;
     },
-    [agent, chatId, controller]
+    [agent, chatId, controller, edit?.id]
   );
 
   async function addFiles() {
@@ -156,7 +166,8 @@ export function AcpComposer({
         picking.current === request &&
         latest.view?.chatId === chatId &&
         latest.view.agent === agent &&
-        latest.view.draft === draft &&
+        latest.view.queue?.editing?.id === edit?.id &&
+        (latest.view.queue?.editing?.text ?? latest.view.draft) === draft &&
         !AcpChatController.locksDraft(latest)
       );
     };
@@ -201,7 +212,8 @@ export function AcpComposer({
     [chatId, searchPaths]
   );
 
-  const offerFork = !!view.canFork && !!messages.length;
+  const offerFork =
+    !!view.canFork && !!messages.length && !followUp && !queue?.items.length;
   const catalog = useMemo<ComposerCatalog>(() => {
     const commands = (view.commands ?? [])
       .filter(
@@ -219,14 +231,14 @@ export function AcpComposer({
         title: "fork",
         description: "Continue this chat in a new branch",
       });
-    if (plan)
+    if (plan && !followUp && !queue?.items.length)
       commands.unshift({
         id: "plan",
         title: "plan",
         description: planCommand.description,
       });
     return { commands, mentions: [], searchMentions: mentions };
-  }, [view.commands, plan, offerFork, mentions]);
+  }, [view.commands, plan, offerFork, mentions, followUp, queue?.items.length]);
 
   // The Plan command can arrive before the preview. Never submit a typed
   // command or consume a superseding edit while waiting for confirmation.
@@ -269,11 +281,24 @@ export function AcpComposer({
     unprepared &&
     view.agents.some((entry) => entry.agent === agent && entry.available);
   const planAvailable = !!plan || (agent === "codex" && canPreparePlan);
+  const streamingOnly = busy && !edit && (!followUp || !!issue);
+  const canSubmit = edit
+    ? !state.pending &&
+      !state.error &&
+      !issue &&
+      !queue?.steeringId &&
+      !view.preparing &&
+      (status === "idle" || status === "running") &&
+      !AcpChatController.tooLong(draft)
+    : followUp
+      ? AcpChatController.canEnqueue(state)
+      : AcpChatController.canSubmit(state) && !forkWarning;
 
   return (
     <div
       onKeyDownCapture={(event) => {
         if (
+          !edit &&
           event.key === "/" &&
           !draft &&
           !view.commands &&
@@ -290,9 +315,14 @@ export function AcpComposer({
         }
       }}
     >
-      {forkWarning && (
+      {(issue || forkWarning) && (
         <p role="status" className="px-3 pb-1 text-xs text-muted-foreground">
-          {forkWarning}
+          {issue ?? forkWarning}
+        </p>
+      )}
+      {view.queueNotice && (
+        <p role="status" className="px-3 pb-1 text-xs text-muted-foreground">
+          {view.queueNotice}
         </p>
       )}
       {AcpChatController.tooLong(draft) && (
@@ -301,25 +331,66 @@ export function AcpComposer({
         </p>
       )}
       {confirmation}
+      <AcpComposerQueue
+        view={view}
+        controller={controller}
+        pending={!!state.pending}
+      />
       <AgentComposerLayout
+        key={edit?.id}
         catalog={catalog}
         draftRef={editing}
         autofocus
         submissionScope={agent + ":" + chatId}
+        editing={
+          edit && queue
+            ? {
+                id: edit.id,
+                text: edit.text,
+                onCancel: () =>
+                  void dispatch({
+                    type: "queue",
+                    chatId,
+                    revision: queue.revision,
+                    change: { type: "cancel", id: edit.id },
+                  }),
+              }
+            : undefined
+        }
         prompt={{
           text: draft,
           onChange: (text) => {
-            void dispatch({ type: "draft", text, chatId });
+            if (edit && queue)
+              void dispatch({
+                type: "queue",
+                chatId,
+                revision: queue.revision,
+                change: { type: "write", id: edit.id, text },
+              });
+            else void dispatch({ type: "draft", text, chatId });
           },
         }}
         history={{
+          beforeRecall: async (current) => {
+            const last = queue?.items.at(-1);
+            if (!queue || !last) return "recall";
+            if (!current()) return "blocked";
+            const accepted = await dispatch({
+              type: "queue",
+              chatId,
+              revision: queue.revision,
+              change: { type: "edit", id: last.id },
+            });
+            return accepted ? "handled" : "blocked";
+          },
+          recallBlockedMessage: "This queued message can’t be recalled.",
           previous: () =>
             messages
               .filter((m) => m.role === "user" && m.text.trim())
               .slice(-32)
               .reverse(),
         }}
-        selectionLabel={view.selectionLabel}
+        selectionLabel={edit ? undefined : view.selectionLabel}
         onClearSelection={() =>
           void dispatch({ type: "clearSelection", chatId })
         }
@@ -328,24 +399,56 @@ export function AcpComposer({
           enablePlan(planRemainder(draft, true));
           return "retain";
         }}
-        isStreaming={busy}
-        activeTurnId={canStop ? status + ":" + (previous?.id ?? "") : undefined}
+        busy={busy}
+        isStreaming={streamingOnly}
+        emptyAction={
+          canStop && followUp
+            ? {
+                label: "Stop",
+                icon: <SquareIcon className="size-3 fill-current" />,
+                onClick: stop,
+                confirmWithEscape: true,
+              }
+            : undefined
+        }
+        activeTurnId={
+          canStop ? (turnId ?? status + ":" + (previous?.id ?? "")) : undefined
+        }
         readOnly={readOnly}
         submitting={busy && !canStop}
-        canSubmit={AcpChatController.canSubmit(state) && !forkWarning}
-        onStop={() => {
-          if (canStop) void dispatch({ type: "stop" });
-        }}
-        onSubmit={(prompt) => {
+        canSubmit={canSubmit}
+        onStop={stop}
+        onSubmit={async (prompt) => {
           // Finishing dictation can update the controlled draft and send it
           // before React renders again. Keep the authored Markdown and spacing.
           const latest = controller.read().view;
           if (
             latest?.chatId !== chatId ||
             latest.agent !== agent ||
-            latest.draft.trim() !== prompt
+            latest.queue?.editing?.id !== edit?.id
           )
             return;
+          if (edit && queue) {
+            if (latest.queue?.editing?.text !== prompt) return;
+            await dispatch({
+              type: "queue",
+              chatId,
+              revision: queue.revision,
+              change: { type: "apply", id: edit.id, text: prompt },
+            });
+            return;
+          }
+          if (latest.draft.trim() !== prompt) return;
+          if (followUp) {
+            await dispatch({
+              type: "enqueue",
+              chatId,
+              turnId,
+              text: latest.draft,
+              delivery: AcpChatController.delivery(view),
+            });
+            return;
+          }
           const text =
             plan || canPreparePlan ? planRemainder(latest.draft) : undefined;
           if (text !== undefined) enablePlan(text, latest);

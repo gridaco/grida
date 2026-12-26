@@ -720,3 +720,32 @@ it("keeps standalone Voice roles separate and closed to every other channel", ()
     expect(admitted(path, false, true)).toEqual([]);
   }
 });
+
+it("limits standalone Personalization to the live Settings document and preference channels", () => {
+  const allowed = (
+    pathname: string,
+    selectedDocument = false,
+    nestedDeck = false
+  ) =>
+    allChannels
+      .filter((channel) =>
+        ipc_admission.allows({
+          role: "follow-up-settings",
+          pathname,
+          selectedDocument,
+          nestedDeck,
+          channel,
+        })
+      )
+      .sort();
+  expect(allowed("/desktop/settings")).toEqual(
+    [
+      IPC_CHANNELS.PERSONALIZATION_GET,
+      IPC_CHANNELS.PERSONALIZATION_SET,
+      IPC_CHANNELS.PERSONALIZATION_CHANGED,
+    ].sort()
+  );
+  expect(allowed("/desktop/workspace")).toEqual([]);
+  expect(allowed("/desktop/settings", true)).toEqual([]);
+  expect(allowed("/desktop/settings", false, true)).toEqual([]);
+});
