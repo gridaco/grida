@@ -32,6 +32,76 @@ export function AgentComposer({
   intents = [],
   ...input
 }: AgentComposer.Props) {
+  const chatgpt = model.subscription && getDesktopBridge()?.chatgpt;
+  const subscription = chatgpt && {
+    ...model.subscription,
+    onReconnect: () => {
+      void chatgptSubscription.connect().catch(() => {
+        toast.error("Couldn’t sign in to ChatGPT. Try again.");
+      });
+    },
+    onCancel: () => {
+      void chatgptSubscription.cancel().catch(() => {
+        toast.error("Couldn’t cancel ChatGPT sign-in. Try again.");
+      });
+    },
+  };
+  const subscriptionFeedback = subscription || model.subscription;
+
+  return (
+    <>
+      {(subscriptionFeedback?.notice || subscriptionFeedback?.reconnected) && (
+        <div className="px-1 pb-1">
+          <ChatGptRecoveryNotice
+            {...subscriptionFeedback}
+            disabled={model.busy}
+            onRetry={model.onRefresh}
+          />
+        </div>
+      )}
+      <AgentComposerInput
+        {...input}
+        voiceDictation={ComposerVoice.desktopHost}
+        commandActions={commands.map((command) => ({
+          ...command,
+          title: command.id,
+          description: COMMAND_DESCRIPTIONS[command.id],
+          standalone: true,
+        }))}
+        onCommandSelect={(selected) => {
+          const command = commands.find(
+            (candidate) => candidate.id === selected.id
+          );
+          if (!command || !IMMEDIATE_COMMANDS.has(command.id)) return false;
+          void Promise.resolve(command.run()).catch(() => {});
+          return true;
+        }}
+        toolbarStart={
+          <AgentComposerActions
+            actions={actions}
+            access={access}
+            intents={intents}
+          />
+        }
+        toolbarEnd={
+          <>
+            {modelLeading}
+            <NativeModelPicker {...model} subscription={subscriptionFeedback} />
+          </>
+        }
+      />
+    </>
+  );
+}
+
+export function AgentComposerActions({
+  actions,
+  access,
+  intents = [],
+  children,
+}: Pick<AgentComposer.Props, "actions" | "access" | "intents"> & {
+  children?: ReactNode;
+}) {
   const menu: ComposerMenuAction[] = [];
   if (actions.files)
     menu.push({
@@ -96,65 +166,14 @@ export function AgentComposer({
       onRemove: () => actions.goal?.onChange(false),
     });
 
-  const chatgpt = model.subscription && getDesktopBridge()?.chatgpt;
-  const subscription = chatgpt && {
-    ...model.subscription,
-    onReconnect: () => {
-      void chatgptSubscription.connect().catch(() => {
-        toast.error("Couldn’t sign in to ChatGPT. Try again.");
-      });
-    },
-    onCancel: () => {
-      void chatgptSubscription.cancel().catch(() => {
-        toast.error("Couldn’t cancel ChatGPT sign-in. Try again.");
-      });
-    },
-  };
-  const subscriptionFeedback = subscription || model.subscription;
-
   return (
-    <>
-      {(subscriptionFeedback?.notice || subscriptionFeedback?.reconnected) && (
-        <div className="px-1 pb-1">
-          <ChatGptRecoveryNotice
-            {...subscriptionFeedback}
-            disabled={model.busy}
-            onRetry={model.onRefresh}
-          />
-        </div>
-      )}
-      <AgentComposerInput
-        {...input}
-        voiceDictation={ComposerVoice.desktopHost}
-        commandActions={commands.map((command) => ({
-          ...command,
-          title: command.id,
-          description: COMMAND_DESCRIPTIONS[command.id],
-          standalone: true,
-        }))}
-        onCommandSelect={(selected) => {
-          const command = commands.find(
-            (candidate) => candidate.id === selected.id
-          );
-          if (!command || !IMMEDIATE_COMMANDS.has(command.id)) return false;
-          void Promise.resolve(command.run()).catch(() => {});
-          return true;
-        }}
-        toolbarStart={
-          <AgentComposerTools
-            actions={menu}
-            access={access}
-            intents={[...chips, ...intents]}
-          ></AgentComposerTools>
-        }
-        toolbarEnd={
-          <>
-            {modelLeading}
-            <NativeModelPicker {...model} subscription={subscriptionFeedback} />
-          </>
-        }
-      />
-    </>
+    <AgentComposerTools
+      actions={menu}
+      access={access}
+      intents={[...chips, ...intents]}
+    >
+      {children}
+    </AgentComposerTools>
   );
 }
 

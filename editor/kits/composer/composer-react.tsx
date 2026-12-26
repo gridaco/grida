@@ -49,7 +49,7 @@ type ComposerContextValue = {
   snapshot: ComposerSnapshot;
   triggerMenuId: string;
   commandSelection: RefObject<
-    ((command: ComposerCommand) => boolean) | undefined
+    ((command: ComposerCommand) => boolean | "retain") | undefined
   >;
 };
 
@@ -115,8 +115,8 @@ export function ComposerProvider({
   onCommandSelect,
 }: PropsWithChildren<{
   catalog: ComposerCatalog;
-  /** Return true to handle an explicit command selection without inserting a chip. */
-  onCommandSelect?: (command: ComposerCommand) => boolean;
+  /** True consumes a command. "retain" dismisses the menu while the host confirms it. */
+  onCommandSelect?: (command: ComposerCommand) => boolean | "retain";
 }>) {
   const commandSelection = useRef(onCommandSelect);
   commandSelection.current = onCommandSelect;
@@ -325,6 +325,7 @@ export function ComposerContent({
   initialDocument,
   editorAriaLabel,
   onSubmitRequest,
+  prompt,
   onPromptChange,
   onLinkClick,
   suggestion,
@@ -348,6 +349,8 @@ export function ComposerContent({
   editorClassName?: string;
   triggerMenuId?: string;
   onSubmitRequest?: () => void;
+  /** An externally retained prompt, serialized the same way as onPromptChange. */
+  prompt?: string;
   /** The complete authored prompt after each document edit. */
   onPromptChange?: (text: string) => void;
   /** Optional handler for the formatting menu's Open link action. */
@@ -398,6 +401,7 @@ export function ComposerContent({
   suggestionRef.current = suggestion;
   const draftChangeRef = useRef(onDraftChange);
   draftChangeRef.current = onDraftChange;
+  const restoring = useRef(false);
   const promptChangeRef = useRef(onPromptChange);
   promptChangeRef.current = onPromptChange;
   const submitRef = useRef(onSubmitRequest);
@@ -419,6 +423,8 @@ export function ComposerContent({
     extensions,
     editorProps: {
       attributes: {
+        role: "textbox",
+        "aria-multiline": "true",
         "data-composer-editor": "",
         "aria-autocomplete": "list",
         "aria-controls": resolvedTriggerMenuId,
@@ -445,6 +451,14 @@ export function ComposerContent({
         return !!current && ComposerTiptap.selectPressedLink(current, event);
       },
       handleDOMEvents: {
+        // Let the IME handle confirmation without running editor keymaps
+        // or cancelling the browser's default composition behavior.
+        keydown(view, event) {
+          return (
+            event.key === "Enter" &&
+            (event.isComposing || event.keyCode === 229 || view.composing)
+          );
+        },
         compositionstart() {
           draftChangeRef.current?.(false);
           return false;
@@ -502,7 +516,11 @@ export function ComposerContent({
         !editor.view.composing && ComposerTiptap.hasEmptyParagraph(editor)
       );
       ComposerTiptap.syncCore(core, editor);
-      if (transaction.docChanged && promptChangeRef.current)
+      if (
+        !restoring.current &&
+        transaction.docChanged &&
+        promptChangeRef.current
+      )
         promptChangeRef.current(
           ComposerTiptap.formattedMarkdown(editor.state.doc) ??
             editor.getText({ blockSeparator: "\n" })
@@ -516,6 +534,28 @@ export function ComposerContent({
       setEditor(null);
     },
   });
+
+  // Keep the caret and undo stack on local echoes. A different value is a
+  // host transition, such as returning the draft from another window.
+  useLayoutEffect(() => {
+    if (!editor || prompt === undefined) return;
+    const current =
+      ComposerTiptap.formattedMarkdown(editor.state.doc) ??
+      editor.getText({ blockSeparator: "\n" });
+    if (prompt === current) return;
+    const adapter = ComposerTiptapHistory.for(editor);
+    restoring.current = true;
+    try {
+      if (prompt) {
+        const draft = adapter.materialize({ id: "draft", text: prompt });
+        adapter.restore(draft.document);
+      } else adapter.clear();
+      ComposerTiptap.syncCore(core, editor);
+      core.dismissTrigger();
+    } finally {
+      restoring.current = false;
+    }
+  }, [editor, core, prompt]);
 
   // Tiptap keeps the current editable flag when updating options on a mounted
   // editor. Apply read-only changes explicitly before another input event.

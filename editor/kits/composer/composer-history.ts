@@ -31,10 +31,18 @@ export class ComposerHistory {
       prompt,
       ...this.local.filter((entry) => entry.id !== prompt.id),
     ].slice(0, 32);
-    this.browse = undefined;
+    this.stopBrowsing();
   }
 
   sent(): void {
+    this.stopBrowsing();
+  }
+
+  get browsing(): boolean {
+    return this.browse !== undefined && this.browse.index >= 0;
+  }
+
+  stopBrowsing(): void {
     this.browse = undefined;
   }
 

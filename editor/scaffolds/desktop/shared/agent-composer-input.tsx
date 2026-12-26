@@ -105,6 +105,8 @@ export type AgentComposerDraft = Pick<
 };
 
 export type AgentComposerInputProps = {
+  /** For hosts that own a serialized prompt and acknowledge clearing it. */
+  prompt?: { text: string; onChange(text: string): void };
   /** Borrow this input for an existing message; the ordinary draft is retained. */
   editing?: Readonly<{
     id: string;
@@ -119,7 +121,9 @@ export type AgentComposerInputProps = {
    *  of the catalog's own commands, and intercepted on submit. */
   commandActions?: ComposerCommandAction[];
   /** Handle intent commands when selected, before they become prompt chips. */
-  onCommandSelect?: (command: ComposerCatalog["commands"][number]) => boolean;
+  onCommandSelect?: (
+    command: ComposerCatalog["commands"][number]
+  ) => boolean | "retain";
   /**
    * Receives the lowered prompt and the document captured at Send.
    * Empty submissions are filtered unless `allowEmptySubmit` is set.
@@ -257,6 +261,7 @@ function AgentComposerInner({
   commandActions,
   onSubmit,
   onCapture,
+  prompt,
   onSkillMenuOpen,
   onSubmitError,
   readOnly: inputReadOnly = false,
@@ -511,6 +516,7 @@ function AgentComposerInner({
     editor: {
       ...composer,
       clearForHistory: (sent) => {
+        if (prompt) return;
         if (draft) binding.sent(draft);
         composer.clearForHistory(sent);
       },
@@ -549,7 +555,7 @@ function AgentComposerInner({
           ? emptyAction
           : undefined;
   const sending = isQueueing || submitting || voiceState.sendPending;
-  const actionBusy = sending || readOnly;
+  const actionBusy = sending || (readOnly && !(prompt && isStreaming));
   const canStopDictation =
     voiceState.state.phase === "starting" ||
     voiceState.state.phase === "recording";
@@ -701,6 +707,9 @@ function AgentComposerInner({
             ? { text: predictedText, take: prediction.take }
             : undefined
         }
+        editorAriaLabel="Message"
+        prompt={prompt?.text}
+        onPromptChange={prompt?.onChange}
         onDraftChange={prediction && reportDraft}
         readOnly={readOnly}
         onTransfer={onAttachmentTransfer}

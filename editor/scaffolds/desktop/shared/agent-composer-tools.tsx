@@ -58,9 +58,13 @@ export function AgentComposerTools({
     <>
       <ComposerActionMenu
         items={actions}
-        tooltip="Add files or choose a mode"
+        tooltip={
+          actions.length === 1 && actions[0].id === "plan"
+            ? "Choose a mode"
+            : "Add files or choose a mode"
+        }
       />
-      {access?.hidden ? null : access?.loading ? (
+      {access === null || access?.hidden ? null : access?.loading ? (
         <ComposerControlSkeleton kind="access" />
       ) : (
         <Popover
@@ -217,7 +221,8 @@ export namespace AgentComposerTools {
   >;
   export type Props = Readonly<{
     actions: readonly ComposerMenuAction[];
-    access?: Readonly<{
+    /** Null when the surface has no permission control. */
+    access?: null | Readonly<{
       mode: NativeChatPermissionMode;
       hidden?: boolean;
       automaticReview?: boolean;
