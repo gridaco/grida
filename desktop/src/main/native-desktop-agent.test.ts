@@ -1205,7 +1205,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
 );
 
 it.runIf(Boolean(resources) && process.platform !== "win32")(
-  "uses global context settings and reopens only a matching legacy receipt",
+  "refreshes endpoint limits, applies global settings and reopens only a matching legacy receipt",
   async () => {
     const base = await fs.mkdtemp(
       path.join(await fs.realpath(os.tmpdir()), "grida-compatible-chat-")
@@ -1510,6 +1510,35 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         (await countedChat.transcriptPage(countedSession)).turns?.at(-1)
       ).toMatchObject({ contextWindowTokens: 8192 });
 
+      // A fresh detection for the same connection must reach the next
+      // message without changing the limit recorded for the previous turn.
+      savedConfig = {
+        ...countedConfig,
+        models: [{ id: "fixture", contextWindow: 2_048 }],
+      };
+      await countedChat.submit(
+        countedSession,
+        "smaller-window",
+        "Hi",
+        undefined,
+        undefined,
+        undefined,
+        1
+      );
+      await vi.waitFor(async () => {
+        const turns = (await countedChat.transcriptPage(countedSession)).turns;
+        expect(turns?.map((turn) => turn.contextWindowTokens)).toEqual([
+          8_192, 2_048,
+        ]);
+        expect((await countedChat.observe(countedSession)).latest?.status).toBe(
+          "succeeded"
+        );
+      });
+      expect(requests[3]).toMatchObject({
+        model: "fixture",
+        max_tokens: 1_024,
+      });
+
       await agent.close();
       savedConfig = config;
       vi.resetModules();
@@ -1537,7 +1566,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         agent.selectionChoice(workspace.id, countedId)
       ).rejects.toThrow("native_chat_selection_unavailable");
       expect(counts).toEqual([]);
-      expect(generated).toHaveLength(3);
+      expect(generated).toHaveLength(4);
       expect(sidecar.nativeAgentGatewayConnection).toHaveBeenCalledTimes(1);
     } finally {
       await agent?.close();
