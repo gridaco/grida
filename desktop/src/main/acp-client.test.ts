@@ -188,6 +188,23 @@ describe("AcpClient", () => {
     expect(await second).toBe("completed");
   });
 
+  it("separates progress from answers without splitting streamed text within one message", async () => {
+    const p = peer();
+    await p.start();
+    const turn = p.client.prompt("read");
+    const prompt = await p.read();
+    p.update(text("Checking."));
+    p.update({ sessionUpdate: "tool_call", toolCallId: "read", title: "Read" });
+    p.update({ ...text("Fi"), messageId: "result" });
+    p.update({ ...text("le."), messageId: "result" });
+    p.update({ ...text("Done."), messageId: "summary" });
+    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    await turn;
+    expect(
+      p.events.map((e) => (e.type === "text" ? e.text : "")).join("")
+    ).toBe("Checking.\n\nFile.\n\nDone.");
+  });
+
   it("only selects a model offered by this peer and reports its confirmed selection", async () => {
     const p = peer("claude");
     await p.start();

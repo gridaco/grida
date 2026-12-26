@@ -63,6 +63,9 @@ export class AcpClient {
   private stopping?: NodeJS.Timeout;
   private closed?: ClientError;
   private outputBytes = 0;
+  private messageId?: string;
+  private emittedText = false;
+  private toolSinceText = false;
 
   constructor(
     child: ChildProcessWithoutNullStreams,
@@ -183,6 +186,9 @@ export class AcpClient {
     this.prompting = true;
     this.outputBytes = 0;
     this.tools.clear();
+    this.messageId = undefined;
+    this.emittedText = false;
+    this.toolSinceText = false;
     const timer = setTimeout(
       () =>
         this.disconnect("The local agent did not finish within 30 minutes."),
@@ -340,7 +346,19 @@ export class AcpClient {
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
         if (update.content.type === "text" && update.content.text) {
-          this.onEvent({ type: "text", text: update.content.text });
+          // A provider may send a progress message and a separate answer.
+          // Older adapters omit message IDs, so use tool boundaries there.
+          const id = update.messageId ?? undefined;
+          const separate =
+            this.emittedText &&
+            (id && this.messageId ? id !== this.messageId : this.toolSinceText);
+          this.onEvent({
+            type: "text",
+            text: (separate ? "\n\n" : "") + update.content.text,
+          });
+          this.messageId = id;
+          this.toolSinceText = false;
+          this.emittedText = true;
         }
         break;
       case "tool_call":
@@ -359,6 +377,7 @@ export class AcpClient {
           ).slice(0, 512),
           status: update.status ?? previous?.status ?? "pending",
         };
+        if (!previous) this.toolSinceText = true;
         this.tools.set(id, tool);
         this.onEvent({ type: "tool", tool });
         break;
