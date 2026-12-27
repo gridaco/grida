@@ -1,0 +1,26 @@
+.wall {
+  position: relative;
+  height: 260svh;
+  background: #f3f3f3;
+}
+.stage {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: hidden;
+}
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+/* The canvas is where these are seen. They wait just off the stage, because
+   Chrome slows the whole page down to the rate of a video it can see. */
+.source {
+  position: absolute;
+  left: -4px;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}

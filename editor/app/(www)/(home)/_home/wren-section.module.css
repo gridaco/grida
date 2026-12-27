@@ -1,0 +1,150 @@
+.wren {
+  --inset: max(24px, 5vw);
+  position: relative;
+  height: min(100svh, 56.25vw);
+  min-height: 600px;
+  overflow: hidden;
+  background: #c9c2f0;
+  color: #1b1440;
+}
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.wren h2 {
+  position: absolute;
+  top: 13%;
+  left: var(--inset);
+  font-size: clamp(52px, 7.6vw, 128px);
+  font-weight: 500;
+  line-height: 0.95;
+  letter-spacing: -0.065em;
+  pointer-events: none;
+}
+
+/* Shape keys, moving with the arm. The middle of each track is zero. */
+.keys {
+  position: absolute;
+  bottom: 11%;
+  left: var(--inset);
+  display: grid;
+  gap: 18px;
+  width: clamp(220px, 23vw, 340px);
+  font-size: 14px;
+  pointer-events: none;
+}
+.keys div {
+  display: grid;
+  gap: 9px;
+}
+.keys i {
+  position: relative;
+  height: 4px;
+  border-radius: 2px;
+  background: #1b144026;
+}
+.keys i::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: calc(max(var(--value, 0), -1 * var(--value, 0)) * 35%);
+  translate: calc(min(sign(var(--value, 0)), 0) * 100%) 0;
+  border-radius: 2px;
+  background: #1b1440;
+}
+.keys i::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: calc(50% + var(--value, 0) * 35%);
+  width: 16px;
+  height: 16px;
+  margin: -8px;
+  border: 3px solid #1b1440;
+  border-radius: 50%;
+  background: #ffcf4a;
+}
+
+.handle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 108px;
+  height: 108px;
+  margin: -54px;
+  border-radius: 50%;
+  translate: var(--x, -200px) var(--y, 0);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.handle::before {
+  content: "";
+  position: absolute;
+  inset: 37px;
+  border: 5px solid #fff;
+  border-radius: 50%;
+  background: #ffcf4a;
+  box-shadow: 0 2px 14px #1b144066;
+  opacity: var(--ring, 0);
+}
+.wren[data-held] .handle {
+  cursor: grabbing;
+}
+.handle svg {
+  position: absolute;
+  top: 54px;
+  left: 54px;
+  width: 38px;
+  height: 38px;
+  translate: calc((1 - var(--reach, 0)) * 260px)
+    calc((1 - var(--reach, 0)) * 160px);
+  fill: #1b1440;
+  stroke: #fff;
+  opacity: var(--pointer, 0);
+  pointer-events: none;
+}
+.pause {
+  position: absolute;
+  right: 28px;
+  bottom: 24px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+.pause svg {
+  width: 15px;
+  fill: currentColor;
+}
+.wren[data-playing] [data-icon="play"],
+.wren:not([data-playing]) [data-icon="pause"] {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  .wren {
+    height: 92svh;
+    max-height: 820px;
+  }
+  .wren h2 {
+    top: 48px;
+  }
+  .keys {
+    top: 172px;
+    bottom: auto;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px 24px;
+    width: auto;
+    right: var(--inset);
+    font-size: 13px;
+  }
+  .pause {
+    top: 44px;
+    right: 14px;
+    bottom: auto;
+  }
+}

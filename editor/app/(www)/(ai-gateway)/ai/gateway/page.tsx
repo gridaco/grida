@@ -15,6 +15,7 @@ import Footer from "@/www/footer";
 import { sitemap } from "@/www/data/sitemap";
 import { ConsoleLinks } from "@/lib/platform/console-links";
 import Showcase from "./_sections/showcase";
+import Gallery from "./_sections/gallery";
 import { CREATIVE_CODE, OPENAI_CODE } from "./_sections/content";
 import { highlightCode } from "./_sections/highlight";
 import styles from "./page.module.css";
@@ -80,7 +81,7 @@ export default async function AIGatewayPage() {
         dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD) }}
       />
       <Header />
-      <main className={styles.main}>
+      <main>
         <section className={styles.hero} aria-labelledby="gateway-title">
           <div className={styles.intro}>
             <h1 id="gateway-title">
@@ -186,6 +187,21 @@ export default async function AIGatewayPage() {
               ]}
             />
           </figure>
+        </section>
+        <Gallery />
+        <section className={styles.closing} aria-labelledby="start-title">
+          <h2 id="start-title">Start building.</h2>
+          <div className={styles.actions}>
+            <a href={ConsoleLinks.aiGateway()} className={styles.primary}>
+              Get API key <ArrowUpRight aria-hidden="true" />
+            </a>
+            <a
+              href="https://gateway.grida.ai/llms.txt"
+              className={styles.secondary}
+            >
+              API reference <ArrowUpRight aria-hidden="true" />
+            </a>
+          </div>
         </section>
       </main>
       <Footer className="border-0" />

@@ -15,6 +15,8 @@
     "packages/grida-format/src/grida/",
     "packages/grida-format/src/grida.ts",
     "*.clipboard.html",
+    // exported motion data, served to the browser as is
+    "editor/public/www/2026-12/**/*.json",
     "worker-configuration.d.ts",
     "database-generated.types.ts",
   ],

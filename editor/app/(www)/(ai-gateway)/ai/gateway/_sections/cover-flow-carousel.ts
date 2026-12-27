@@ -179,7 +179,6 @@ export class CoverFlowCarousel {
 
   private render = () => {
     if (this.disposed) return;
-    this.viewport.tabIndex = this.media.matches ? 0 : -1;
     if (!this.media.matches) {
       this.ribbon.style.removeProperty("transform");
       for (const { figure, artwork, caption, mesh } of this.slides) {

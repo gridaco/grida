@@ -1,0 +1,407 @@
+/* Editor colours follow Grida Desktop's dark video editor. */
+.reel {
+  --line: #ffffff1a;
+  --panel: #171717;
+  --quiet: #a1a1a1;
+  position: relative;
+  height: 260svh;
+  color: #fafafa;
+}
+.stage {
+  /* The editor is always 16:9. --u is one of its pixels at 1376 wide. */
+  --words: 112px;
+  --w: min(1200px, 100vw - 64px, (100svh - 48px - var(--words)) * 16 / 9);
+  --u: calc(var(--w) / 1376);
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  min-height: 480px;
+  overflow: hidden;
+  background: #0a0a0a;
+}
+
+/* Works from the stage's top-left corner. */
+.camera {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+  transform: translate3d(var(--x, 0), var(--y, 0), 0) scale(var(--zoom, 1));
+}
+.editor {
+  position: absolute;
+  top: calc(50% - var(--w) * 9 / 32 - var(--words) / 2);
+  left: calc(50% - var(--w) / 2);
+  width: var(--w);
+  height: calc(var(--w) * 9 / 16);
+  display: grid;
+  grid-template:
+    minmax(0, 1fr) calc(222 * var(--u)) /
+    calc(196 * var(--u)) minmax(0, 1fr) calc(292 * var(--u));
+  font-size: calc(12.5 * var(--u));
+  line-height: 1.4;
+}
+.editor::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: calc(12 * var(--u));
+  background: #101010;
+  box-shadow: 0 0 0 1px var(--line);
+  opacity: var(--chrome, 0);
+  pointer-events: none;
+}
+.chrome {
+  position: relative;
+  opacity: var(--chrome, 0);
+}
+
+.media {
+  overflow: hidden;
+  padding: calc(12 * var(--u)) calc(12 * var(--u)) 0;
+  display: grid;
+  align-content: start;
+  gap: calc(12 * var(--u));
+  border-top-left-radius: calc(12 * var(--u));
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+.media strong {
+  font-weight: 500;
+}
+.media i {
+  display: block;
+  aspect-ratio: 16 / 9;
+  margin-bottom: calc(4 * var(--u));
+  border-radius: calc(4 * var(--u));
+  background: url("/www/2026-12/video/grida-reel-shots.jpg") 0 var(--thumb) /
+    100% auto;
+}
+.canvas {
+  position: relative;
+  min-width: 0;
+  container-type: size;
+  display: grid;
+  place-items: center;
+}
+.canvas::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #242424;
+  opacity: var(--chrome, 0);
+}
+.preview {
+  position: relative;
+  width: min(100cqw - 40 * var(--u), (100cqh - 40 * var(--u)) * 16 / 9);
+  aspect-ratio: 16 / 9;
+}
+.preview video {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.chat {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: calc(16 * var(--u));
+  padding: calc(16 * var(--u));
+  border-top-right-radius: calc(12 * var(--u));
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  font-size: calc(13.5 * var(--u));
+  line-height: 1.5;
+}
+.chat p {
+  align-self: end;
+  max-width: 88%;
+  padding: calc(7 * var(--u)) calc(12 * var(--u));
+  border-radius: calc(14 * var(--u));
+  background: #2e2e2e;
+}
+.chat div {
+  color: #d4d4d4;
+}
+.chat small {
+  display: flex;
+  align-items: center;
+  gap: calc(6 * var(--u));
+  margin-top: calc(8 * var(--u));
+  color: var(--quiet);
+  font-size: calc(12 * var(--u));
+}
+.chat small svg {
+  width: calc(13 * var(--u));
+  color: #5fd0a4;
+}
+.chat [data-busy]::before {
+  content: "";
+  width: calc(7 * var(--u));
+  height: calc(7 * var(--u));
+  border-radius: 50%;
+  background: #7c9cff;
+}
+.chat > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: auto;
+  padding: calc(8 * var(--u)) calc(8 * var(--u)) calc(8 * var(--u))
+    calc(14 * var(--u));
+  border: 1px solid #ffffff26;
+  border-radius: calc(14 * var(--u));
+  color: var(--quiet);
+}
+.chat > span svg {
+  width: calc(26 * var(--u));
+  height: calc(26 * var(--u));
+  padding: calc(6 * var(--u));
+  border-radius: 50%;
+  background: #fafafa;
+  color: #0a0a0a;
+}
+
+.timeline {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template:
+    calc(32 * var(--u)) minmax(0, 1fr) / calc(128 * var(--u))
+    minmax(0, 1fr);
+  border-top: 1px solid var(--line);
+}
+.transport {
+  display: flex;
+  align-items: center;
+  gap: calc(8 * var(--u));
+  padding-left: calc(14 * var(--u));
+  font-variant-numeric: tabular-nums;
+}
+.transport button {
+  position: relative;
+}
+.transport button::before {
+  content: "";
+  position: absolute;
+  inset: -12px;
+}
+.transport button svg {
+  width: calc(13 * var(--u));
+  fill: currentColor;
+}
+.names,
+.lanes {
+  display: grid;
+  grid-template-rows: 26fr 48fr 48fr 36fr 26fr;
+  padding-bottom: calc(6 * var(--u));
+}
+.names {
+  color: var(--quiet);
+}
+.names span {
+  display: flex;
+  align-items: center;
+  padding-left: calc(14 * var(--u));
+  border-top: 1px solid #ffffff0f;
+}
+.plot {
+  position: relative;
+  grid-area: 1 / 2 / -1 / -1;
+  margin-right: calc(12 * var(--u));
+  cursor: pointer;
+  touch-action: pan-y;
+  user-select: none;
+}
+.ruler span {
+  position: absolute;
+  top: calc(11 * var(--u));
+  padding-left: calc(4 * var(--u));
+  border-left: 1px solid #ffffff59;
+  color: var(--quiet);
+  font-size: calc(10.5 * var(--u));
+  line-height: calc(14 * var(--u));
+}
+.lanes {
+  position: absolute;
+  inset: calc(32 * var(--u)) 0 0;
+}
+.lanes > * {
+  position: relative;
+  border-top: 1px solid #ffffff0f;
+}
+.clip {
+  --tint: #57468f;
+  position: absolute;
+  inset: calc(2 * var(--u)) auto calc(2 * var(--u)) 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: calc(4 * var(--u));
+  border-right: 1px solid #0a0a0a;
+  background: var(--tint);
+}
+.lanes > :last-child .clip {
+  --tint: #7a5423;
+}
+.film .clip {
+  --tint: #1c2f57;
+}
+.clip span {
+  padding-inline: calc(5 * var(--u));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(10.5 * var(--u));
+  line-height: calc(20 * var(--u));
+}
+.film .clip span {
+  line-height: calc(15 * var(--u));
+}
+.clip i {
+  flex: 1;
+  background: url("/www/2026-12/video/grida-reel-shots.jpg") 0 var(--thumb) /
+    calc(56 * var(--u)) auto repeat-x;
+}
+.clip[data-current] {
+  z-index: 1;
+  box-shadow: 0 0 0 1.5px #fafafa;
+}
+.music svg {
+  position: absolute;
+  inset: calc(2 * var(--u)) 0;
+  width: 100%;
+  height: calc(100% - 4 * var(--u));
+  border-radius: calc(4 * var(--u));
+  background: #17483a;
+}
+.music path {
+  stroke: #5fd0a4;
+  stroke-width: 0.5;
+}
+.playhead {
+  position: absolute;
+  inset: 0 auto 0 calc(var(--time, 0) * 100%);
+  width: 2px;
+  margin-left: -1px;
+  background: #fafafa;
+  pointer-events: none;
+}
+.playhead::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  border: 6px solid transparent;
+  border-top: 8px solid #fafafa;
+  border-bottom: 0;
+}
+
+.words {
+  position: absolute;
+  inset: calc(50% + var(--w) * 9 / 32 - var(--words) / 2) 24px auto;
+  display: grid;
+  place-content: center;
+  height: var(--words);
+  text-align: center;
+  font-size: clamp(17px, 1.8vw, 25px);
+  line-height: 1.35;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+  opacity: var(--said, 0);
+}
+.words span + span {
+  opacity: 0.6;
+}
+.title {
+  position: absolute;
+  inset: auto 48px 52px;
+  opacity: var(--title, 1);
+}
+.title h1 {
+  margin-bottom: 28px;
+  font-size: clamp(44px, 6.6vw, 96px);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.06em;
+  text-wrap: balance;
+}
+.pause {
+  position: absolute;
+  right: 48px;
+  bottom: 52px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: #ffffff26;
+  backdrop-filter: blur(12px);
+  opacity: var(--title, 1);
+}
+.pause svg {
+  width: 15px;
+  fill: currentColor;
+}
+.reel:not([data-phase="film"]) .title,
+.reel:not([data-phase="film"]) .pause {
+  visibility: hidden;
+}
+.reel[data-phase="film"] .chrome {
+  pointer-events: none;
+}
+/* Nothing to tab to before it can be seen. */
+.reel:not([data-chrome]) .chrome {
+  visibility: hidden;
+}
+.reel[data-playing] [data-icon="play"],
+.reel:not([data-playing]) [data-icon="pause"] {
+  display: none;
+}
+
+/* A phone keeps the picture and the tracks, and leaves the side panels out. */
+@media (max-width: 700px) {
+  .reel {
+    height: 260lvh;
+  }
+  .stage {
+    /* Behind the browser's own bars too. --bars is what they cover at first. */
+    --bars: calc(100lvh - 100svh);
+    height: 100lvh;
+    --w: calc(100vw - 20px);
+    --u: 0.86px;
+    --tall: calc(var(--w) * 9 / 16 + 48px + 214 * var(--u));
+  }
+  .editor {
+    top: calc(50% - var(--tall) / 2 - var(--words) / 2);
+    height: var(--tall);
+    grid-template-columns: 0 minmax(0, 1fr) 0;
+  }
+  .preview {
+    width: calc(100cqw - 12px);
+  }
+  .media,
+  .chat {
+    visibility: hidden;
+    padding: 0;
+    border: 0;
+  }
+  .timeline {
+    grid-template-columns: calc(66 * var(--u)) minmax(0, 1fr);
+  }
+  .names span,
+  .transport {
+    padding-left: calc(10 * var(--u));
+  }
+  .transport > span {
+    display: none;
+  }
+  .words {
+    top: calc(50% + var(--tall) / 2 - var(--words) / 2);
+  }
+  .title {
+    inset: auto 24px calc(36px + var(--bars));
+  }
+  .pause {
+    right: 24px;
+    bottom: calc(38px + var(--bars));
+  }
+}
