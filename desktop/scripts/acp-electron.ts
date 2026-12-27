@@ -218,6 +218,7 @@ async function start() {
   // GRIDA-SEC-004 / GRIDA-SEC-008 / GRIDA-SEC-014 — only the native Grida host
   // gets the development profile's services. Neither CLI is a fallback.
   grida = await startGridaChat(profile, filmHost, () => !!active && !stopping);
+  const { availability } = grida;
   const { personalization } = grida.ipc;
   await personalization.getPersonalization().catch(() => {});
   personalization.onPersonalizationChange(() => active?.chat.refreshFollowUp());
@@ -494,7 +495,7 @@ async function start() {
           throw new ClientError("Reopen the workspace before continuing.");
       };
       const chat: AcpWorkspace = new AcpWorkspace({
-        startWithGrida: true,
+        grida: availability,
         followUp: () =>
           personalization.personalizationSnapshot.followUpBehavior ?? "queue",
         selection: video ? undefined : selection,

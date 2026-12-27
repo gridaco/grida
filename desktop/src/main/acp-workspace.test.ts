@@ -126,8 +126,13 @@ function fixture() {
     publish: vi.fn<(view: AcpView) => void>(),
   };
   const owners: AcpWorkspace[] = [];
+  const starting = vi.fn<() => boolean>(() => false);
   function open(file = host.file, startWithGrida = false) {
-    const workspace = new AcpWorkspace({ ...host, file, startWithGrida });
+    const workspace = new AcpWorkspace({
+      ...host,
+      file,
+      grida: startWithGrida ? { starting } : undefined,
+    });
     owners.push(workspace);
     return workspace;
   }
@@ -135,7 +140,7 @@ function fixture() {
     await Promise.all(owners.map((w) => w.close()));
     rmSync(dir, { recursive: true, force: true });
   });
-  return { host, launch, open, w: open() };
+  return { host, launch, open, starting, w: open() };
 }
 
 function draft(w: AcpWorkspace, text: string) {
@@ -174,6 +179,26 @@ function changeQueue(
 }
 
 describe("workspace chat ownership", () => {
+  it("keeps local drafts usable while Grida starts and exposes readiness on the next refresh", async () => {
+    const { open, starting, launch } = fixture();
+    starting.mockReturnValue(true);
+    const workspace = open(undefined, true);
+    expect(workspace.index().gridaStarting).toBe(true);
+    const local = await workspace.handoff({ type: "draft", agent: "claude" });
+    expect(local).not.toHaveProperty("gridaStarting");
+    await draft(workspace, "Unsent");
+    const back = await workspace.handoff({
+      type: "grida",
+      chatId: local.chatId,
+    });
+    expect(back.gridaStarting).toBe(true);
+    starting.mockReturnValue(false);
+    expect(workspace.index(true)).not.toHaveProperty("gridaStarting");
+    expect(launch).not.toHaveBeenCalled();
+    await workspace.handoff({ type: "open", id: local.chatId });
+    expect(workspace.view().draft).toBe("Unsent");
+  });
+
   it("lists installations without launching or disclosing a draft, persists a switch, and rejects stale writes", async () => {
     const { open, launch } = fixture();
     const w = open(undefined, true);

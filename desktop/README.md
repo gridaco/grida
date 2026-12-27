@@ -669,8 +669,10 @@ Choose **New chat**, then click the centered name or logo. Grida uses its
 own model connections. Use **Choose model → Manage models** or
 **Settings → LLM Providers** to connect one in this profile. The standalone
 launcher has no hosted Grida account session. Claude and Codex use their
-existing local sign-ins. Missing installations are checked again on focus,
-when the picker opens and while an agent is missing.
+existing local sign-ins. If Grida’s model service is restarting, you can
+still choose a local agent or type a draft. The Grida model picker loads
+automatically when the service is ready. Missing installations are checked
+again on focus, when the picker opens and while an agent is missing.
 
 The chat list and search show all three agents in the current project.
 Search by title or agent name. **Archived** shows archived chats separately.

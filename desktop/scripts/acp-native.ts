@@ -19,7 +19,8 @@ import {
 } from "../src/main/native-workspace-chat";
 import {
   configureServicesSidecar,
-  startServicesSidecar,
+  getServicesSidecarInfo,
+  startOptionalProviderServices,
 } from "../src/main/services-sidecar-supervisor";
 
 export async function startGridaChat(
@@ -88,7 +89,16 @@ export async function startGridaChat(
     const history = createDesktopChatCatalog(native, profile.resourcesPath);
     if (history) native.bindChatRoutes(history.live, selections, admitted);
     // Main owns the workspace catalog. Only provider services use the sidecar.
-    await startServicesSidecar();
+    await startOptionalProviderServices();
+    // Wait for initial readiness only. An established conversation owns
+    // its own recovery if the provider service restarts later.
+    let opening = !getServicesSidecarInfo();
+    const availability = {
+      starting() {
+        if (opening && getServicesSidecarInfo()) opening = false;
+        return opening;
+      },
+    };
     // Upgrade only the original Queue/Steer preference. Never import hooks,
     // credentials or unrelated configuration into the agent home.
     if ((await readGlobalConfig(home)) === null) {
@@ -105,6 +115,7 @@ export async function startGridaChat(
     }
     return {
       native,
+      availability,
       archives: createDesktopArchives(native, profile.resourcesPath),
       ipc: {
         profile,

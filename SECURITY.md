@@ -1097,6 +1097,13 @@ actions.
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-004 .` to enumerate.
 
+- The standalone [development host](desktop/scripts/acp-native.ts) owns its
+  file catalog separately. It may open during a new, supervised provider
+  retry. The [supervisor](desktop/src/main/services-sidecar-supervisor.ts)
+  retires the failed generation and publishes no connection until the next
+  one is ready. A pending retry cannot waive a later setup refusal. The
+  [supervisor tests](desktop/src/main/services-sidecar-supervisor.test.ts)
+  check both cases.
 - The [development workspace](desktop/scripts/acp-electron.ts) and ordinary
   Desktop share the [native chat binding](desktop/src/main/native-workspace-chat.ts).
   The [development preload](desktop/scripts/acp-preload.ts) adds

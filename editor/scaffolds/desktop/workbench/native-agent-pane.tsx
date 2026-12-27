@@ -248,6 +248,7 @@ export function NativeAgentPaneGate({
     initialSession !== null && releasedLaunch === initialSession;
   const launchSession = restoreSelection ? null : initialSession;
   const launchProfile = restoreSelection ? undefined : initialProfileId;
+  const waitingForProviders = useChatAgents()?.index.gridaStarting;
   const [attempt, setAttempt] = useState(0);
   const [selection, setSelection] = useState<{
     bridge: DesktopNativeChat;
@@ -261,6 +262,7 @@ export function NativeAgentPaneGate({
       setSelection(undefined);
       return;
     }
+    if (waitingForProviders) return;
     // Start with the connection chosen for the first message or saved chat
     // before falling back to the workspace's remembered model.
     const message = firstMessage?.waiting() ? firstMessage : undefined;
@@ -299,6 +301,7 @@ export function NativeAgentPaneGate({
     selectionKey,
     firstMessage,
     needsController,
+    waitingForProviders,
     launchProfile,
     launchSession,
     workspaceId,

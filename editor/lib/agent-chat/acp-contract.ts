@@ -157,7 +157,7 @@ export type AcpAction =
 export type AcpIndex = Pick<
   AcpView,
   "chatId" | "agent" | "agents" | "chats"
-> & { grida: boolean };
+> & { grida: boolean; gridaStarting?: boolean };
 export type AcpHandoff =
   | { type: "grida"; chatId: string }
   | { type: "open"; id: string }

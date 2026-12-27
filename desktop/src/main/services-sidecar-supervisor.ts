@@ -153,6 +153,24 @@ export class ServicesSidecarSupervisor {
     return await this.spawn();
   }
 
+  /** A workbench with its own file and workspace catalog may open during
+   * supervised provider recovery. Setup refusals still stop the launch. */
+  async startOptionalProviders(): Promise<void> {
+    const pending = this.restartTimer;
+    try {
+      await this.start();
+    } catch (error) {
+      // Only the supervisor schedules recovery after retiring a failed child.
+      // Never publish a connection or forward a request before readiness.
+      if (
+        this.isShuttingDown ||
+        !this.restartTimer ||
+        this.restartTimer === pending
+      )
+        throw error;
+    }
+  }
+
   /** Fix native chat's path facts before the first service starts. */
   selectNativeChat(ordinary = false): NativeChatPaths {
     if (
@@ -811,6 +829,10 @@ export function startServicesSidecar(
   workspaceCatalog?: string
 ): Promise<ServicesSidecarInfo> {
   return sidecar().start(workspaceCatalog);
+}
+
+export function startOptionalProviderServices(): Promise<void> {
+  return sidecar().startOptionalProviders();
 }
 
 export function selectNativeChat(ordinary = false): NativeChatPaths {

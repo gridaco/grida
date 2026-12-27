@@ -30,6 +30,7 @@ function useAgentHistory(placement: Listing | undefined) {
   const generation = useRef(0);
   const moving = useRef(false);
   const local = route?.index.grida === false;
+  const starting = route?.index.gridaStarting;
   const missing =
     route?.index.grida && route.index.agents.some((a) => !a.available);
 
@@ -77,12 +78,15 @@ function useAgentHistory(placement: Listing | undefined) {
     };
   }, [refresh]);
   useEffect(() => {
-    if (!missing && !error) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) refresh();
-    }, 5000);
+    if (!starting && !missing && !error) return;
+    const timer = window.setInterval(
+      () => {
+        if (!document.hidden) refresh();
+      },
+      starting ? 2000 : 5000
+    );
     return () => window.clearInterval(timer);
-  }, [missing, error, refresh]);
+  }, [starting, missing, error, refresh]);
   const others = useMemo<OtherChat[]>(
     () =>
       local

@@ -358,6 +358,65 @@ describe("ServicesSidecarSupervisor recovery", () => {
     supervisor.stop();
   });
 
+  it("keeps an independent workspace available during a supervised provider restart", async () => {
+    const supervisor = new ServicesSidecarSupervisor(
+      profile({ isPackaged: false })
+    );
+    const child = fakeChild();
+    const spawn = vi.fn<ServicesSidecarSupervisor["start"]>(async () => ({
+      port: 43123,
+      password: "replacement",
+    }));
+    const state = supervisor as unknown as {
+      child: ChildProcess;
+      activeGeneration: number;
+      retireGeneration(
+        child: ChildProcess,
+        generation: number,
+        restart: boolean
+      ): void;
+      spawn: typeof spawn;
+    };
+    state.spawn = spawn;
+    vi.spyOn(supervisor, "start").mockImplementationOnce(async () => {
+      state.child = child.value;
+      state.activeGeneration = 1;
+      state.retireGeneration(child.value, 1, true);
+      throw new Error("services sidecar startup timed out");
+    });
+
+    await supervisor.startOptionalProviders();
+    expect(supervisor.getInfo()).toBeNull();
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+    expect(spawn).not.toHaveBeenCalled();
+
+    // A pending retry belongs to its failed launch. It must never turn a
+    // subsequent setup refusal into a successful launch.
+    vi.mocked(supervisor.start).mockRejectedValueOnce(
+      new Error("scope invalid")
+    );
+    await expect(supervisor.startOptionalProviders()).rejects.toThrow(
+      "scope invalid"
+    );
+    await vi.advanceTimersByTimeAsync(250);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    supervisor.stop();
+  });
+
+  it("refuses to continue when provider setup failed without a supervised retry", async () => {
+    const supervisor = new ServicesSidecarSupervisor(
+      profile({ isPackaged: false })
+    );
+    vi.spyOn(supervisor, "start").mockRejectedValueOnce(
+      new Error("sandbox unavailable")
+    );
+    await expect(supervisor.startOptionalProviders()).rejects.toThrow(
+      "sandbox unavailable"
+    );
+    expect(supervisor.getInfo()).toBeNull();
+    supervisor.stop();
+  });
+
   it("retires and restarts when a grant snapshot is not acknowledged", async () => {
     const supervisor = new ServicesSidecarSupervisor(profile());
     const child = fakeChild();

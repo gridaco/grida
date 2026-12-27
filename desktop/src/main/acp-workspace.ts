@@ -52,7 +52,7 @@ type Chat = {
   unread?: boolean;
 };
 type Host = {
-  startWithGrida?: boolean;
+  grida?: { starting(): boolean };
   film?: AcpEditorInput.Film;
   root: string;
   displayName?: string;
@@ -275,7 +275,7 @@ export class AcpWorkspace {
     this.agents = this.scan();
     const history = load(host.file);
     this.chats = history.chats;
-    this.grida = !!host.startWithGrida && (history.grida ?? true);
+    this.grida = !!host.grida && (history.grida ?? true);
     if (!this.chats.length)
       this.chats.push(
         blank(this.agents.find((a) => a.available)?.agent ?? "codex")
@@ -419,7 +419,14 @@ export class AcpWorkspace {
   index(refresh = false): AcpIndex {
     if (this.grida && refresh) this.agents = this.scan();
     const { agent, chatId, agents, chats } = this.view();
-    return { agent, chatId, agents, chats, grida: this.grida };
+    return {
+      agent,
+      chatId,
+      agents,
+      chats,
+      grida: this.grida,
+      ...(this.grida && this.host.grida?.starting() && { gridaStarting: true }),
+    };
   }
 
   /** Only a docked workspace may hand off its editor and chat. The renderer
