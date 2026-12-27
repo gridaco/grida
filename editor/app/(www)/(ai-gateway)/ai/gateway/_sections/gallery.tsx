@@ -3,34 +3,38 @@
 import { useEffect, useRef, type CSSProperties } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import {
   AlibabaCloudLogo,
-  RecraftLogo,
   BlackForestLabsLogo,
   ByteDanceLogo,
   GoogleLogo,
   OpenAILogo,
+  RecraftLogo,
   TripoLogo,
 } from "@grida/react-icons/logos";
-import styles from "./models-section.module.css";
+import { SiteAssets } from "@/www/assets";
+import { sitemap } from "@/www/data/sitemap";
+import styles from "./gallery.module.css";
 import { CoverFlowCarousel } from "./cover-flow-carousel";
+import { GalleryFilms } from "./gallery-films";
 
-// Model labels are temporary; artwork is not attributed to the named models.
+// The latest of each lab's line on /ai/models. The artwork is illustrative: it is
+// not a record of what the named model made.
 const models = [
   {
-    name: "GPT Image 2.5",
+    name: "GPT Image 2.6",
     lab: "OpenAI",
     Logo: OpenAILogo,
     image: "/www/2026-10/models-horses-bw-v1.webp",
     alt: "A black-and-white photograph of two horses standing together in windswept coastal grassland",
   },
   {
-    name: "Gemini Omni 1.1",
+    name: "Gemini Omni 1.2",
     lab: "Google",
     Logo: GoogleLogo,
     image: "/www/2026-10/model-videos/coastal-romance-vhs-v4-editorial.webp",
-    video: "/www/2026-10/model-videos/coastal-romance-vhs-v4-editorial.mp4",
+    video: SiteAssets.url("gateway/coast"),
     alt: "A fast-cut VHS romance montage of a young adult couple by the coast",
   },
   {
@@ -41,14 +45,14 @@ const models = [
     alt: "Coral-red koi swimming through a midnight-blue illustrated pool",
   },
   {
-    name: "Flux 2 Pro",
+    name: "FLUX 3 Image",
     lab: "Black Forest Labs",
     Logo: BlackForestLabsLogo,
     image: "/www/2026-10/models-social-gathering.webp",
     alt: "Four friends sharing drinks and smiling on a rooftop terrace",
   },
   {
-    name: "Gemini 3 Pro Image",
+    name: "Gemini Nano Banana 3",
     lab: "Google",
     Logo: GoogleLogo,
     image: "/www/2026-10/models-vinyl-player-v1.webp",
@@ -70,7 +74,7 @@ const models = [
     alt: "An artist with dark curly hair in the wind on a coastal headland",
   },
   {
-    name: "Tripo H3.1",
+    name: "Tripo P2",
     lab: "Tripo",
     Logo: TripoLogo,
     image: "/www/2026-10/models-tripo-nature-base-v1.webp",
@@ -80,28 +84,33 @@ const models = [
 ] as const;
 
 /** React owns content; the controller owns scroll and gesture behavior. */
-export default function ModelsSection() {
+export default function Gallery() {
   const sectionRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const carousel = new CoverFlowCarousel(sectionRef.current!);
-    return () => carousel.dispose();
+    const films = new GalleryFilms([
+      ...sectionRef.current!.querySelectorAll("video"),
+    ]);
+    return () => {
+      carousel.dispose();
+      films.dispose();
+    };
   }, []);
 
   return (
     <section
       ref={sectionRef}
-      id="models"
-      aria-labelledby="models-heading"
+      id="gallery"
+      aria-labelledby="gallery-heading"
       className={styles.section}
       style={{ "--model-count": models.length } as CSSProperties}
-      data-testid="home-models-gallery"
+      data-testid="ai-gateway-gallery"
     >
       <div className={styles.stage}>
         <div className={styles.intro}>
-          <p className={styles.eyebrow}>Models</p>
-          <h2 id="models-heading" className={styles.heading}>
-            More ways to create.
+          <h2 id="gallery-heading" className={styles.heading}>
+            Images, video, and 3D.
           </h2>
         </div>
 
@@ -109,8 +118,8 @@ export default function ModelsSection() {
           className={styles.viewport}
           role="region"
           aria-roledescription="carousel"
-          aria-label="Model examples"
-          aria-describedby="models-controls-hint"
+          aria-label="Models for images, video, and 3D"
+          aria-describedby="gallery-controls-hint"
           tabIndex={0}
         >
           <div className={styles.ribbon}>
@@ -130,11 +139,10 @@ export default function ModelsSection() {
                           src={model.video}
                           poster={image}
                           aria-label={alt}
-                          autoPlay
                           muted
                           loop
                           playsInline
-                          preload="metadata"
+                          preload="none"
                           draggable={false}
                           className={`${styles.image} ${styles.video}`}
                         />
@@ -179,15 +187,15 @@ export default function ModelsSection() {
             })}
           </div>
         </div>
-        <p id="models-controls-hint" className="sr-only">
+        <p id="gallery-controls-hint" className="sr-only">
           Click an image, scroll to explore, drag horizontally, or use the left
           and right arrow keys.
         </p>
 
         <div className={styles.afterword}>
-          <Link href="/ai/models" className={styles.link}>
-            Explore all models
-            <ArrowUpRight size={16} aria-hidden="true" />
+          <Link href={sitemap.links.ai_models} className={styles.link}>
+            Explore models
+            <ArrowRight size={16} aria-hidden="true" />
           </Link>
         </div>
       </div>

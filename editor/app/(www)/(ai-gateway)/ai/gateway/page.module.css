@@ -4,22 +4,16 @@
   background: var(--background);
 }
 
-.main {
+.hero {
   width: min(1200px, calc(100% - 80px));
   margin-inline: auto;
   padding-block: 180px 100px;
-  /* the hero owns the first screen; the footer starts below the fold */
+  /* the hero owns the first screen; the gallery starts below the fold */
   min-height: 100svh;
-  display: grid;
-  align-content: center;
-}
-
-.hero {
   display: grid;
   grid-template-columns: 0.8fr 1.2fr;
   align-items: center;
   gap: 72px;
-  min-height: 520px;
 }
 
 /* part of the h1 (keyword), styled as a small label above the headline */
@@ -116,6 +110,21 @@
 .reference svg {
   width: 13px;
   height: 13px;
+}
+
+.closing {
+  padding: 200px 24px 220px;
+  text-align: center;
+}
+.closing h2 {
+  font-size: clamp(44px, 6vw, 84px);
+  font-weight: 600;
+  line-height: 1.04;
+  letter-spacing: -0.06em;
+}
+.closing .actions {
+  justify-content: center;
+  margin-top: 40px;
 }
 
 .diagram {
@@ -290,13 +299,15 @@
 }
 
 @media (max-width: 800px) {
-  .main {
+  .hero {
     width: calc(100% - 40px);
     padding-block: 128px 64px;
-  }
-  .hero {
+    align-content: center;
     grid-template-columns: 1fr;
     gap: 56px;
+  }
+  .closing {
+    padding-block: 96px 128px;
   }
   .description {
     max-width: 440px;

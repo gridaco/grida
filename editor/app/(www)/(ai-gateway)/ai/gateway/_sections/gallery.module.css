@@ -1,7 +1,6 @@
 .section {
   position: relative;
   height: calc(100svh + var(--model-count, 8) * 30svh);
-  color: #f5f5f5;
 }
 
 .stage {
@@ -22,18 +21,9 @@
   transform: translateZ(0);
 }
 
-.eyebrow {
-  margin-bottom: 14px;
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: #a3a3a3;
-}
-
 .heading {
   font-size: clamp(32px, 3.5vw, 48px);
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1.04;
   letter-spacing: -0.055em;
 }
@@ -52,7 +42,7 @@
 }
 
 .viewport:focus-visible {
-  outline: 1px solid #777;
+  outline: 1px solid var(--ring);
   outline-offset: -8px;
 }
 
@@ -94,7 +84,7 @@
   inset: 0;
   overflow: hidden;
   border-radius: inherit;
-  background: #242424;
+  background: var(--muted);
   pointer-events: none;
 }
 
@@ -151,15 +141,14 @@
   left: calc(50% - var(--art-width) * var(--model-scale) / 2);
   width: calc(var(--art-width) * var(--model-scale));
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
   padding-inline: 2px;
 }
 
 .modelName {
   font-size: 15px;
-  font-weight: 400;
   line-height: 1.4;
   letter-spacing: -0.025em;
 }
@@ -171,14 +160,12 @@
   width: 20px;
   height: 22px;
   flex: none;
-  color: #d4d4d4;
-  user-select: none;
+  color: var(--muted-foreground);
 }
 
 .logo svg {
   width: 100%;
   max-height: 100%;
-  -webkit-user-drag: none;
 }
 
 .logo svg path:not([fill="none"]) {
@@ -198,14 +185,14 @@
   align-items: center;
   gap: 9px;
   padding-block: 8px;
-  color: #e5e5e5;
+  color: var(--muted-foreground);
   font-size: 13px;
   white-space: nowrap;
   transition: color 180ms ease;
 }
 
 .link:hover {
-  color: #fff;
+  color: var(--foreground);
 }
 
 .link svg {
@@ -213,38 +200,42 @@
 }
 
 .link:hover svg {
-  transform: translate(2px, -2px);
+  transform: translateX(2px);
 }
 
 .link:focus-visible {
-  outline: 2px solid #d4d4d4;
+  outline: 2px solid var(--ring);
   outline-offset: 6px;
   border-radius: 6px;
 }
 
+/* Without the scroll-driven stage, the same pieces are a row to swipe. */
 @media (max-width: 900px), (prefers-reduced-motion: reduce) {
   .section {
+    --edge: max(20px, calc((100% - 1200px) / 2));
     height: auto;
-    padding: 80px 40px 100px;
+    padding-block: 40px 96px;
   }
 
   .stage {
     position: relative;
     height: auto;
     overflow: visible;
-    max-width: 1200px;
-    margin-inline: auto;
   }
 
   .intro {
     position: static;
-    margin-bottom: 48px;
+    margin: 0 var(--edge) 28px;
   }
 
   .viewport {
     position: relative;
     inset: auto;
-    overflow: visible;
+    overflow: auto hidden;
+    padding-inline: var(--edge);
+    scroll-padding-inline: var(--edge);
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
     cursor: auto;
     touch-action: auto;
   }
@@ -252,22 +243,22 @@
   .ribbon {
     position: relative;
     inset: auto;
-    width: 100%;
+    width: max-content;
     height: auto;
     translate: none;
     transform: none !important;
     will-change: auto;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 40px;
-    align-items: center;
+    display: flex;
+    gap: 16px;
   }
 
   .exhibit {
     position: relative;
-    width: 100%;
+    width: min(74vw, 340px);
     height: auto;
     transform: none !important;
+    scroll-snap-align: start;
+    pointer-events: auto;
   }
 
   .artwork {
@@ -282,26 +273,14 @@
   .caption {
     position: static;
     width: 100%;
-    margin-top: 18px;
+    margin-top: 14px;
     opacity: 1 !important;
   }
 
   .afterword {
     position: static;
     transform: none;
-    margin-top: 48px;
-    text-align: right;
-  }
-}
-
-@media (max-width: 600px) {
-  .section {
-    padding-inline: 24px;
-  }
-
-  .ribbon {
-    grid-template-columns: 1fr;
-    gap: 32px;
+    margin: 32px var(--edge) 0;
   }
 }
 
