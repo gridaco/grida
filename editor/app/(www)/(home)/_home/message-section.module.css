@@ -1,0 +1,54 @@
+.message {
+  padding-block: clamp(80px, 14svh, 160px) clamp(110px, 20svh, 220px);
+  overflow: clip;
+  background: #fafafa;
+  color: #181818;
+}
+/* Nothing moves here, on purpose. The page rests. */
+.message img {
+  display: block;
+  width: 100%;
+  max-width: 1440px;
+  height: auto;
+  margin-inline: auto;
+  padding-inline: 24px;
+}
+.words {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 48px;
+  max-width: 1280px;
+  margin: clamp(48px, 9svh, 100px) auto 0;
+  padding-inline: 40px;
+}
+.words h2 {
+  font-size: clamp(72px, 9.4vw, 136px);
+  font-weight: 500;
+  line-height: 0.95;
+  letter-spacing: -0.065em;
+}
+.words > div {
+  display: grid;
+  align-content: start;
+  gap: 1.1em;
+  max-width: 27em;
+  padding-top: 0.6em;
+  font-size: 20px;
+  line-height: 1.5;
+  letter-spacing: -0.015em;
+  text-wrap: pretty;
+}
+@media (max-width: 700px) {
+  .message img {
+    padding-inline: 10px;
+  }
+  .words {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+    padding-inline: 24px;
+  }
+  .words > div {
+    padding-top: 0;
+    font-size: 18px;
+  }
+}

@@ -8,12 +8,13 @@ import { BookOpenIcon, TerminalIcon } from "lucide-react";
 import { downloads } from "../../(downloads)/downloads/downloads";
 import { PrimaryDownloadButton } from "../../(downloads)/downloads/download-button";
 import { sitemap } from "@/www/data/sitemap";
-import { CanvasStory, HeroCanvas } from "./canvas-story";
-import FXSection from "./fx-section";
-import FXWorldSection from "./fx-world-section";
-import ModelsSection from "./models-section";
+import ReelSection from "./reel-section";
+import WrenSection from "./wren-section";
+import TomSection from "./tom-section";
+import WallSection from "./wall-section";
+import MessageSection from "./message-section";
 import OwnershipSection from "./ownership-section";
-import HomeMotion, { CreativeChapter, Reveal } from "./home-motion";
+import HomeMotion, { Reveal } from "./home-motion";
 import styles from "./home.module.css";
 
 const heroBrands = [
@@ -43,18 +44,16 @@ export default async function HomePage() {
   return (
     <HomeMotion>
       <main className={styles.home}>
-        <Header className={styles.header} />
-        <section className={styles.hero} aria-labelledby="home-heading">
-          <h1 id="home-heading">
-            Make room<span>for your ideas.</span>
-          </h1>
-          <p>Design, create, and explore on an open canvas.</p>
-          <PrimaryDownloadButton
-            {...downloadButtonProps}
-            className={styles.heroDownload}
-          />
-        </section>
-        <HeroCanvas />
+        <div className="dark" data-theme="dark">
+          <Header className={`text-foreground ${styles.header}`} />
+          <ReelSection>
+            <h1 id="home-heading">Directed by you.</h1>
+            <PrimaryDownloadButton
+              {...downloadButtonProps}
+              className="inline-flex h-12 items-center justify-center gap-2 rounded-full bg-white px-6 text-sm font-medium text-black hover:bg-white/90"
+            />
+          </ReelSection>
+        </div>
         <div className={styles.heroBrands}>
           <p className={styles.heroBrandsLabel}>Trusted by people at</p>
           <ul className={styles.heroBrandsLogos}>
@@ -96,12 +95,10 @@ export default async function HomePage() {
             ))}
           </ul>
         </div>
-        <CanvasStory />
-        <CreativeChapter>
-          <FXSection />
-          <FXWorldSection />
-          <ModelsSection />
-        </CreativeChapter>
+        <WrenSection />
+        <TomSection />
+        <WallSection />
+        <MessageSection />
         <OwnershipSection />
         <Reveal>
           <section

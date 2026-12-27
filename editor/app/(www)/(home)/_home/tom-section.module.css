@@ -1,0 +1,90 @@
+.stage {
+  position: relative;
+  height: min(100svh, 56.25vw);
+  min-height: 600px;
+  overflow: hidden;
+  background: #fdeaca;
+  color: #2c161d;
+}
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.finale {
+  position: absolute;
+  max-width: none;
+  opacity: 0;
+  pointer-events: none;
+}
+.stage[data-rolling] {
+  background: #0a0a0a;
+}
+.stage[data-rolling] .canvas {
+  visibility: hidden;
+}
+.stage[data-rolling] .finale {
+  opacity: 1;
+}
+/* The drawings pass through everywhere but here. */
+.title {
+  position: absolute;
+  bottom: 9%;
+  left: clamp(24px, 5vw, 88px);
+  font-size: clamp(52px, 7.6vw, 128px);
+  font-weight: 500;
+  line-height: 0.95;
+  letter-spacing: -0.065em;
+  opacity: var(--title, 0);
+  pointer-events: none;
+}
+.steps {
+  position: absolute;
+  bottom: 22px;
+  left: 50%;
+  display: flex;
+  padding-inline: 4px;
+  border-radius: 20px;
+  translate: -50% 0;
+  font-size: 14px;
+  transition:
+    color 0.4s,
+    background 0.4s;
+}
+.steps button {
+  height: 40px;
+  padding-inline: 14px;
+  opacity: 0.6;
+  transition: opacity 0.3s;
+}
+.steps button:first-child,
+.steps button:hover,
+.stage[data-step="sheet"] [data-go="sheet"],
+.stage[data-step="parts"] [data-go="parts"],
+.stage[data-step="poses"] [data-go="poses"],
+.stage[data-step="shot"] [data-go="shot"] {
+  opacity: 1;
+}
+.steps svg {
+  width: 13px;
+  fill: currentColor;
+}
+.stage[data-step="shot"] .steps {
+  background: #0a0a0a8c;
+  color: #fff;
+}
+.stage[data-playing] [data-icon="play"],
+.stage:not([data-playing]) [data-icon="pause"] {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  .stage {
+    height: 92svh;
+    max-height: 820px;
+  }
+  .title {
+    bottom: 92px;
+  }
+}
