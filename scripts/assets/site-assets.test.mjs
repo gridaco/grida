@@ -75,6 +75,29 @@ test("records nothing when visitors would not get the file", async () => {
   assert.ok(existsSync(local));
 });
 
+test("tries again when the file could not be taken out of the web app", async () => {
+  const before = JSON.parse(await readFile(assets.manifest, "utf8"));
+  await writeFile(assets.kept, "in the way");
+  await assert.rejects(assets.push("home/reel", local));
+  assert.deepEqual(await assets.read(), before);
+  assert.deepEqual(await assets.local(), [["home/reel", local]]);
+  await rm(assets.kept);
+  await assets.push("home/reel", local);
+  assert.equal(existsSync(local), false);
+  assert.equal(uploads, 1);
+});
+
+test("hosts a local file whose hash is already written down", async () => {
+  const { sha256, size } = await assets.push("home/reel", local);
+  await writeFile(local, "first cut");
+  await writeFile(
+    assets.manifest,
+    JSON.stringify({ "home/reel": { url: "/www/reel.mp4", sha256, size } })
+  );
+  const { url } = await assets.push("home/reel", local);
+  assert.ok(url.startsWith("https://assets.test/"));
+});
+
 test("check finds hosted files that are missing or changed", async () => {
   const { url } = await assets.push("home/reel", local);
   bucket.set(url, Buffer.from("other cut"));

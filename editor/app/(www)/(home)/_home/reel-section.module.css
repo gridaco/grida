@@ -348,6 +348,10 @@
 .reel[data-phase="film"] .chrome {
   pointer-events: none;
 }
+/* Nothing to tab to before it can be seen. */
+.reel:not([data-chrome]) .chrome {
+  visibility: hidden;
+}
 .reel[data-playing] [data-icon="play"],
 .reel:not([data-playing]) [data-icon="pause"] {
   display: none;

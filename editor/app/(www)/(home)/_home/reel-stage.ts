@@ -149,6 +149,7 @@ export class ReelStage {
     style.setProperty("--chrome", beat.chrome.toFixed(4));
     style.setProperty("--said", beat.said.toFixed(4));
     root.dataset.phase = beat.phase;
+    root.toggleAttribute("data-chrome", beat.chrome > 0);
     this.picture = {
       left: camera.x + this.preview.x * camera.scale,
       width: this.preview.width * camera.scale,
@@ -197,6 +198,11 @@ export class ReelStage {
     const frame = video.currentTime * ReelStory.FPS;
     stage.style.setProperty("--time", (frame / ReelStory.FRAMES).toFixed(5));
     time.textContent = ReelStory.timecode(frame);
+    // An older browser does not report its frames, so the playhead has to do.
+    if (!video.requestVideoFrameCallback) {
+      this.shown = Math.floor(frame);
+      this.aim();
+    }
     const shot = ReelStory.shotAt(frame);
     if (shot === this.shot) return;
     shots[this.shot]?.removeAttribute("data-current");

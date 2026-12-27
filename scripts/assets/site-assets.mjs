@@ -51,8 +51,9 @@ export class SiteAssets {
     const entries = await this.read();
     const bytes = await readFile(file);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
-    let entry = entries[name];
-    if (entry?.sha256 !== sha256) {
+    const before = entries[name];
+    let entry = before;
+    if (entry?.sha256 !== sha256 || entry.url.startsWith("/")) {
       const key = SiteAssets.key(name, file, sha256, this.now());
       const url = `${this.origin}/${key}`;
       entry = { url, sha256, size: bytes.length };
@@ -64,10 +65,19 @@ export class SiteAssets {
     // What counts is what a visitor gets, not what the upload reported.
     const problem = await this.problem(entry);
     if (problem) throw new Error(`${name}: ${problem}. Nothing was recorded.`);
-    entries[name] = entry;
-    await writeFile(this.manifest, `${JSON.stringify(entries, null, 2)}\n`);
-    await this.keep(file, entry);
+    await this.write({ ...entries, [name]: entry });
+    try {
+      await this.keep(file, entry);
+    } catch (error) {
+      // Still listed as it was, so that the next push tries again.
+      await this.write({ ...entries, [name]: before });
+      throw error;
+    }
     return entry;
+  }
+
+  async write(entries) {
+    await writeFile(this.manifest, `${JSON.stringify(entries, null, 2)}\n`);
   }
 
   /** Names whose files are still served by the web app itself. */

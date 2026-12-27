@@ -59,6 +59,7 @@ link should be first-party but isn't one of these, it is wrong.
 | `https://grida.co`                   | Main website (marketing / product root)                                                                                                                |
 | `https://grida.co/docs`              | Docs site (Docusaurus). `docs/<path>.md` → `https://grida.co/docs/<path>` (drop the `docs/` prefix and the extension)                                  |
 | `https://grida.co/_/<path>`          | Universal route — resolves to the tenant path `/:org/:project/...` at runtime                                                                          |
+| `https://assets.grida.co/www/…`      | Films and pictures on the website. Written by `scripts/assets`, never by hand; see its README                                                          |
 | `https://github.com/gridaco`         | The GitHub org                                                                                                                                         |
 | `https://github.com/gridaco/grida`   | This repo. File → `…/gridaco/grida/blob/main/<path>`; dir → `…/gridaco/grida/tree/main/<path>`                                                         |
 | `https://github.com/gridaco/nothing` | **The engine repo** (crates/, format/, engine docs/wg clusters, engine fixtures). File → `…/blob/main/<path>`; dir → `…/tree/main/<path>`; `main` only |

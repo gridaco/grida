@@ -21,9 +21,14 @@ export class WallStage {
 
   constructor(private readonly parts: WallStage.Parts) {
     this.wall = new WallCanvas(parts.canvas, parts.works, parts.film);
-    this.still.addEventListener("change", () => this.wake(), {
-      signal: this.controller.signal,
-    });
+    this.still.addEventListener(
+      "change",
+      () => {
+        this.wake();
+        this.draw();
+      },
+      { signal: this.controller.signal }
+    );
     this.observer = new ResizeObserver(() => {
       const { offsetWidth: width, offsetHeight: height } = parts.stage;
       this.wall.resize({ width, height });

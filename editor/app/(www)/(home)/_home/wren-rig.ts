@@ -30,6 +30,11 @@ const hat = (v: number, [a, b, c, d]: readonly number[]) =>
  * the sleeve's shape keys, then the sleeve skinned to the bones. Owns no DOM.
  */
 export class WrenRig {
+  /** How far her upper arm turns either way, in degrees. */
+  static readonly UPPER = [-165, 12] as const;
+  /** What it costs to stop a unit short, next to a degree of turning. */
+  private static readonly MISS = 2;
+
   constructor(readonly arm: WrenRig.Arm) {}
 
   /** Bones and shape keys for a pose, in the space of her chest. */
@@ -100,25 +105,37 @@ export class WrenRig {
       (above * above + d * d - lower * lower) / (2 * above * d)
     );
     const heading = Math.atan2(dy, dx);
+    const [least, most] = WrenRig.UPPER;
     const [a, b] = [1, -1].map((side) => {
-      const u = heading + side * inner;
+      const free = WrenRig.wrap(
+        ((heading + side * inner - upperRest) * 180) / Math.PI
+      );
+      const upper = Math.min(most, Math.max(least, free));
+      // The forearm is aimed from where the elbow really ends up.
+      const u = upperRest + (upper * Math.PI) / 180;
       const ex = above * Math.cos(u);
       const ey = above * Math.sin(u);
       const f = Math.atan2(
         d * Math.sin(heading) - ey,
         d * Math.cos(heading) - ex
       );
-      const degrees = 180 / Math.PI;
-      const upper = WrenRig.wrap((u - upperRest) * degrees);
+      const miss = Math.hypot(
+        ex + lower * Math.cos(f) - d * Math.cos(heading),
+        ey + lower * Math.sin(f) - d * Math.sin(heading)
+      );
       return {
         upper,
-        fore: ((((f - foreRest) * degrees) % 360) + 360) % 360,
-        // Her elbow hangs low, and does not flip without a good reason.
-        cost: Math.abs(upper + 40) + 0.6 * Math.abs(upper - from.upper),
+        fore: (((((f - foreRest) * 180) / Math.PI) % 360) + 360) % 360,
+        // Her elbow hangs low, and does not flip without a good reason: her
+        // shoulder may not turn far enough for one of the two to get there.
+        cost:
+          Math.abs(upper + 40) +
+          0.6 * Math.abs(upper - from.upper) +
+          WrenRig.MISS * miss,
       };
     });
     const { upper, fore } = a.cost <= b.cost ? a : b;
-    return { upper: Math.min(12, Math.max(-165, upper)), fore, near };
+    return { upper, fore, near };
   }
 
   /** Move points by the shape keys, then by the bones that hold them. */

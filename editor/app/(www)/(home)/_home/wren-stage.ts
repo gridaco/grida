@@ -13,6 +13,14 @@ const blend = (a: WrenRig.Pose, b: WrenRig.Pose, t: number): WrenRig.Pose => ({
   near: mix(a.near, b.near, t),
 });
 
+/** How far one press of an arrow key moves her hand. */
+const STEPS: Record<string, WrenRig.Point | undefined> = {
+  ArrowLeft: [-24, 0],
+  ArrowRight: [24, 0],
+  ArrowUp: [0, -24],
+  ArrowDown: [0, 24],
+};
+
 /** Plays Wren's scene, and hands her arm to whoever takes it. */
 export class WrenStage {
   private readonly controller = new AbortController();
@@ -22,6 +30,8 @@ export class WrenStage {
   /** Where a visitor has put her arm, and how far off centre they hold it. */
   private grip: { upper: number; fore: number; near: number } | null = null;
   private hold: WrenRig.Point | null = null;
+  /** Her arm was let go while the scene was paused, and stays where it is. */
+  private left = false;
   private wrist: WrenRig.Point = [0, 0];
   private mesh = 0;
   /** Her hand trails behind when it is shaken. */
@@ -40,6 +50,8 @@ export class WrenStage {
     });
     for (const event of ["pointerup", "pointercancel"])
       handle.addEventListener(event, () => this.release(), { signal });
+    handle.addEventListener("keydown", (event) => this.key(event), { signal });
+    handle.addEventListener("blur", () => this.release(), { signal });
     this.clock = new SceneClock(
       root,
       (seconds) => this.draw(seconds),
@@ -89,8 +101,10 @@ export class WrenStage {
     if (!this.wren.ready) return;
     const beat = WrenStory.at(seconds);
     const { grip, hold } = this;
+    if (this.clock.playing) this.left = false;
+    const kept = hold !== null || this.left;
     const lead = grip ?? { ...beat.lead, near: 0.12 };
-    const held = hold ? 1 : beat.held;
+    const held = kept ? 1 : beat.held;
     const film = this.wren.film(beat.frame);
     let frame = held > 0 ? WrenStory.drawing(lead.fore) : beat.frame;
     let { R: right, L: left } = film;
@@ -101,7 +115,7 @@ export class WrenStage {
       right = blend(film.R, reached, held);
       left = blend(film.L, at.L, held);
     }
-    if (grip && !hold && seconds < 0) {
+    if (grip && !kept && seconds < 0) {
       const from = WrenStory.drawing(grip.fore);
       const dropped = this.wren.film(from);
       const sulk = this.wren.film(WrenStory.SULK);
@@ -112,9 +126,11 @@ export class WrenStage {
     // A hand taken by a visitor brings the mesh with it, however far along it was.
     this.mesh = hold
       ? Math.min(1, this.mesh + 0.05)
-      : seconds < 0
-        ? Math.max(0, this.mesh - 0.04)
-        : beat.mesh;
+      : this.left
+        ? this.mesh
+        : seconds < 0
+          ? Math.max(0, this.mesh - 0.04)
+          : beat.mesh;
     const { wrist, keys } = this.wren.paint({
       frame,
       right,
@@ -131,7 +147,7 @@ export class WrenStage {
     const { style } = root;
     style.setProperty("--x", `${x.toFixed(1)}px`);
     style.setProperty("--y", `${y.toFixed(1)}px`);
-    style.setProperty("--ring", (hold ? 1 : beat.ring).toFixed(3));
+    style.setProperty("--ring", (kept ? 1 : beat.ring).toFixed(3));
     style.setProperty("--reach", beat.reach.toFixed(3));
     style.setProperty("--pointer", (grip ? 0 : beat.pointer).toFixed(3));
     for (const [name, slider] of Object.entries(sliders))
@@ -151,17 +167,43 @@ export class WrenStage {
     event.preventDefault();
     this.parts.handle.setPointerCapture(event.pointerId);
     const [x, y] = this.at(event);
-    this.hold = [this.wrist[0] - x, this.wrist[1] - y];
+    this.take([this.wrist[0] - x, this.wrist[1] - y], x);
+    this.drag(event);
+  }
+
+  /** Enter takes her hand and lets it go; the arrows move it in between. */
+  private key(event: KeyboardEvent) {
+    const { key } = event;
+    const step = STEPS[key];
+    const toggles = key === "Enter" || key === " ";
+    if (!this.wren.ready || !(toggles || (this.hold && step))) return;
+    event.preventDefault();
+    const [x, y] = this.wrist;
+    if (step) this.pull([x + step[0], y + step[1]], x + step[0]);
+    else if (event.repeat) return;
+    else if (this.hold) this.release();
+    else {
+      this.take([0, 0], x);
+      this.pull([x, y], x);
+    }
+  }
+
+  private take(hold: WrenRig.Point, x: number) {
+    this.hold = hold;
+    this.left = false;
     this.last = x;
     this.parts.root.toggleAttribute("data-held", true);
-    this.drag(event);
+    this.parts.handle.setAttribute("aria-pressed", "true");
   }
 
   private drag(event: PointerEvent) {
     if (!this.hold) return;
     const [x, y] = this.at(event);
+    this.pull([x + this.hold[0], y + this.hold[1]], x);
+  }
+
+  private pull(target: WrenRig.Point, x: number) {
     const from = this.grip ?? { upper: -40, fore: 150 };
-    const target: WrenRig.Point = [x + this.hold[0], y + this.hold[1]];
     // Twice, because moving the hand also moves the shoulder it hangs from.
     let grip = this.wren.reach(target, WrenStory.drawing(from.fore), from);
     grip = this.wren.reach(target, WrenStory.drawing(grip.fore), grip);
@@ -175,8 +217,10 @@ export class WrenStage {
     if (!this.hold || !this.grip) return;
     this.hold = null;
     this.parts.root.toggleAttribute("data-held", false);
+    this.parts.handle.setAttribute("aria-pressed", "false");
     // A paused scene leaves her arm where it was put.
-    if (this.clock.playing) this.clock.seek(WrenStory.after(this.grip.fore));
+    this.left = !this.clock.playing;
+    if (!this.left) this.clock.seek(WrenStory.after(this.grip.fore));
   }
 }
 

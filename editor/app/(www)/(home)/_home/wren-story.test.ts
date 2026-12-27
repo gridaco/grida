@@ -89,6 +89,13 @@ describe("Her skeleton", () => {
 describe("WrenRig", () => {
   const rig = new WrenRig(data.R);
   const pose = { lift: 0, wag: 0, hand: 0 };
+  const pull = (
+    point: WrenRig.Point,
+    from: { upper: number; fore: number }
+  ) => {
+    const grip = rig.reach(point, 0, from);
+    return { grip, ...rig.solve({ ...pose, ...grip }, still) };
+  };
 
   it("puts the wrist where it is asked to", () => {
     for (const point of [
@@ -105,6 +112,39 @@ describe("WrenRig", () => {
         1
       );
     }
+  });
+
+  it("bends her arm the other way when her shoulder stops short", () => {
+    // Taken from where she rests and pulled across her, as a visitor would.
+    const target = [370, 420] as const;
+    const cel = (fore: number) =>
+      data.frames[Math.round(WrenStory.drawing(fore) / 2)];
+    let grip = { upper: -21, fore: 114, near: 0 };
+    for (let pass = 0; pass < 2; pass++) {
+      const { chest, R } = cel(grip.fore);
+      grip = rig.reach(WrenRig.invert(chest, target), R[0], grip);
+    }
+    const { chest, shirt, R } = cel(grip.fore);
+    const { wrist } = rig.solve({ ...pose, lift: R[0], ...grip }, shirt);
+    const [x, y] = WrenRig.apply(chest, wrist);
+    expect(Math.hypot(x - target[0], y - target[1])).toBeLessThan(15);
+  });
+
+  it("keeps within her shoulder's limits and aims at what it cannot touch", () => {
+    const [least, most] = WrenRig.UPPER;
+    const { shoulder } = data.R;
+    for (let angle = 0; angle < 360; angle += 5)
+      for (const far of [60, 160, 260, 360]) {
+        const turn = (angle * Math.PI) / 180;
+        const x = shoulder[0] + far * Math.cos(turn);
+        const y = shoulder[1] + far * Math.sin(turn);
+        const { grip, wrist, elbow } = pull([x, y], { upper: -40, fore: 150 });
+        expect(grip.upper).toBeGreaterThanOrEqual(least);
+        expect(grip.upper).toBeLessThanOrEqual(most);
+        const aim = Math.atan2(y - elbow[1], x - elbow[0]);
+        const points = Math.atan2(wrist[1] - elbow[1], wrist[0] - elbow[0]);
+        expect(Math.cos(aim - points)).toBeGreaterThan(0.99);
+      }
   });
 
   it("stretches towards a point it cannot reach", () => {

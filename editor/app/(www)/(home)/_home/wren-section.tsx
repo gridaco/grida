@@ -17,7 +17,7 @@ const KEYS: { id: keyof WrenRig.Keys; label: string }[] = [
 export default function WrenSection() {
   const root = useRef<HTMLElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const handle = useRef<HTMLDivElement>(null);
+  const handle = useRef<HTMLButtonElement>(null);
   const stage = useRef<WrenStage>(null);
 
   useEffect(() => {
@@ -64,9 +64,15 @@ export default function WrenSection() {
           </div>
         ))}
       </div>
-      <div ref={handle} className={styles.handle} aria-hidden>
-        <MousePointer2Icon />
-      </div>
+      <button
+        ref={handle}
+        type="button"
+        className={styles.handle}
+        aria-pressed={false}
+        aria-label="Her hand. Press Enter to take it, the arrow keys to move it, and Enter again to let go"
+      >
+        <MousePointer2Icon aria-hidden />
+      </button>
       <button
         type="button"
         className={styles.pause}
