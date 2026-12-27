@@ -1,0 +1,262 @@
+{
+  "home/reel": {
+    "url": "https://assets.grida.co/www/2026-12/home/reel.84d71d034190.mp4",
+    "sha256": "84d71d034190af824107f5a482788d92c7ad6bbc423d78f84fda09ce730ecca9",
+    "size": 17179718
+  },
+  "home/reel-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/reel-small.3aa6b617f8e4.mp4",
+    "sha256": "3aa6b617f8e47ac1d319665e8e73182b4ea952c8b955b50fc46ef1692f5536aa",
+    "size": 10617524
+  },
+  "home/run": {
+    "url": "https://assets.grida.co/www/2026-12/home/run.ccc3d1c97c22.mp4",
+    "sha256": "ccc3d1c97c227442bfe9099243d3efd67c1b0974ed245cc101f2bf5deff58a7f",
+    "size": 1836319
+  },
+  "home/run-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/run-small.c023529e5e7c.mp4",
+    "sha256": "c023529e5e7cf92dde49669583d509e7dcc2989f4fdc9aeb25697fe312a73d3d",
+    "size": 496274
+  },
+  "home/works": {
+    "url": "https://assets.grida.co/www/2026-12/home/works.2452f2e0d37e.mp4",
+    "sha256": "2452f2e0d37ee831520fd759bc26fb4cef3a7ecf091f914eee81fc538fd047f2",
+    "size": 8715897
+  },
+  "home/works-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/works-small.fae4665d16a0.mp4",
+    "sha256": "fae4665d16a05185a97dae472adc63c86b9bc2b3b553ebe585d01c4d13db018a",
+    "size": 3565325
+  },
+  "home/center": {
+    "url": "https://assets.grida.co/www/2026-12/home/center.f366dafac856.mp4",
+    "sha256": "f366dafac8567f40d16a15ea55f45e5bd8ad4200ff62c85f601a859ac6b32d34",
+    "size": 4913848
+  },
+  "home/center-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/center-small.4f8ab03c13d0.mp4",
+    "sha256": "4f8ab03c13d0ae5743609fc284e74f410279d901a5e18f2a8e1a58b7b4cdcf2d",
+    "size": 1565091
+  },
+  "home/works-still": {
+    "url": "https://assets.grida.co/www/2026-12/home/works-still.549d7a5b0836.webp",
+    "sha256": "549d7a5b08363e5f310a6c81bac4d1776165d779fba912693f3de02fb95e80e3",
+    "size": 396290
+  },
+  "home/works-still-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/works-still-small.da9bbaa5bd48.webp",
+    "sha256": "da9bbaa5bd48e9a6c55158ed6f7d974c0dbef09386215d2e5eff957e31751dc7",
+    "size": 144026
+  },
+  "home/center-still": {
+    "url": "https://assets.grida.co/www/2026-12/home/center-still.f8facce691b2.webp",
+    "sha256": "f8facce691b21718b087c6d92140333a96ba2750f1bbe65e3f11030e84b4e233",
+    "size": 188326
+  },
+  "home/center-still-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/center-still-small.623f29b83049.webp",
+    "sha256": "623f29b830499d02ff5a37997eac352321a2cf78dbdde1769afb8cf99cfab7b1",
+    "size": 61840
+  },
+  "home/layer-curtain": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-curtain.0cad67e405c6.webp",
+    "sha256": "0cad67e405c64cce620cc5483b41fa3a7c7e5a11384550271fadc99102ec62d0",
+    "size": 12808
+  },
+  "home/layer-curtain-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-curtain-small.81f02d6d1159.webp",
+    "sha256": "81f02d6d1159e547a8f6e5467fc31271dc340526b71708aeeaab95d90b6f8acb",
+    "size": 4640
+  },
+  "home/layer-lamp": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-lamp.f30cbdc6f642.webp",
+    "sha256": "f30cbdc6f642a1d1a9ae91e86ba50b2151d449be6815dd2723bea55b241a97bd",
+    "size": 17530
+  },
+  "home/layer-lamp-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-lamp-small.f20f6d29fe7d.webp",
+    "sha256": "f20f6d29fe7d4c336e8dc0ce549d61534c807a964138aa7443c69816e5657900",
+    "size": 5190
+  },
+  "home/layer-wing": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-wing.2a362e7e2e2f.webp",
+    "sha256": "2a362e7e2e2f4150f14a676aa11e70974a5c045ada5ee8acddb85ec503c96f60",
+    "size": 131586
+  },
+  "home/layer-wing-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-wing-small.b140b2e588cc.webp",
+    "sha256": "b140b2e588ccd2dc04e1956745a9a7504d7f35b4920b77123d8eedb3b1f5d1e2",
+    "size": 35582
+  },
+  "home/layer-light": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-light.b0a709d1ed9f.webp",
+    "sha256": "b0a709d1ed9f2dccf35c801d725bda63f19c1217a99b104f5004501ee94cfc02",
+    "size": 149338
+  },
+  "home/layer-light-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-light-small.810d58362377.webp",
+    "sha256": "810d583623777dc6ab583589822606f27bc0fe1616569e92ec0205c3d806824a",
+    "size": 34276
+  },
+  "home/layer-arm": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-arm.6cbe8da3f0ce.webp",
+    "sha256": "6cbe8da3f0ce6775043fd0efec5d75d21c0033516f53ffda7b1e7aa6aaf540f1",
+    "size": 11350
+  },
+  "home/layer-arm-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-arm-small.101f55046e23.webp",
+    "sha256": "101f55046e23ae752879ad83a415ae5c41d43749d3a936264b69c548c8b0aa0d",
+    "size": 5500
+  },
+  "home/layer-body": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-body.d1fc4f6a65cf.webp",
+    "sha256": "d1fc4f6a65cf0c158a855832436634a293d17934f5a98c8ef1d6d78290698449",
+    "size": 11186
+  },
+  "home/layer-body-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-body-small.31649e17cbbe.webp",
+    "sha256": "31649e17cbbe9ef2ca4d395aae0a6cec019568a2f4e4819b9266f0a645cc4a71",
+    "size": 5312
+  },
+  "home/layer-head": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-head.3aeb1d14071c.webp",
+    "sha256": "3aeb1d14071c029cd2105b7661f2e8a94ba06915a28fb1f4f93d7cfe8353dd4f",
+    "size": 6678
+  },
+  "home/layer-head-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-head-small.5a955b6518dc.webp",
+    "sha256": "5a955b6518dc3528e0ede25a18113cd4493f5c894ad83e88f669b05860e56c1a",
+    "size": 3222
+  },
+  "home/layer-trumpet": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-trumpet.d2f1a1329eb5.webp",
+    "sha256": "d2f1a1329eb599c2eeec2791d86c04979af504f02e0d476b16e7cda7f3aab4d8",
+    "size": 38580
+  },
+  "home/layer-trumpet-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-trumpet-small.666060d55fb8.webp",
+    "sha256": "666060d55fb8d09e51cda7f00d6823284a0d3c8cb72d7f2d3f7ffdb17d119379",
+    "size": 18156
+  },
+  "home/layer-hands": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-hands.5550150137ff.webp",
+    "sha256": "5550150137ff533eda9bf12cc1cede28fa5f4f7f61eabbee32179eb97430d02a",
+    "size": 20746
+  },
+  "home/layer-hands-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/layer-hands-small.10d007dd244f.webp",
+    "sha256": "10d007dd244fb17ef1e4f92f8770a06986023f4aedb22a588f3a5d585481f5aa",
+    "size": 9904
+  },
+  "home/again": {
+    "url": "https://assets.grida.co/www/2026-12/home/again.76fd835451f9.webp",
+    "sha256": "76fd835451f9cfd4beceb99694fae52fa982c68ddd36506da8c94383b207bf29",
+    "size": 214354
+  },
+  "home/again-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/again-small.e5bd338e77ec.webp",
+    "sha256": "e5bd338e77ec0de4dbe37a39ef0e699658291dd700a8d4171691a5b8deafa924",
+    "size": 77232
+  },
+  "home/again-tall": {
+    "url": "https://assets.grida.co/www/2026-12/home/again-tall.5028b30e81cb.webp",
+    "sha256": "5028b30e81cbd6a10c715dbed6acd7e282cdfcf762a58f56ab83ef317ef79ad1",
+    "size": 112046
+  },
+  "home/tom-turn": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-turn.91ecfd589b64.webp",
+    "sha256": "91ecfd589b64d580cdb8a245139c96ef5b4f4e3fd60229c6d2ee0aab3b3abc76",
+    "size": 404230
+  },
+  "home/tom-turn-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-turn-small.86c684e33ddd.webp",
+    "sha256": "86c684e33dddb65e8405733fbe1d2085d6297cfdbd0eee21bf3bc869b87f90d9",
+    "size": 332362
+  },
+  "home/tom-near": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-near.cd5228f2388e.webp",
+    "sha256": "cd5228f2388e1972de20d5ea8b66205842337e76bac922fb710e2106580096f4",
+    "size": 328602
+  },
+  "home/tom-near-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-near-small.b991aec78f69.webp",
+    "sha256": "b991aec78f69266f31ad4c670f87fcdc4da46cb4f6173cf502b8021aba517392",
+    "size": 246668
+  },
+  "home/tom-stand": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-stand.5972dccd18e0.webp",
+    "sha256": "5972dccd18e0f63d3ed1bd4aba11115be522d1b1894a04a51cf51c084c9b6571",
+    "size": 166440
+  },
+  "home/tom-stand-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-stand-small.62b0efddabac.webp",
+    "sha256": "62b0efddabac8352185b4ac298a67d8f1dc03a3f3fbe154efc2d72e211f1c9e8",
+    "size": 150744
+  },
+  "home/tom-land": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-land.8a7010373958.webp",
+    "sha256": "8a701037395832a42ff15b55ea9fb1f41bdd28f00896e79f6e02782938f7e068",
+    "size": 399480
+  },
+  "home/tom-land-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-land-small.20f33e173fbb.webp",
+    "sha256": "20f33e173fbbdb8ab98b722af492bb058992b3819737f21edd983c815364544b",
+    "size": 288958
+  },
+  "home/tom-run": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-run.f6b588cf5177.webp",
+    "sha256": "f6b588cf517748bfe598c7289c52e7e3a2ab80cbb7ba645be0e0bb50fe6cf0c5",
+    "size": 372860
+  },
+  "home/tom-run-small": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-run-small.7b2d81e07996.webp",
+    "sha256": "7b2d81e079965b635c0d35b0b6d8b41111125da58eda7c592689979eaae0d435",
+    "size": 294192
+  },
+  "home/tom-paper": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-paper.abcb1c6b5252.webp",
+    "sha256": "abcb1c6b5252d5b01ed8d17c990b4c2ef5e93af31d8c91fc44fbe3d9b66e6ff1",
+    "size": 6388
+  },
+  "home/tom-parts": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-parts.b91b66341fd8.webp",
+    "sha256": "b91b66341fd810fbfcf868ac22d988c253b005bf07155c868735f4850387c7d7",
+    "size": 60630
+  },
+  "home/tom-set-sky": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-set-sky.58ef8d51fd43.webp",
+    "sha256": "58ef8d51fd43b0bfcec2b7884f4ad83bbe0808509f13e212de6c8897fcaa31d2",
+    "size": 46666
+  },
+  "home/tom-set-city": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-set-city.407f85eaf3ac.webp",
+    "sha256": "407f85eaf3acb57058101e782007e80d1cbb099f45ac869b59d8bd16bda8b810",
+    "size": 23900
+  },
+  "home/tom-set-blocks": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-set-blocks.91e06699f647.webp",
+    "sha256": "91e06699f647f729c3bf3d4affb9d621e74ef50b1e46c06157cf215993e6bf62",
+    "size": 24628
+  },
+  "home/tom-set-moon": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-set-moon.3cf74b6009a3.webp",
+    "sha256": "3cf74b6009a3eb27e4792863e723f682636a88824d50e6907f98597f094ae820",
+    "size": 97606
+  },
+  "home/tom-set-roofs": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-set-roofs.5d92135bfdd5.webp",
+    "sha256": "5d92135bfdd5f75bf16704a1d873bca0d85f2d790fd6f310a5112919d14a3e84",
+    "size": 36022
+  },
+  "home/tom-set-wire": {
+    "url": "https://assets.grida.co/www/2026-12/home/tom-set-wire.33f2c74a5fa7.webp",
+    "sha256": "33f2c74a5fa76096e60c1ea13a7d8273b757c9fe4bbf2f5f0e018c39e44fb7af",
+    "size": 17574
+  },
+  "gateway/coast": {
+    "url": "https://assets.grida.co/www/2026-12/gateway/coast.cd84af0735b5.mp4",
+    "sha256": "cd84af0735b5193f261927e579082807d6e6a5a907f529e8c73bc9f268fc902b",
+    "size": 1999432
+  }
+}
