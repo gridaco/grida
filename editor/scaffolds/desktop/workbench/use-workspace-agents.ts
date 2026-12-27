@@ -10,6 +10,7 @@ import type {
 } from "@/lib/agent-chat/acp-contract";
 import { WorkspaceMention } from "@/kits/composer/workspace-mention";
 import type { AgentPaneProps } from "./agent-pane";
+import { useAgentPreference } from "../shared/agent-preference";
 import { handoffChat } from "./chat-workbench-handoff";
 import type { ChatAgent, OtherChat } from "./chat-agents";
 
@@ -23,6 +24,12 @@ type Listing = Partial<Pick<ChatNavigation, "index" | "listGrida">>;
 /** Metadata refreshes never attach to a conversation. A newer navigation or
  * unmount wins over an in-flight history request. */
 function useAgentHistory(placement: Listing | undefined) {
+  const preference = useAgentPreference();
+  // The store retains the last successful snapshot across a failed refresh.
+  // While the first read is unavailable keep saved chats usable.
+  const preferenceError = !preference.agents.length
+    ? preference.error
+    : undefined;
   const [route, setRoute] = useState<Route>();
   const [nativeChats, setNativeChats] = useState<OtherChat[]>([]);
   const [error, setError] = useState(false);
@@ -181,15 +188,29 @@ function useAgentHistory(placement: Listing | undefined) {
     others,
     refresh,
     changing,
+    newChatBlocked: !preference.ready || !!preferenceError,
+    preferred:
+      preference.enabled && preference.ready && !preferenceError
+        ? preference.agent
+        : undefined,
     setRoute,
     archives,
-    historyError,
+    historyError: preferenceError ?? historyError,
   };
 }
 
 export function useDetachedAgents(navigation: ChatNavigation | undefined) {
-  const { route, navigate, others, refresh, changing, archives, historyError } =
-    useAgentHistory(navigation);
+  const {
+    route,
+    navigate,
+    others,
+    refresh,
+    newChatBlocked,
+    preferred,
+    changing,
+    archives,
+    historyError,
+  } = useAgentHistory(navigation);
   const open = useCallback(
     (
       agent: ChatAgent,
@@ -212,13 +233,25 @@ export function useDetachedAgents(navigation: ChatNavigation | undefined) {
             hosted: false,
             others,
             refresh,
+            newChatBlocked,
+            preferred,
             changing,
             open,
             archives,
             historyError,
           }
         : null,
-    [route, others, refresh, changing, open, archives, historyError]
+    [
+      route,
+      others,
+      refresh,
+      newChatBlocked,
+      preferred,
+      changing,
+      open,
+      archives,
+      historyError,
+    ]
   );
 }
 
@@ -238,6 +271,8 @@ export function useWorkspaceAgents(
     navigate,
     others,
     refresh,
+    newChatBlocked,
+    preferred,
     changing,
     setRoute,
     archives,
@@ -277,8 +312,26 @@ export function useWorkspaceAgents(
   useEffect(() => {
     if (!request || !showMainChat || !chatId || changing) return;
     setRequest(undefined);
+    // A concurrent index refresh may already have observed the handoff.
+    // Reopen the pop-out without asking Main to move the same chat twice.
+    const grida = request.agent === "grida";
+    if (route && route.index.grida === grida) {
+      if (
+        grida
+          ? route.session === request.id
+          : route.index.agent === request.agent &&
+            (!request.id || request.id === chatId)
+      ) {
+        const detach = {
+          agent: request.agent,
+          id: grida ? request.id : chatId,
+        };
+        setRoute((current) => current && { ...current, detach });
+      }
+      return;
+    }
     open(request.agent, request.id, request.from, { detached: true });
-  }, [request, chatId, showMainChat, changing, open]);
+  }, [request, chatId, showMainChat, changing, open, route, setRoute]);
   // Restore the detached placement only after the new controller is ready.
   // A failed or cancelled open leaves a fully usable chat in the workspace.
   const finishDetach = useCallback(
@@ -286,6 +339,18 @@ export function useWorkspaceAgents(
     [setRoute]
   );
   const detach = route?.detach;
+  // Only the visible window may apply a preference to an empty draft.
+  // Main publishes the return before delivering the popup's destination.
+  // Keep the preference it handled across that intervening workspace mount.
+  const [detachedAgent, setDetachedAgent] = useState<ChatAgent>();
+  useEffect(() => {
+    if (!showMainChat || request || detach) setDetachedAgent(preferred);
+    else if (detachedAgent !== preferred) setDetachedAgent(undefined);
+  }, [showMainChat, request, detach, preferred, detachedAgent]);
+  const returning =
+    !showMainChat ||
+    !!request ||
+    (!!detachedAgent && detachedAgent === preferred);
   useEffect(() => {
     if (!detach) return;
     const timer = window.setTimeout(finishDetach, 15000);
@@ -298,6 +363,9 @@ export function useWorkspaceAgents(
         hosted: false,
         others,
         refresh,
+        newChatBlocked,
+        preferred,
+        returning,
         changing,
         open,
         archives,
@@ -310,6 +378,9 @@ export function useWorkspaceAgents(
       route,
       others,
       refresh,
+      newChatBlocked,
+      preferred,
+      returning,
       changing,
       open,
       finishDetach,

@@ -68,6 +68,7 @@ import { DesktopPageShell } from "@/scaffolds/desktop/chrome/page-shell";
 import { DesktopMediaTool } from "@/scaffolds/desktop/tools/media-tool-registry";
 import * as chatgptSubscription from "@/lib/desktop/chatgpt-subscription";
 import { useChatGptSubscription } from "@/lib/desktop/chatgpt-subscription-react";
+import { AgentSettings } from "./agent-settings";
 import { PersonalizationSettings } from "./personalization-settings";
 import { ConfigurationSettings } from "./configuration-settings";
 import { HooksSettings } from "./hooks-settings";
@@ -126,6 +127,9 @@ export default function DesktopSettingsPage() {
             api={bridge?.personalization}
             legacyPredictions={bridge?.composerPredictions}
           />
+        </TabsContent>
+        <TabsContent value="agents" className="m-0">
+          <AgentSettings />
         </TabsContent>
         <TabsContent value="browser" className="m-0">
           <BrowserSettings />

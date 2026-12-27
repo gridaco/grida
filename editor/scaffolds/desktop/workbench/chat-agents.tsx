@@ -1,6 +1,6 @@
 "use client";
 import { createContext, useContext, useEffect, useRef } from "react";
-import type { AcpIndex } from "@/lib/agent-chat/acp-contract";
+import type { AcpAgent, AcpIndex } from "@/lib/agent-chat/acp-contract";
 import type { ChatAgent } from "../shared/composer-agent";
 export { names, AgentMark, type ChatAgent } from "../shared/composer-agent";
 
@@ -16,6 +16,9 @@ export type OtherChat = {
 type Host = {
   index: AcpIndex;
   changing: boolean;
+  preferred?: ChatAgent;
+  newChatBlocked?: boolean;
+  returning?: boolean;
   hosted?: boolean;
   newGrida?: boolean;
   detach?: { agent: ChatAgent; id: string | null };
@@ -33,6 +36,47 @@ type Host = {
 };
 export const ChatAgents = createContext<Host | null>(null);
 export const useChatAgents = () => useContext(ChatAgents);
+
+type DraftStatus = "pending" | "empty" | "owned";
+/** Apply the preference once at startup and once per actual change. A
+ * preference change during editing never takes effect later on draft clear. */
+export function usePreferredDraft(
+  owner: ChatAgent | undefined,
+  inspect: () => DraftStatus | Promise<DraftStatus>,
+  local?: { id: string; select: (agent: AcpAgent) => void }
+) {
+  const host = useChatAgents();
+  const handled = useRef<ChatAgent>(undefined);
+  useEffect(() => {
+    const next = host?.preferred;
+    if (!next || !host || !owner || host.changing || next === handled.current)
+      return;
+    const settle = (status: DraftStatus) => {
+      if (status === "pending") return;
+      handled.current = next;
+      if (status === "empty") {
+        if (local && next !== "grida") local.select(next);
+        else host.open(next, null, local?.id);
+      }
+    };
+    const status =
+      next !== owner && !host.detach && !host.returning ? inspect() : "owned";
+    if (typeof status === "string") return settle(status);
+    let current = true;
+    void status.then(
+      (result) => {
+        if (current) settle(result);
+      },
+      () => {
+        if (current) settle("owned");
+      }
+    );
+    return () => {
+      current = false;
+    };
+  }, [host, owner, inspect, local]);
+}
+
 /** Consume a window request once, and only for the intended chat. */
 export function useRestoreChatWindow(
   agent: ChatAgent | undefined,

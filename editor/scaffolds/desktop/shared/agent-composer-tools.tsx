@@ -1,6 +1,5 @@
 "use client";
 
-import { AgentPicker } from "./composer-agent";
 import { useState, type ComponentProps } from "react";
 import type { NativeChatPermissionMode } from "@grida/desktop-bridge";
 import {
@@ -122,7 +121,6 @@ export function AgentComposerTools({
               : "Add files or choose a mode"
         }
       />
-      <AgentPicker />
       {access === null || access?.hidden ? null : access?.loading ? (
         <ComposerControlSkeleton kind="access" />
       ) : (

@@ -113,6 +113,15 @@ export function useChatDirectory({
               return source.listChats?.(cursor, archived);
             },
             select(id) {
+              const next = host.preferred;
+              if (
+                id === null &&
+                next &&
+                host.index.grida !== (next === "grida")
+              ) {
+                host.open(next, null, activeLocalChat);
+                return;
+              }
               const entry = id === null ? undefined : other.get(id);
               if (!entry) source.select(id);
               else if (host.index.grida === (entry.agent === "grida"))
@@ -191,6 +200,7 @@ export function useChatDirectory({
     activityFor,
     entryFor: (id: string) => other.get(id),
     changing: host?.changing,
+    newChatBlocked: host?.newChatBlocked,
     archives,
     browsingArchive,
     setBrowsingArchive,

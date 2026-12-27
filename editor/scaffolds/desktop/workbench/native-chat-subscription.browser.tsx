@@ -16,7 +16,11 @@ import type {
   NativeChatTurnCapabilities,
 } from "@grida/desktop-bridge";
 import { __unsafe_reset_for_tests as resetSubscription } from "@/lib/desktop/chatgpt-subscription";
-import type { AcpHomeBridge } from "@/lib/agent-chat/acp-contract";
+import type {
+  AcpHomeBridge,
+  AgentPreferencesBridge,
+  ChatAgent,
+} from "@/lib/agent-chat/acp-contract";
 import DesktopHomePage from "../home/home-page";
 import { NativeAgentPane } from "./native-agent-pane";
 import { ChatAgents } from "./chat-agents";
@@ -985,7 +989,29 @@ it("keeps the Grida model available without agent pickers after a request", asyn
   ).toBeNull();
 });
 
-function localHomeBridge() {
+function localHomeBridge(initial: ChatAgent = "grida", missing?: ChatAgent) {
+  let selected = initial;
+  const listeners = new Set<() => void>();
+  const open = vi.fn<AgentPreferencesBridge["open"]>(async () => {});
+  vi.stubGlobal("gridaAgentPreferences", {
+    get: async () => ({
+      agent: selected,
+      agents: (["grida", "claude", "codex"] as const).map((agent) => ({
+        agent,
+        available: agent !== missing,
+      })),
+    }),
+    set: async (agent) => {
+      selected = agent;
+      listeners.forEach((listener) => listener());
+    },
+    onChange: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    open,
+  } satisfies AgentPreferencesBridge);
+
   const preview = vi.fn<AcpHomeBridge["preview"]>(
     async (_workspace, agent) => ({
       models: {
@@ -1021,32 +1047,22 @@ function localHomeBridge() {
   ]);
   const start = vi.fn<AcpHomeBridge["start"]>(async () => {});
   vi.stubGlobal("gridaLocalAgents", {
-    agents: async () => [
-      { agent: "claude", available: true },
-      { agent: "codex", available: true },
-    ],
     preview,
     pickFiles,
     start,
     preferGrida: async () => {},
   } satisfies AcpHomeBridge);
-  return { preview, pickFiles, start };
+  return { preview, pickFiles, start, open };
 }
 
 async function expectHomeAgent(name: string) {
   const home = page.getByTestId("desktop-welcome");
   const input = home.getByRole("textbox");
-  const trigger = page.getByRole("button", {
-    name: "Choose agent",
-    exact: true,
-  });
-  await expect.element(trigger).toHaveAttribute("aria-description", name);
-  const composer = input.element().closest("[data-composer-menu-anchor]");
-  expect(composer?.contains(trigger.element())).toBe(true);
-  expect(document.querySelectorAll('[aria-label="Choose agent"]')).toHaveLength(
-    1
-  );
-  expect(document.querySelector('[aria-label="Change agent"]')).toBeNull();
+  expect(
+    document.querySelector(
+      '[aria-label="Choose agent"],[aria-label="Change agent"]'
+    )
+  ).toBeNull();
   await expect
     .element(
       home.getByRole("heading", { level: 1, name: /What would you like to do/ })
@@ -1059,12 +1075,53 @@ async function expectHomeAgent(name: string) {
 }
 
 async function chooseHomeAgent(name: string) {
-  await click("Choose agent");
-  await page.getByRole("menuitem", { name, exact: true }).click();
-  const input = await expectHomeAgent(name);
-  await expect.element(input).toHaveFocus();
-  return input;
+  // Emulate a save in the separate Settings window.
+  const before = page
+    .getByTestId("desktop-welcome")
+    .getByRole("textbox")
+    .element();
+  const api = (
+    window as Window & { gridaAgentPreferences?: AgentPreferencesBridge }
+  ).gridaAgentPreferences;
+  if (!api?.set) throw Error("Missing preference fixture");
+  await api.set(name.toLowerCase() as ChatAgent);
+  await expect.poll(() => before.isConnected).toBe(false);
+  return expectHomeAgent(name);
 }
+
+it.each(["grida", "claude", "codex"] as const)(
+  "starts Home with the saved %s default and links directly to Agent settings",
+  async (agent) => {
+    const { open, preview, start } = localHomeBridge(agent);
+    await mountComposer(fixture({ start: "ready" }), true);
+    const input = await expectHomeAgent(agent);
+    const model = page.getByRole("combobox", { name: "Model connection" });
+    await expect
+      .element(model)
+      .toHaveTextContent(agent === "grida" ? "GPT-6.2 Sol" : "Preferred model");
+    await model.click();
+    await click("Agent settings…");
+    await expect.poll(() => open.mock.calls.length).toBe(1);
+    expect(preview.mock.calls).toEqual(
+      agent === "grida" ? [] : [["fixture-workspace", agent]]
+    );
+    await expect.element(input).toHaveTextContent(draft);
+    expect(start).not.toHaveBeenCalled();
+  }
+);
+
+it("keeps an unavailable agent selected and offers a way back to Settings", async () => {
+  const { open, preview, start } = localHomeBridge("claude", "claude");
+  await mountComposer(fixture({ start: "ready" }), true);
+  const model = page.getByRole("combobox", { name: "Model connection" });
+  await expect.element(model).toHaveTextContent("Claude");
+  await expect.element(send).toBeDisabled();
+  await model.click();
+  await click("Agent settings…");
+  expect(open).toHaveBeenCalledOnce();
+  expect(preview).not.toHaveBeenCalled();
+  expect(start).not.toHaveBeenCalled();
+});
 
 it("opens a local chat from Home with its own draft, model, plan and project files", async () => {
   const f = fixture({ start: "ready" });
@@ -1072,11 +1129,6 @@ it("opens a local chat from Home with its own draft, model, plan and project fil
   const grida = await mountComposer(f, true);
   await expectHomeAgent("Grida");
   const position = grida.getBoundingClientRect();
-  const picker = page.getByRole("button", {
-    name: "Choose agent",
-    exact: true,
-  });
-  const bounds = picker.element().getBoundingClientRect();
   const input = await chooseHomeAgent("Claude");
   await expect.element(input).toHaveTextContent("");
   expect(input.element().getBoundingClientRect().top).toBeCloseTo(position.top);
@@ -1085,9 +1137,6 @@ it("opens a local chat from Home with its own draft, model, plan and project fil
     .toEqual([["fixture-workspace", "claude"]]);
   const model = page.getByRole("combobox", { name: "Model connection" });
   await expect.element(model).toHaveTextContent("Preferred model");
-  expect(picker.element().getBoundingClientRect().toJSON()).toEqual(
-    bounds.toJSON()
-  );
   await model.click();
   await page.getByRole("option", { name: /Alternate model/ }).click();
   await input.fill("Review these");

@@ -1,6 +1,11 @@
 // GRIDA-SEC-004 — scope chat history and navigation to the current project window.
 import { contextBridge, ipcRenderer } from "electron";
-import type { AcpBridge, AcpView, ChatNavigation } from "../src/acp-contract";
+import type {
+  AcpBridge,
+  AcpView,
+  AgentPreferencesBridge,
+  ChatNavigation,
+} from "../src/acp-contract";
 import { composerVoiceBridge } from "../src/bridge/composer-voice";
 import { IPC_CHANNELS } from "../src/bridge/contract";
 import { isBundledRendererUrl } from "../src/main/bundled-renderer-origin";
@@ -11,6 +16,32 @@ function listen<T>(channel: string, callback: (value: T) => void) {
   return () => {
     ipcRenderer.removeListener(channel, listener);
   };
+}
+
+/** Settings and onboarding can choose a default. Chat windows can only
+ * read it and ask Main to open the fixed Agents settings page. */
+export function exposeAgentPreferences() {
+  const url = new URL(location.href);
+  if (!process.isMainFrame || !isBundledRendererUrl(url)) return;
+  const writable =
+    url.pathname === "/desktop/settings" ||
+    url.pathname === "/desktop/onboarding";
+  if (
+    !writable &&
+    !["/desktop", "/desktop/welcome", "/desktop/workspace"].includes(
+      url.pathname
+    )
+  )
+    return;
+  const api: AgentPreferencesBridge = {
+    get: () => ipcRenderer.invoke("acp:preferences:get"),
+    ...(writable && {
+      set: (agent) => ipcRenderer.invoke("acp:preferences:set", agent),
+    }),
+    onChange: (listener) => listen("acp:preferences:changed", listener),
+    open: () => ipcRenderer.invoke("acp:preferences:open"),
+  };
+  contextBridge.exposeInMainWorld("gridaAgentPreferences", api);
 }
 
 function navigation(): ChatNavigation {

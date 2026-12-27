@@ -2,7 +2,11 @@
 import type { NativeChatWindowState } from "@grida/desktop-bridge";
 import { afterEach, expect, it, vi } from "vitest";
 import { IPC_CHANNELS } from "../src/bridge/contract";
-import { exposeChat, exposeNativeNavigation } from "./acp-bridge-preload";
+import {
+  exposeAgentPreferences,
+  exposeChat,
+  exposeNativeNavigation,
+} from "./acp-bridge-preload";
 import type { AcpBridge } from "../src/acp-contract";
 
 type Wire = (
@@ -30,6 +34,35 @@ function route(href: string, mainFrame = true) {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it("limits writing the agent preference to Settings and onboarding", () => {
+  for (const href of [
+    "https://desktop/desktop/settings#agents",
+    "grida-app://desktop/desktop/file",
+    "grida-app://desktop/desktop/auth/sign-in",
+  ]) {
+    route(href);
+    exposeAgentPreferences();
+  }
+  route(base + id, false);
+  exposeAgentPreferences();
+  expect(expose).not.toHaveBeenCalled();
+  for (const href of [
+    base + id,
+    windowUrl,
+    "grida-app://desktop/desktop/welcome",
+  ]) {
+    route(href);
+    exposeAgentPreferences();
+    expect(expose.mock.calls.at(-1)?.[0]).toBe("gridaAgentPreferences");
+    expect(expose.mock.calls.at(-1)?.[1]).not.toHaveProperty("set");
+  }
+  for (const page of ["settings", "settings#agents", "onboarding"]) {
+    route("grida-app://desktop/desktop/" + page);
+    exposeAgentPreferences();
+    expect(expose.mock.calls.at(-1)?.[1]).toHaveProperty("set");
+  }
 });
 
 it("exposes only chat controls to the exact dedicated main frame", () => {

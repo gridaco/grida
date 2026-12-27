@@ -1,10 +1,17 @@
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import type { AcpBridge, AcpView } from "@/lib/agent-chat/acp-contract";
+import type {
+  AcpBridge,
+  AcpHandoff,
+  AcpIndex,
+  AcpView,
+  ChatDestination,
+  ChatNavigation,
+} from "@/lib/agent-chat/acp-contract";
 import { AcpChatPane } from "./acp-chat-pane";
-import { ChatAgents } from "./chat-agents";
-import { useWorkspaceAgents } from "./use-workspace-agents";
+import { ChatAgents, type ChatAgent, names } from "./chat-agents";
+import { useDetachedAgents, useWorkspaceAgents } from "./use-workspace-agents";
 import { GridaAgentPane, type AgentPaneProps } from "./agent-pane";
 import {
   DESKTOP_BRIDGE_PROTOCOL,
@@ -81,28 +88,34 @@ function projectBridge() {
   return { workspace, native };
 }
 
-const picker = button("Choose agent");
-const headingPicker = button("Change agent");
+const heading = page.getByRole("heading", { level: 2 });
 
-async function expectProjectPickers(name: string, wide: boolean) {
-  for (const control of [picker, headingPicker]) {
-    await expect.element(control).toHaveAttribute("aria-description", name);
-    await expect.element(control).toBeEnabled();
+async function expectProjectIdentity(name: string) {
+  await expect.element(heading).toHaveTextContent(name);
+  await expect.element(input).toBeVisible();
+  for (const label of ["Choose agent", "Change agent"]) {
+    await expect.element(button(label)).not.toBeInTheDocument();
   }
-  expect(document.querySelectorAll('[aria-label="Choose agent"]')).toHaveLength(
-    1
-  );
-  expect(document.querySelectorAll('[aria-label="Change agent"]')).toHaveLength(
-    1
-  );
-  expect(
-    headingPicker.element().closest("h2")?.getAttribute("aria-label")
-  ).toBe(name);
-  const composer = input.element().closest("[data-composer-menu-anchor]");
-  expect(composer?.contains(picker.element())).toBe(true);
-  const trigger = picker.element() as HTMLElement;
-  expect(trigger.innerText.trim()).toBe(wide ? name : "");
-  expect(trigger.offsetWidth).toBe(wide ? 88 : 28);
+}
+
+function preferences(initial: ChatAgent) {
+  let agent = initial;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal("gridaAgentPreferences", {
+    get: async () => ({
+      agent,
+      agents: Object.keys(names).map((agent) => ({ agent, available: true })),
+    }),
+    onChange: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    open: async () => {},
+  });
+  return (next: ChatAgent) => {
+    agent = next;
+    listeners.forEach((notify) => notify());
+  };
 }
 
 // See test/desktop-agent-chat-agent-choice.md.
@@ -110,6 +123,7 @@ it.each([320, 860])(
   "keeps the workspace chat layout steady across agents at %ipx",
   async (width) => {
     const { workspace, native } = projectBridge();
+    const prefer = preferences("grida");
     vi.stubGlobal("grida", {
       protocol: DESKTOP_BRIDGE_PROTOCOL,
       caps: { native: {} },
@@ -200,26 +214,24 @@ it.each([320, 860])(
       return {
         list: bounds(button("Open chat list").element()),
         popOut: bounds(popOut.element()),
-        headingPicker: bounds(headingPicker.element()),
+        heading: bounds(heading.element()),
       };
     }
     async function geometry(name: string) {
-      await expectProjectPickers(name, width > 320);
-      await expect.element(input).toBeVisible();
+      await expectProjectIdentity(name);
       await expect.element(popOut).toBeEnabled();
       await expect.element(button("Send")).toBeVisible();
       expect(container.scrollWidth).toBe(container.clientWidth);
       return {
         ...frame(),
-        picker: bounds(picker.element()),
         input: bounds(input.element()),
         send: bounds(button("Send").element()),
       };
     }
     const baseline = await geometry("Grida");
-    for (const name of ["Claude", "Codex", "Grida"]) {
-      await (name === "Codex" ? headingPicker : picker).click();
-      await page.getByRole("menuitem", { name, exact: true }).click();
+    for (const agent of ["claude", "codex", "grida"] as const) {
+      const name = names[agent];
+      prefer(agent);
       if (name === "Claude") {
         await expect
           .element(page.getByRole("status", { name: "Loading composer" }))
@@ -228,8 +240,6 @@ it.each([320, 860])(
         expect(baseline).toMatchObject(frame());
         connected.resolve(view);
       } else if (name === "Codex") {
-        await expect.element(picker).toBeDisabled();
-        await expect.element(headingPicker).toBeDisabled();
         await expect.element(popOut).toBeDisabled();
         expect(baseline).toMatchObject(frame());
         selection.resolve();
@@ -269,6 +279,143 @@ it.each([320, 860])(
         expect(await geometry(name)).toEqual(baseline);
       }
     }
+  }
+);
+
+it("leaves a popup preference change to the returning window and reopens it once", async () => {
+  const { workspace } = projectBridge();
+  const prefer = preferences("claude");
+  const draft: AcpView = {
+    workspace: workspace.name,
+    chatId: "local",
+    agent: "claude",
+    agents: [{ agent: "claude", available: true }],
+    chats: [],
+    messages: [],
+    status: "idle",
+    draft: "",
+    permissions: [],
+  };
+  let choose!: (target: ChatDestination) => void;
+  const handoff = vi.fn<(target: AcpHandoff) => Promise<AcpIndex>>(
+    async () => ({ ...draft, grida: true })
+  );
+  const bridge: AcpBridge = {
+    window: {
+      role: "workspace",
+      index: async () => ({ ...draft, grida: false }),
+      handoff,
+      onChoose(listener) {
+        choose = listener;
+        return () => {};
+      },
+      popOut: async () => {},
+      getWindowState: async () => ({ poppedOut: false, canReturn: false }),
+      onWindowStateChange: () => () => {},
+    },
+    subscribe: () => () => {},
+    read: async () => draft,
+    dispatch: async () => {},
+  };
+  function Workspace({ visible }: { visible: boolean }) {
+    const { host } = useWorkspaceAgents(
+      {
+        workspace,
+        initialSession: null,
+        showMainChat: visible,
+        sideChatPlacement: { present() {}, withdraw() {} },
+      },
+      bridge
+    );
+    return host ? (
+      <ChatAgents value={host}>
+        <span>
+          {host.detach
+            ? "Restore " + host.detach.agent
+            : "Preferred " + host.preferred}
+        </span>
+        {visible && !host.index.grida && <AcpChatPane bridge={bridge} />}
+      </ChatAgents>
+    ) : null;
+  }
+  const container = document.createElement("div");
+  container.style.cssText = "width:360px;height:640px";
+  document.body.append(container);
+  root = createRoot(container);
+  root.render(<Workspace visible={false} />);
+  await expect.element(page.getByText("Preferred claude")).toBeVisible();
+  prefer("grida");
+  await expect.element(page.getByText("Preferred grida")).toBeVisible();
+  // Main first publishes the popup return, then the destination.
+  root.render(<Workspace visible />);
+  await expectProjectIdentity("Claude");
+  expect(handoff).not.toHaveBeenCalled();
+  choose({ agent: "grida", id: null, from: "local" });
+  await expect.element(page.getByText("Restore grida")).toBeVisible();
+  expect(handoff).toHaveBeenCalledExactlyOnceWith({
+    type: "grida",
+    chatId: "local",
+  });
+});
+
+it.each(["empty", "edited", "starting"])(
+  "opens detached new chats with the preferred agent (Grida draft %s)",
+  async (draft) => {
+    const { workspace, native } = projectBridge();
+    vi.stubGlobal("grida", {
+      protocol: DESKTOP_BRIDGE_PROTOCOL,
+      caps: { native: {} },
+      window: {},
+      nativeChat: native,
+      workspaces: { list: async () => [workspace] },
+    });
+    const prefer = preferences(draft === "edited" ? "grida" : "claude");
+    const choose = vi.fn<ChatNavigation["choose"]>(async () => {});
+    const navigation: ChatNavigation = {
+      index: async () => ({
+        grida: true,
+        gridaStarting: draft === "starting",
+        agent: "codex",
+        agents: [{ agent: "claude", available: true }],
+        chatId: "local",
+        chats: [],
+      }),
+      listGrida: async () => [],
+      choose,
+    };
+    function Detached() {
+      const host = useDetachedAgents(navigation);
+      return (
+        <ChatAgents value={host}>
+          <GridaAgentPane
+            workspace={workspace}
+            nativeOnly
+            persistenceScope="chat-window"
+            initialSession={null}
+            sideChatPlacement={{ present() {}, withdraw() {} }}
+          />
+        </ChatAgents>
+      );
+    }
+    const container = document.createElement("div");
+    container.style.cssText = "width:360px;height:640px";
+    document.body.append(container);
+    root = createRoot(container);
+    root.render(<Detached />);
+    if (draft === "edited") {
+      await expectProjectIdentity("Grida");
+      await input.fill("Keep this with Grida");
+      prefer("claude");
+      await button("Open chat list").click();
+      const list = page.getByRole("dialog", { name: "Chat list" });
+      await expect.element(input).toHaveTextContent("Keep this with Grida");
+      expect(choose).not.toHaveBeenCalled();
+      await list.getByRole("button", { name: "New chat" }).click();
+    }
+    await expect
+      .poll(() => choose.mock.calls)
+      .toEqual([[{ agent: "claude", id: null }]]);
+    expect(native.submit).not.toHaveBeenCalled();
   }
 );
 
@@ -328,10 +475,10 @@ it("places the project name and Return button identically in either pop-out", as
   const back = button("Return to main window");
   const title = page.getByRole("heading", { name: "Project", exact: true });
   const geometry = () =>
-    [back, title, picker, headingPicker, input, button("Send")].map((locator) =>
+    [back, title, heading, input, button("Send")].map((locator) =>
       bounds(locator.element())
     );
-  await expectProjectPickers("Grida", false);
+  await expectProjectIdentity("Grida");
   await expect.element(back).toBeEnabled();
   const baseline = geometry();
   await back.click();
@@ -366,7 +513,7 @@ it("places the project name and Return button identically in either pop-out", as
   await expect.element(page.getByTestId("local-chat-window")).toBeVisible();
   await expect.element(back).toBeEnabled();
   await expect.element(title).toBeVisible();
-  await expectProjectPickers("Codex", false);
+  await expectProjectIdentity("Codex");
   expect(geometry()).toEqual(baseline);
   await back.click();
   await expect.poll(() => localReturn.mock.calls.length).toBe(1);

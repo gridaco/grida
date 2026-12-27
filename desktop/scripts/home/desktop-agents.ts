@@ -14,7 +14,9 @@ import type { DesktopProfile } from "../../src/main/desktop-profile";
 import type { DesktopBrowserTools } from "../../src/main/desktop-browser-tools";
 import { nativeChatOrigin } from "../../src/main/agent-notifications";
 import { AcpProcess } from "../../src/main/acp-process";
-import { AcpWorkspace, type HomeChat } from "../../src/main/acp-workspace";
+import type { HomeChat } from "../../src/main/acp-workspace";
+import type { DesktopPreferences } from "../../src/main/desktop-preferences";
+import { registerAgentPreferences } from "../acp-agent-preferences";
 import { NativeDesktopProfile } from "../../src/main/native-desktop-profile";
 import { servicesSidecarClient as catalog } from "../../src/main/services-sidecar-client";
 import { VideoChatHost } from "../../src/main/video-chat-host";
@@ -30,6 +32,9 @@ type Host = Pick<
   "catalog" | "archives"
 > & {
   profile: DesktopProfile;
+  preferences: DesktopPreferences;
+  onboarding(window: BrowserWindow): boolean;
+  openAgentSettings(): void | Promise<void>;
   admits: (window: BrowserWindow) => boolean;
   subject: () => string | undefined;
   followUp: () => "queue" | "steer";
@@ -186,9 +191,25 @@ export function startDesktopAgents(host: Host) {
     return { workspace, grant, resolveGrant, key };
   }
 
-  ipcMain.handle("acp:home:agents", (event) => {
-    home(event);
-    return AcpWorkspace.discover(bundle, directory);
+  function ownsPopup(window: BrowserWindow) {
+    for (const { project } of views.values())
+      if (project && current(project) && project.windows.ownsChatWindow(window))
+        return true;
+    return false;
+  }
+  registerAgentPreferences({
+    preferences: host.preferences,
+    bundle,
+    directory,
+    role: (window) =>
+      host.onboarding(window)
+        ? "onboarding"
+        : host.admits(window)
+          ? "main"
+          : ownsPopup(window)
+            ? "popup"
+            : undefined,
+    open: host.openAgentSettings,
   });
   ipcMain.handle("acp:home:files", async (event, id) => {
     const { window, view, check } = home(event);
@@ -422,15 +443,6 @@ export function startDesktopAgents(host: Host) {
       clear();
       workers.close();
     },
-    ownsPopup(window: BrowserWindow) {
-      for (const { project } of views.values())
-        if (
-          project &&
-          current(project) &&
-          project.windows.ownsChatWindow(window)
-        )
-          return true;
-      return false;
-    },
+    ownsPopup,
   };
 }

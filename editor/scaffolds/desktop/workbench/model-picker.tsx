@@ -8,7 +8,10 @@ import {
   ChevronRightIcon,
   ChevronDownIcon,
   RotateCcwIcon,
+  SettingsIcon,
 } from "lucide-react";
+import { toast } from "sonner";
+import { getAgentSettingsOpener } from "../shared/agent-preference";
 import type { NativeChatSpeed } from "@grida/desktop-bridge";
 import { Button } from "@app/ui/components/button";
 import { cn } from "@app/ui/lib/utils";
@@ -133,6 +136,7 @@ export function ModelPickerPopover({
 }) {
   const activeSpeed = activeResponseSpeed(speed);
   const speedDescription = activeSpeed && `${activeSpeed.label} response speed`;
+  const openAgentSettings = getAgentSettingsOpener();
   const [panelHeight, setPanelHeight] = useState<number>();
   const measurePanel = useCallback((node: HTMLDivElement | null) => {
     if (!node) return;
@@ -211,7 +215,7 @@ export function ModelPickerPopover({
         align="end"
         side="top"
         collisionPadding={8}
-        className="w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl p-0"
+        className="max-h-(--radix-popover-content-available-height) w-72 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-xl p-0"
       >
         {/* The popover scales on entry. Start at natural height so that
             transform never feeds back into the measured panel size. */}
@@ -221,6 +225,25 @@ export function ModelPickerPopover({
         >
           <div ref={measurePanel} className="relative">
             {children}
+            {openAgentSettings && (
+              <div className="border-t p-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="w-full justify-start gap-2 px-2 text-xs font-normal text-muted-foreground"
+                  onClick={() => {
+                    onOpenChange(false);
+                    void openAgentSettings().catch(() => {
+                      toast.error("Couldn’t open Agent settings.");
+                    });
+                  }}
+                >
+                  <SettingsIcon aria-hidden className="size-3.5" />
+                  Agent settings…
+                </Button>
+              </div>
+            )}
           </div>
         </div>
       </PopoverContent>

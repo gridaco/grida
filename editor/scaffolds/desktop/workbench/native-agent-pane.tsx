@@ -1,6 +1,6 @@
 "use client";
-import { AgentPicker, type AgentChoice } from "../shared/composer-agent";
-import { useChatAgents } from "./chat-agents";
+import { AgentIdentity } from "../shared/composer-agent";
+import { useChatAgents, usePreferredDraft } from "./chat-agents";
 
 import {
   Fragment,
@@ -1396,31 +1396,68 @@ function NativeChatPane({
   };
 
   const host = useChatAgents();
-  if (!host && unavailableNotice && !state.messages.length)
-    return unavailableNotice;
-  const choice: AgentChoice | null =
-    host &&
+  const empty =
+    !!host &&
     testId === "workspace-native-chat" &&
     !firstMessage?.waiting() &&
     !state.selected &&
     !state.messages.length &&
     !state.outgoing.length &&
-    !running
-      ? {
-          agent: "grida",
-          agents: [{ agent: "grida", available: true }, ...host.index.agents],
-          disabled: host.changing || state.profileBusy || windowHandoff,
-          choose: (agent) => host.open(agent, null),
-          refresh: host.refresh,
-          focusComposer: () => draft.current?.focus(),
-        }
-      : null;
+    !running;
+  usePreferredDraft("grida", () => {
+    if (
+      !empty ||
+      (initialSession && !controller.windowDraftId) ||
+      homeInput ||
+      windowHandoff ||
+      libraryRequest ||
+      librarySelection ||
+      state.attachmentReading ||
+      state.attachmentDraft ||
+      state.batchAttachments?.length ||
+      state.draftMessageContext ||
+      state.goalIntent ||
+      state.operatingRegime === "plan" ||
+      state.profileBusy ||
+      state.permissionModeReview ||
+      state.submitting
+    )
+      return "owned";
+    // The startup composer knows about a saved session before its messages
+    // arrive. Wait for draft restoration (including attachments) if connected.
+    if (!controller.canOpenWindowDraft) return "owned";
+    const offline = recovery || unavailableNotice || host?.index.gridaStarting;
+    if (!controller.windowDraftId && !offline) return "pending";
+    const binding = controller.composerDraft();
+    if (!binding) return "owned";
+    const { key, store } = binding;
+    const hasText = () =>
+      !!(draft.current?.readDraftDocument(binding) || store.read(key));
+    if (hasText() || store.readMessageContext(key)) return "owned";
+    if (controller.windowDraftId) return "empty";
+    // A fresh local chat doesn't depend on the Grida service starting. In
+    // that case the native controller hasn't restored non-text drafts yet.
+    const modes = store.readModes(key);
+    if (modes.goal || modes.plan) return "owned";
+    return (async () => {
+      if (
+        (await store.readPending(key)) ||
+        (await store.readAttachment(key)) ||
+        (await store.readAttachmentBatch(key)) ||
+        (await store.readMissingAttachment(key)) ||
+        hasText()
+      )
+        return "owned" as const;
+      return "empty" as const;
+    })();
+  });
+  if (!host && unavailableNotice && !state.messages.length)
+    return unavailableNotice;
 
   const profileAlert = controller.profileAlert;
   const chatContent = (
     <>
       <ChatPaneLayout
-        choice={choice}
         ref={conversationPane}
         inert={activityOpen}
         header={header(state, openFind)}
@@ -1470,7 +1507,7 @@ function NativeChatPane({
               state.permissionModeError}
           </p>
         )}
-        {recovery && !choice && (
+        {recovery && !empty && (
           <div
             className={`py-1 text-xs text-muted-foreground ${layout.contentInset}`}
           >
@@ -1497,8 +1534,8 @@ function NativeChatPane({
             </Button>
           </div>
         )}
-        {choice ? (
-          <AgentPicker auxiliary />
+        {empty ? (
+          <AgentIdentity agent="grida" />
         ) : (
           <workspace_links.Opener.Provider
             value={

@@ -1,13 +1,6 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { useEffect, useMemo, useState, type RefObject } from "react";
 import { NATIVE_CHAT_MAX_ATTACHMENTS } from "@grida/desktop-bridge";
 import { toast } from "sonner";
 import type { ComposerCatalog } from "@/kits/composer";
@@ -29,7 +22,7 @@ import {
 } from "../workbench/acp-access";
 import { AcpChatController } from "../workbench/acp-chat-controller";
 import { AcpModelPicker } from "../workbench/acp-model-picker";
-import type { ChatAgent } from "../workbench/chat-agents";
+import { useAgentPreference } from "../shared/agent-preference";
 import { HomeLocalSettings } from "./home-local-settings";
 
 export function useHomeAgents() {
@@ -38,32 +31,17 @@ export function useHomeAgents() {
       ? undefined
       : (window as Window & { gridaLocalAgents?: AcpHomeBridge })
           .gridaLocalAgents;
-  const [agent, choose] = useState<ChatAgent>("grida");
-  const [agents, setAgents] = useState<AcpIndex["agents"]>([]);
-  const revision = useRef(0);
-  const refresh = useCallback(() => {
-    if (!bridge) return;
-    const current = ++revision.current;
-    void bridge.agents().then(
-      (available) => {
-        if (current === revision.current) setAgents(available);
-      },
-      () => {
-        // A discovery error must not replace an in-progress local draft.
-        // Focus or reopening the picker retries the lookup.
-      }
-    );
-  }, [bridge]);
-  useEffect(() => {
-    if (!bridge) return;
-    refresh();
-    window.addEventListener("focus", refresh);
-    return () => {
-      ++revision.current;
-      window.removeEventListener("focus", refresh);
-    };
-  }, [bridge, refresh]);
-  return { agent, choose, agents, bridge, refresh };
+  const preference = useAgentPreference();
+  const agents = preference.agents.filter(
+    (agent): agent is AcpIndex["agents"][number] => agent.agent !== "grida"
+  );
+  return {
+    agent: bridge ? preference.agent : ("grida" as const),
+    ready: !bridge || preference.ready,
+    error: preference.error,
+    agents,
+    bridge,
+  };
 }
 
 export function explainLocalFiles() {
@@ -115,8 +93,14 @@ export function HomeLocalComposer({
   const [options, setOptions] = useState<Options>();
   const [error, setError] = useState<string>();
   const [attempt, retry] = useState(0);
+  const available = agents.some(
+    (entry) => entry.agent === agent && entry.available
+  );
   useEffect(() => {
-    if (!workspaceId) return;
+    if (!workspaceId || !available) {
+      setOptions(undefined);
+      return;
+    }
     let current = true;
     setError(undefined);
     void bridge.preview(workspaceId, agent).then(
@@ -132,11 +116,7 @@ export function HomeLocalComposer({
     return () => {
       current = false;
     };
-  }, [bridge, workspaceId, agent, attempt]);
-
-  const available = agents.some(
-    (entry) => entry.agent === agent && entry.available
-  );
+  }, [bridge, workspaceId, agent, attempt, available]);
   useEffect(() => {
     if (!available || !error) return;
     const refresh = () => retry((value) => value + 1);
@@ -155,7 +135,7 @@ export function HomeLocalComposer({
     workspace: destination?.name ?? "",
     chats: [],
     status: "idle" as const,
-    loadingModels: !!workspaceId && !options && !error,
+    loadingModels: available && !!workspaceId && !options && !error,
   };
   const controller: AcpSettingsController = {
     dispatch(action) {

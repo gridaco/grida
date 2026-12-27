@@ -180,6 +180,37 @@ function changeQueue(
 }
 
 describe("workspace chat ownership", () => {
+  it("keeps a new draft with its missing default agent and never launches another", async () => {
+    const { open, launch } = fixture();
+    const workspace = open(undefined, true);
+    vi.mocked(AcpProcess.discover).mockReturnValue(undefined);
+    const index = await workspace.handoff({ type: "draft", agent: "claude" });
+    expect(index.grida).toBe(false);
+    expect(workspace.present()).toMatchObject({
+      agent: "claude",
+      messages: [],
+    });
+    await draft(workspace, "Pending");
+    expect(workspace.view().draft).toBe("Pending");
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("opens a blank local chat from Grida without taking an old draft for that agent", async () => {
+    const { open, launch } = fixture();
+    const workspace = open(undefined, true);
+    const old = await workspace.handoff({ type: "draft", agent: "claude" });
+    await draft(workspace, "Still writing");
+    await workspace.handoff({ type: "grida", chatId: old.chatId });
+    const fresh = await workspace.handoff({ type: "draft", agent: "claude" });
+    expect(fresh.chatId).not.toBe(old.chatId);
+    expect(workspace.view()).toMatchObject({ agent: "claude", draft: "" });
+    await workspace.handoff({ type: "grida", chatId: fresh.chatId });
+    await workspace.handoff({ type: "open", id: old.chatId });
+    expect(workspace.view().draft).toBe("Still writing");
+    expect(launch).not.toHaveBeenCalled();
+    await workspace.close();
+  });
+
   it("keeps local drafts usable while Grida starts and exposes readiness on the next refresh", async () => {
     const { open, starting, launch } = fixture();
     starting.mockReturnValue(true);

@@ -45,13 +45,18 @@ it("routes an opening to its owner even when two agents use the same identifier"
       grida
     )
   ).toEqual(target);
+  const missing = { agent: "codex", id: null };
+  expect(chatDestination(missing, index, grida)).toEqual(missing);
+  expect(() =>
+    chatDestination(missing, { ...index, agents: [] }, grida)
+  ).toThrow("Invalid chat destination");
   for (const invalid of [
     null,
     {},
     true,
     "",
     target,
-    { agent: "codex", id: null },
+    { agent: "unknown", id: null },
     { agent: "codex", id: "shared" },
     { agent: "codex", id: "hidden" },
     { agent: "claude", id: "unrelated" },

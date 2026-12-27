@@ -9,7 +9,12 @@ import {
 } from "react";
 import { CircleAlertIcon, ShieldQuestionIcon } from "lucide-react";
 import { toast } from "sonner";
-import { names, useChatAgents, useRestoreChatWindow } from "./chat-agents";
+import {
+  names,
+  useChatAgents,
+  usePreferredDraft,
+  useRestoreChatWindow,
+} from "./chat-agents";
 import { AcpTranscript, type AcpTranscriptHandle } from "./acp-transcript";
 import { Button } from "@app/ui/components/button";
 import { TooltipProvider } from "@app/ui/components/tooltip";
@@ -21,7 +26,7 @@ import type {
 } from "@/lib/agent-chat/acp-contract";
 import { AcpChatController } from "./acp-chat-controller";
 import type { AgentComposerDraft } from "../shared/agent-composer-input";
-import { AgentPicker, type AgentChoice } from "../shared/composer-agent";
+import { AgentIdentity } from "../shared/composer-agent";
 import { AcpComposer } from "./acp-composer";
 import { ChatWindowTitle } from "./chat-window";
 import type { ChatPopOut } from "./chat-list-header";
@@ -197,25 +202,32 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
   const transcript = useRef<AcpTranscriptHandle>(null);
   const pane = useRef<HTMLDivElement>(null);
 
-  const choice: AgentChoice | null =
-    !view || (!view.messages.length && status === "idle")
-      ? {
-          agent,
-          agents: host
-            ? [{ agent: "grida", available: true }, ...agents]
-            : agents,
-          disabled: locked || host?.changing,
-          refresh: () => void dispatch({ type: "refresh" }),
-          choose: (next) => {
-            if (next === "grida") host?.open("grida", null, chatId);
-            else void dispatch({ type: "select", agent: next });
-          },
-          focusComposer: () => editing.current?.focus(),
-        }
-      : null;
+  const empty = !view || (!view.messages.length && status === "idle");
+  usePreferredDraft(
+    // While a selection is in flight the visible owner can still be stale.
+    state.pending === "select" || state.pending === "new" ? undefined : agent,
+    () => {
+      if (!view) return "pending";
+      if (
+        !empty ||
+        locked ||
+        view.draft ||
+        editing.current?.readDocument() ||
+        view.queue?.items.length ||
+        permission ||
+        questions.length ||
+        view.parentChatId ||
+        view.chats.some(
+          (row) => row.id === chatId && (row.archived || !row.draftOnly)
+        )
+      )
+        return "owned";
+      return "empty";
+    },
+    { id: chatId, select: (agent) => void dispatch({ type: "select", agent }) }
+  );
   return (
     <ChatPaneLayout
-      choice={choice}
       ref={pane}
       header={
         <AcpChatHeader
@@ -245,8 +257,8 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
         )
       }
     >
-      {!view || choice ? (
-        <AgentPicker auxiliary />
+      {empty ? (
+        <AgentIdentity agent={agent} />
       ) : (
         <AcpTranscript
           key={chatId}
@@ -272,9 +284,15 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
                 <Button
                   size="xs"
                   variant="outline"
+                  disabled={needsNewChat && host?.newChatBlocked}
                   onClick={() =>
                     needsNewChat
-                      ? void dispatch({ type: "new", agent })
+                      ? host?.preferred === "grida"
+                        ? host.open("grida", null, chatId)
+                        : void dispatch({
+                            type: "new",
+                            agent: host?.preferred ?? agent,
+                          })
                       : void controller.reload()
                   }
                 >

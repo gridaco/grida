@@ -61,6 +61,7 @@ export default defineConfig(async () => {
     },
     test: {
       include: [
+        "scaffolds/desktop/settings/agent-settings.browser.tsx",
         "scaffolds/desktop/settings/chat-image-generation-settings.browser.tsx",
         "scaffolds/desktop/settings/personalization-settings.browser.tsx",
         "scaffolds/desktop/workbench/acp-chat-pane.browser.tsx",

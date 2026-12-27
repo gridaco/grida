@@ -614,7 +614,7 @@ export function open_settings_window({
 }: {
   app: App;
   base_url: string;
-  section?: DesktopSettingsSection;
+  section?: DesktopSettingsSection | "agents";
 }) {
   return create_desktop_window({
     base_url: baseUrl,

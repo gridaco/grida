@@ -74,10 +74,8 @@ export function chatDestination(
   if (value && typeof value === "object" && "agent" in value && "id" in value) {
     const { agent, id } = value;
     if (index.grida && (agent === "codex" || agent === "claude")) {
-      if (
-        id === null &&
-        index.agents.some((a) => a.agent === agent && a.available)
-      )
+      // A missing installation can own an empty draft and show setup help.
+      if (id === null && index.agents.some((a) => a.agent === agent))
         return { agent, id };
       if (
         typeof id === "string" &&

@@ -2,6 +2,9 @@ export type { AccountQuota } from "../../editor/lib/agent-chat/account-quota";
 export type {
   AcpAction,
   AcpHomeBridge,
+  AgentPreferencesBridge,
+  AgentPreferenceSnapshot,
+  ChatAgent,
   AcpHomeChoices,
   AcpHomePreview,
   AcpAgent,

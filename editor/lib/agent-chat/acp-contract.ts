@@ -193,8 +193,19 @@ export type AcpHomePreview = Pick<
   AcpView,
   "models" | "effort" | "speed" | "mode" | "plan" | "ultracode" | "quota"
 >;
+export type ChatAgent = "grida" | AcpAgent;
+export type AgentPreferenceSnapshot = {
+  agent: ChatAgent;
+  agents: readonly { agent: ChatAgent; available: boolean; reason?: string }[];
+};
+export type AgentPreferencesBridge = {
+  get(): Promise<AgentPreferenceSnapshot>;
+  set?(agent: ChatAgent): Promise<void>;
+  onChange(callback: () => void): () => void;
+  open(): Promise<void>;
+};
+
 export type AcpHomeBridge = {
-  agents(): Promise<AcpIndex["agents"]>;
   preferGrida(workspaceId: string): Promise<void>;
   pickFiles(workspaceId: string): Promise<string[]>;
   preview(workspaceId: string, agent: AcpAgent): Promise<AcpHomePreview>;

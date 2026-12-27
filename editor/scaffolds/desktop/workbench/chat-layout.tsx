@@ -7,7 +7,6 @@ import {
   ConversationScrollButton,
 } from "@app/ui/ai-elements/conversation";
 import { ComposerDropArea } from "@/kits/composer/composer-drop-area";
-import { ComposerAgent, type AgentChoice } from "../shared/composer-agent";
 import layout from "./native-chat-layout.module.css";
 
 /** The swipe viewport owns the full pane. A runtime can opt in to chat-wide drops. */
@@ -41,7 +40,6 @@ export function ChatSurface({
 /** Keep the title, body and composer in the same places when changing agents. */
 export function ChatPaneLayout({
   ref,
-  choice,
   inert,
   header,
   composer,
@@ -49,7 +47,6 @@ export function ChatPaneLayout({
 }: {
   ref?: Ref<HTMLDivElement>;
   inert?: boolean;
-  choice?: AgentChoice | null;
   header: ReactNode;
   composer: ReactNode;
   children: ReactNode;
@@ -61,12 +58,10 @@ export function ChatPaneLayout({
       className="relative flex min-h-0 flex-1 flex-col"
     >
       <div className="min-w-0 shrink-0">{header}</div>
-      <ComposerAgent value={choice ?? null}>
-        {children}
-        <div className={`shrink-0 pt-3 pb-4 ${layout.contentInset}`}>
-          {composer}
-        </div>
-      </ComposerAgent>
+      {children}
+      <div className={`shrink-0 pt-3 pb-4 ${layout.contentInset}`}>
+        {composer}
+      </div>
     </div>
   );
 }

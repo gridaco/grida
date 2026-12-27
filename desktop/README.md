@@ -658,15 +658,21 @@ A disposable launch inherits those settings from its build.
 ### Local agent development app
 
 On an Apple silicon Mac, run **`just desktop home`** to start Grida Dev on
-Home with the three-agent picker. Quit a running Grida Dev first. This
+Home with local agents enabled. Quit a running Grida Dev first. This
 command keeps the regular development account, Settings, recent projects and
 workspace windows. It uses the editor in this checkout on port 3041 if
 `editor/.env.local` is configured, or an existing editor on port 3000
 otherwise. The usual local sign-in and onboarding apply. Local chat history
 is private to this account and project.
 
-Choose **Grida**, **Claude** or **Codex** beside **+** in the Home composer. Pick a
-workspace, type a message and send it, or use the arrow on an empty composer
+Choose **Grida**, **Claude** or **Codex** in **Settings → Agents**. The model
+menu's **Agent settings…** shortcut takes you there. Grida is the default.
+If Desktop finds a local agent during first run, you can choose it on Welcome
+and go straight to workspace selection. The choice stays with this Desktop
+profile across restarts. Home and new chats in workspaces, Videos and pop-outs
+use it. You can still change the model and effort in the composer.
+
+Pick a workspace and send a message, or use the arrow on an empty composer
 to open the workspace. Home sends only the chosen draft. Claude and Codex
 discover their settings automatically for the selected folder. The workspace
 checks them again before sending. If an option changed, review the unsent
@@ -686,27 +692,25 @@ No editor server or Supabase instance is required. For a build alone, use
 reopening an existing build with `pnpm --dir desktop dev:acp --no-build`.
 Plain `just desktop` still starts the regular app.
 
-Choose **New chat**, then click the agent beside **+** or the centered logo.
-The composer shows just the agent icon in a narrow sidebar. Grida uses its
-own model connections. Use **Choose model → Manage models** or
+The isolated app has its own **Settings → Agents** preference. Grida uses
+its own model connections. Use **Choose model → Manage models** or
 **Settings → LLM Providers** to connect one in this profile. The standalone
 launcher has no hosted Grida account session. Claude and Codex use their
-existing local sign-ins. If Grida’s model service is restarting, you can
-still choose a local agent or type a draft. The Grida model picker loads
-automatically when the service is ready. Missing installations are checked
-again on focus, when the picker opens and while an agent is missing.
+existing local sign-ins. If a selected installation is missing, reinstall it
+or choose another agent in Settings. Desktop checks again on focus and
+keeps your choice while it is unavailable.
 
 The chat list and search show all three agents in the current project.
 Search by title or agent name. **Archived** shows archived chats separately.
 Open a chat to manage it with its own agent. The title menu includes
 **Unarchive** for archived conversations. A new chat leaves earlier chats
-unselected. The agent is fixed after the first message. Choosing another
-agent never forwards an existing conversation, permission request or queue.
-Changing between Grida and a local agent keeps unsent text with its original
-draft. Switching between Claude and Codex in the same empty composer keeps
-the current text.
+unselected. Changing the default leaves existing chats, unsent drafts,
+permission requests and queued messages with their original agent.
+Choose **New chat** from the chat list to use the new default.
+If archiving a local chat opens a Grida draft, choose **View → Unarchive**
+to restore the archived chat.
 
-The same picker and history work in a pop-out. When switching between
+The same preference and history work in a pop-out. When switching between
 Grida and a local agent, the workspace opens a replacement chat window
 after the first one returns safely. If it cannot open the new window, the
 chat stays in the workspace. Saved Grida conversations keep a separate unsent
@@ -817,7 +821,7 @@ web preview as Grida Chat in the workbench.
 
 Use **File → Open Folder…** (⌘O) to open a Videos project containing
 `composition.timeline`. You can also pass `--acp-folder=/absolute/project`
-at launch. Choose an agent and comment on a picture, a clip or a Media
+at launch. Open a chat and comment on a picture, a clip or a Media
 item. The comment goes to the selected chat and leaves your composer draft
 alone. The target appears beside your note. A picture comment can send a
 small still to the agent. This also works with chat popped out. The usual

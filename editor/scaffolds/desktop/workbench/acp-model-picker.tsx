@@ -16,6 +16,8 @@ import {
 import type { AcpSettingsController, AcpSettingsView } from "./acp-access";
 import { AcpChatController } from "./acp-chat-controller";
 import { NativeEffortSlider } from "./native-effort-slider";
+import { getAgentSettingsOpener } from "../shared/agent-preference";
+import { names } from "../shared/composer-agent";
 
 const effortLabels = new Map([
   ["default", "Default"],
@@ -43,9 +45,25 @@ export function AcpModelPicker({
   const [allModels, setAllModels] = useState(false);
   const [requestedEffort, setRequestedEffort] = useState<string>();
   const { chatId, agent, models, effort, speed } = view;
-  if (!view.agents.some((entry) => entry.agent === agent && entry.available))
-    return null;
   const Logo = agent === "claude" ? ClaudeLogo : CodexLogo;
+  const installation = view.agents.find((entry) => entry.agent === agent);
+  if (!installation?.available) {
+    if (!installation || !getAgentSettingsOpener()) return null;
+    return (
+      <ModelPickerPopover
+        open={open}
+        onOpenChange={setOpen}
+        disabled={false}
+        editingEffort={false}
+        label={names[agent] + " unavailable"}
+        icon={<Logo aria-hidden className="size-3.5 shrink-0" />}
+      >
+        <p role="status" className="p-3 text-xs text-muted-foreground">
+          {installation.reason || names[agent] + " is unavailable."}
+        </p>
+      </ModelPickerPopover>
+    );
+  }
   const preparing =
     view.loadingModels || view.preparing || state.pending === "prepare";
   const busy =

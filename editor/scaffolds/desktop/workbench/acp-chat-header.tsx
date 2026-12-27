@@ -32,6 +32,7 @@ import {
 import { Input } from "@app/ui/components/input";
 import { WorkspaceMention } from "@/kits/composer/workspace-mention";
 import type { AcpIndex, AcpView } from "@/lib/agent-chat/acp-contract";
+import { useChatAgents } from "./chat-agents";
 import { AcpChatController } from "./acp-chat-controller";
 import {
   ChatListHeader,
@@ -63,6 +64,9 @@ export function AcpChatHeader({
 }) {
   const { dispatch } = controller;
   const { chats, agent, chatId } = view;
+  const host = useChatAgents();
+  const preferred = host?.preferred;
+  const nextAgent = preferred && preferred !== "grida" ? preferred : agent;
   // The workspace can paint a new chat before its controller has connected.
   const active = "status" in view ? view : undefined;
   const trigger = useRef<HTMLButtonElement>(null);
@@ -107,20 +111,41 @@ export function AcpChatHeader({
       chatLastActivityAtMs: (id: string) => rows.get(id)?.updatedAtMs,
       markChatUnread: (id: string) => dispatch({ type: "unread", id }),
       select: (id: string | null) =>
-        dispatch(id === null ? { type: "new", agent } : { type: "open", id }),
+        dispatch(
+          id === null ? { type: "new", agent: nextAgent } : { type: "open", id }
+        ),
       listChats: () => setShowArchived(false),
     }),
-    [agent, dispatch, rows]
+    [nextAgent, dispatch, rows]
   );
 
   function begin(kind: Edit["kind"], row: Row) {
     setTitle(row.title);
     setEditing({ kind, row });
   }
+  async function deleteChat(id: string) {
+    if (!(await dispatch({ type: "delete", id })) || id !== chatId) return;
+    // Main prefers the next surviving chat. Respect its owner and select a
+    // new default only when removing the last chat created a fresh draft.
+    const replacement = controller.read().view;
+    if (
+      !replacement ||
+      rows.has(replacement.chatId) ||
+      replacement.draft ||
+      replacement.messages.length ||
+      replacement.status !== "idle" ||
+      replacement.agent === preferred
+    )
+      return;
+    if (host?.preferred === "grida")
+      host.open("grida", null, replacement.chatId);
+    else if (preferred && preferred !== "grida")
+      await dispatch({ type: "select", agent: preferred });
+  }
   function save() {
     if (!editing || readOnly) return;
     const id = editing.row.id;
-    if (editing.kind === "delete") void dispatch({ type: "delete", id });
+    if (editing.kind === "delete") void deleteChat(id);
     else if (title.trim() !== editing.row.title)
       void dispatch({ type: "rename", id, title: title.trim() });
     setEditing(undefined);
@@ -150,7 +175,7 @@ export function AcpChatHeader({
     if (
       replacement &&
       latest?.chatId === replacement &&
-      latest.agent === agent &&
+      latest.agent === nextAgent &&
       !latest.draft &&
       !latest.messages.length
     )
@@ -159,12 +184,23 @@ export function AcpChatHeader({
 
   async function archive(id: string) {
     if (!(await dispatch({ type: "archive", id }))) return;
+    const current = id === chatId && controller.read().view?.chatId === id;
+    if (current && host?.preferred === "grida") {
+      // Switching to Grida retires the local controller. Reopen the archived
+      // chat through navigation so Unarchive runs with its new controller.
+      host.open("grida", null, chatId);
+      toast("Chat archived", {
+        id: "archive-" + id,
+        icon: <ArchiveIcon aria-hidden className="size-4" />,
+        action: {
+          label: "View",
+          onClick: () => host.open(agent, id, undefined, { archived: true }),
+        },
+      });
+      return;
+    }
     let replacement: string | undefined;
-    if (
-      id === chatId &&
-      controller.read().view?.chatId === id &&
-      (await dispatch({ type: "new", agent }))
-    ) {
+    if (current && (await dispatch({ type: "new", agent: nextAgent }))) {
       replacement = controller.read().view?.chatId;
       requestAnimationFrame(focusComposer);
     }

@@ -7,9 +7,12 @@ tags: [chat, workspace, history, pop-out]
 status: untested
 severity: high
 date: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-28
 automatable: true
 covered_by:
+  - desktop/scripts/acp-agent-preferences.test.ts
+  - desktop/src/main/desktop-preferences.test.ts
+  - editor/scaffolds/desktop/settings/agent-settings.browser.tsx
   - desktop/src/main/acp-workspace.test.ts
   - desktop/scripts/acp-chat-windows.test.ts
   - desktop/scripts/acp-navigation.test.ts
@@ -34,10 +37,10 @@ project's chats. A fresh composer has no saved conversation selected.
 
 1. Use the Desktop development app with one configured Grida connection,
    two installed local agents and a disposable project with two text files.
-2. Choose Grida in a new chat, send a short message, open one file and leave
+2. Set Grida in **Settings → Agents**. Send a short message, open one file and leave
    a second message unsent. Choose **New chat** and check the drawer. No
-   saved row should be selected. Choose Claude and repeat with the other
-   file. Start a Codex chat and confirm all three icons appear in the list.
+   saved row should be selected. Set Claude in Settings and repeat with the other
+   file. Set Codex, start a new chat and confirm all three icons appear in the list.
 3. Pop out chat, search for Grida and open the first chat. Verify its reply
    and file tab. Type a different unsent draft in the saved Grida chat window.
    Open the Claude conversation from the detached drawer. Check its own reply,
@@ -55,23 +58,29 @@ project's chats. A fresh composer has no saved conversation selected.
 
 ## Home and new chats
 
-1. Start the Desktop development preview from Home. Use the picker beside
-   **+** in the composer. The heading has no extra row. Select each local agent
-   in turn. Confirm that the model loads without clicking it. Send a distinct
-   short message to the selected project. Check the agent, settings and one
-   reply, then reload. There must be no second send.
+1. Start the Desktop development preview from Home. Open the model menu
+   and click **Agent settings…**. Choose a local agent. Verify that Home
+   loads its model without a click, including after a restart. No agent
+   picker should appear in the heading or composer. Repeat with the other
+   local agent. Send a distinct short message to the selected project.
+   Check the agent, settings and one reply, then reload. There must be no
+   second send.
 2. From Home, send a Grida message to a workspace previously used with a
    local agent. Check the Grida thread. Reopen the local conversation and
    confirm it received no additional message.
 3. Open an empty workspace chat with no Grida model connected. With the
-   sidebar narrow and then wide, switch Grida → Claude → Codex → Grida.
-   Check the centered logo, composer picker, list button, pop-out, input and
-   Send. The logo and toolbar choices must agree until the first message.
-   They should stay in place, including during model discovery.
+   sidebar narrow and then wide, change the default in Settings from
+   Grida to Claude to Codex and back. The centered logo identifies the
+   default. Check that the list button, pop-out, input and Send stay in
+   place during model discovery. Repeat in a pop-out. A change to a
+   different agent must leave one usable chat window.
+   Type a draft and change the default again. Check that the draft stays
+   with its agent. Choose **New chat** from the list. Confirm it opens the
+   new default without taking an earlier unsent draft. Repeat in Videos.
 4. Pop out the empty Grida draft while the model is loading. Type, return it,
    edit the text, then pop it out again. The draft follows the window. No
    conversation starts and no message is sent.
-5. On Home, choose Claude and type a draft. If offered, select **Full access**
+5. Set Claude as the default and type a draft on Home. If offered, select **Full access**
    and check the named agent and project. Cancel and check the draft and
    previous access. Confirm instead, then change agents or projects. The
    approval should stay behind. Return to the original agent and project,

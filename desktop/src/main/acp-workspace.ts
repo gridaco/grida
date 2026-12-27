@@ -499,23 +499,9 @@ export class AcpWorkspace {
         next = this.chats.find((c) => c.id === target.id);
       if (target.type === "draft" && agentName(target.agent)) {
         this.agents = this.scan();
-        if (!this.installations.has(target.agent))
-          throw new ClientError(agentUnavailable);
-        const draft = this.chats.find(
-          (c) =>
-            c.agent === target.agent &&
-            !c.archived &&
-            !c.messages.length &&
-            !c.title
-        );
-        const empty = draft ?? this.chats.find(reusable);
-        next = empty
-          ? {
-              ...empty,
-              agent: target.agent,
-              ...(empty.agent !== target.agent && { peer: undefined }),
-            }
-          : blank(target.agent);
+        // A missing preferred agent can still own a draft. connect()
+        // requires its installation before any message can run.
+        next = this.newDraft(target.agent);
       }
       if (!next) throw new ClientError("This chat is unavailable.");
       const list = [
@@ -812,6 +798,13 @@ export class AcpWorkspace {
       } else if (this.connection) void this.connection.client.refreshQuota();
       else void this.previewModels();
     }
+  }
+
+  // New chat follows the same rules from either runtime. An unsent draft
+  // is a separate chat, even when it belongs to the preferred agent.
+  private newDraft(agent: AcpAgent): Chat {
+    const empty = this.chats.find(reusable);
+    return empty ? { ...empty, agent, peer: undefined } : blank(agent);
   }
 
   private activate(chat: Chat, chats = this.chats) {
@@ -1417,12 +1410,7 @@ export class AcpWorkspace {
         return;
       case "new": {
         if (!agentName(action.agent)) throw new Error("Unknown agent");
-        const empty = this.chats.find(reusable);
-        await this.activate(
-          empty
-            ? { ...empty, agent: action.agent, peer: undefined }
-            : blank(action.agent)
-        );
+        await this.activate(this.newDraft(action.agent));
         return;
       }
       case "open":

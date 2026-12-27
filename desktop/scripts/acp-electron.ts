@@ -1,6 +1,7 @@
 // Opt-in development app with separate preferences and no Grida account session.
 import { isDesktopVoiceReady } from "@grida/desktop-bridge";
 import { startGridaChat } from "./acp-native";
+import { registerAgentPreferences } from "./acp-agent-preferences";
 import { openNativeChatWindow } from "../src/main/agent-notifications";
 import { registerProjectChat } from "./acp-project-ipc";
 import { isNativeChatWindowUrl } from "../src/bridge/native-chat-window";
@@ -138,9 +139,10 @@ async function start() {
     { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] },
     (_request, respond) => respond({ cancel: true })
   );
-  const voice = new VoiceService(
-    await DesktopPreferences.open({ user_data_path: browser })
-  );
+  const preferences = await DesktopPreferences.open({
+    user_data_path: browser,
+  });
+  const voice = new VoiceService(preferences);
   let settings: BrowserWindow | undefined;
   function role(window: BrowserWindow): DesktopIpcRole | null {
     if (stopping || window.isDestroyed() || window.webContents.isDestroyed())
@@ -278,7 +280,21 @@ async function start() {
     open_tools: () => {},
   });
 
-  function openSettings(section?: "models" | "voice") {
+  registerAgentPreferences({
+    preferences,
+    bundle: __dirname,
+    directory: history,
+    role: (owner) => {
+      if (stopping) return;
+      if (owner === settings) return "settings";
+      const current = role(owner);
+      if (current === "main") return "main";
+      if (current === "voice-composer") return "popup";
+    },
+    open: () => openSettings("agents"),
+  });
+
+  function openSettings(section?: "models" | "voice" | "agents") {
     if (stopping) return;
     if (settings && !settings.isDestroyed()) {
       if (section && !settings.webContents.getURL().endsWith("#" + section)) {

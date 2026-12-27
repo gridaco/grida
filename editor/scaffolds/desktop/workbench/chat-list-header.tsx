@@ -282,6 +282,7 @@ export function ChatListHeader({
     activityFor,
     entryFor,
     changing,
+    newChatBlocked,
     archives,
     browsingArchive,
     setBrowsingArchive,
@@ -477,7 +478,7 @@ export function ChatListHeader({
                 }
               >
                 <ChatListNewChatButton
-                  disabled={disabled || selectionDisabled}
+                  disabled={disabled || selectionDisabled || newChatBlocked}
                   onKeyDown={(event) => event.stopPropagation()}
                   onClick={() => selectChatFromList(null)}
                 />

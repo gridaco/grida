@@ -1425,6 +1425,10 @@ app.on("ready", async () => {
   if (agentsFactory && native && ordinaryNativeChat) {
     localAgents = agentsFactory({
       profile,
+      preferences: desktopPreferences,
+      onboarding: (window) => entryWindow?.ipcRoleFor(window) === "onboarding",
+      openAgentSettings: () =>
+        open_or_focus_settings(app, windowAdmission, "agents"),
       catalog: chatCatalog,
       archives,
       admits: windowAdmission.admits,
