@@ -5,6 +5,7 @@ import type {
   AcpWorkbenchRequest,
 } from "../src/acp-selection-contract";
 import { bindAcpWorkbench } from "./acp-workbench";
+import { localWorkbenchId } from "../../editor/scaffolds/desktop/workbench/chat-workbench-handoff";
 
 function setup() {
   const surfaces = {
@@ -45,14 +46,16 @@ describe("Local chat workbench", () => {
     await w.request({ type: "cancel" });
     expect(w.cancelWorkbenchChange).toHaveBeenCalledOnce();
     expect(w.activateWorkbench).toHaveBeenCalledExactlyOnceWith(
-      { kind: "chat", id: "a" },
+      { kind: "chat", id: localWorkbenchId("a") },
       expect.any(Function)
     );
     expect(await w.request({ type: "forget", id: "a" })).toBe(false);
     expect(await w.request({ type: "prepare", id: "b" })).toBe(true);
     expect(await w.request({ type: "activate", id: "b" })).toBe(true);
     expect(await w.request({ type: "forget", id: "a" })).toBe(true);
-    expect(w.forgetWorkbench).toHaveBeenCalledExactlyOnceWith("a");
+    expect(w.forgetWorkbench).toHaveBeenCalledExactlyOnceWith(
+      localWorkbenchId("a")
+    );
     w.dispose();
     expect(w.stop).toHaveBeenCalledOnce();
     expect(await w.request({ type: "activate", id: "c" })).toBe(false);

@@ -22,7 +22,9 @@ let nextViewId = 0;
 export class WorkspaceChatWorkbench implements NativeChatEditorSurfaces {
   private view: View;
   private viewId = 0;
-  private target?: NativeChatWorkbenchTarget;
+  // undefined is the project view. A new, unbound composer owns its own
+  // group (null) until the controller assigns its draft identity.
+  private target?: NativeChatWorkbenchTarget | null;
   private starting?: Promise<void>;
   private unbindAutomation?: () => void;
   private stopObservingGroup?: () => void;
@@ -91,7 +93,7 @@ export class WorkspaceChatWorkbench implements NativeChatEditorSurfaces {
 
   /** The project can restore its own tabs when no chat connection is usable. */
   readonly openProjectView = (): Promise<void> => {
-    if (this.target) return Promise.resolve();
+    if (this.target !== undefined) return Promise.resolve();
     const path = this.initialPath;
     this.initialPath = undefined;
     return this.start(path);
@@ -109,13 +111,24 @@ export class WorkspaceChatWorkbench implements NativeChatEditorSurfaces {
     this.view.session.browsers.resumeAfterLeave();
   }
 
+  enterChat(id: string | null, current: () => boolean): void {
+    void this.activateWorkbench(
+      id === null ? null : { kind: "chat", id },
+      current
+    );
+  }
+
   activateWorkbench(
-    target: NativeChatWorkbenchTarget,
+    target: NativeChatWorkbenchTarget | null,
     isCurrent: () => boolean,
     initialPath?: string
   ): Promise<void> {
     if (!isCurrent()) return Promise.resolve();
-    if (this.matches(target)) {
+    if (
+      target &&
+      (this.matches(target) ||
+        (this.target === null && target.kind === "draft"))
+    ) {
       this.target = target;
       return this.start();
     }
@@ -127,7 +140,7 @@ export class WorkspaceChatWorkbench implements NativeChatEditorSurfaces {
     this.stopObservingGroup?.();
     this.view.session.dispose();
     this.target = target;
-    this.previousFiles.delete(this.workbenchId(target));
+    if (target) this.previousFiles.delete(this.workbenchId(target));
     this.view = this.newView();
     this.starting = undefined;
     this.observeGroup();
@@ -189,7 +202,7 @@ export class WorkspaceChatWorkbench implements NativeChatEditorSurfaces {
   openRoutePath(path: string | undefined): void {
     if (path === this.routePath) return;
     this.routePath = path;
-    if (!this.target && !this.starting) this.initialPath = path;
+    if (this.target === undefined && !this.starting) this.initialPath = path;
     if (!path) return;
     const session = this.view.session;
     const current = () =>
@@ -219,9 +232,9 @@ export class WorkspaceChatWorkbench implements NativeChatEditorSurfaces {
     const storageId =
       this.target?.kind === "chat"
         ? this.workbenchId(this.target)
-        : this.target
-          ? null
-          : this.workspaceId;
+        : this.target === undefined
+          ? this.workspaceId
+          : null;
     this.starting = session
       .start(
         this.storage,

@@ -1113,6 +1113,44 @@ it("keeps all agents' archives separate and sends archive navigation to the owni
   expect(dispatch).not.toHaveBeenCalled();
 });
 
+it("recovers a delayed project history in the open drawer without changing chats", async () => {
+  let available = false;
+  const choose = vi.fn<() => Promise<void>>();
+  const { dispatch } = setup(
+    {},
+    {
+      role: "chat",
+      returnToMainWindow: async () => {},
+      navigation: {
+        index: async () => ({
+          grida: false,
+          chatId: "current",
+          agents: [],
+          agent: "codex",
+          chats: [],
+        }),
+        listGrida: async () => {
+          if (!available) throw new Error("Catalog starting");
+          return [{ id: "remote", title: "Restored project chat" }];
+        },
+        choose,
+      },
+    }
+  );
+  await button("Open chat list").click();
+  await expect.element(chatList.getByText("Earlier project")).toBeVisible();
+  await expect
+    .element(sidebar.getByRole("alert"))
+    .toHaveTextContent("Couldn’t load Grida chats.");
+  available = true;
+  await expect
+    .element(chatList.getByText("Restored project chat"))
+    .toBeVisible();
+  await expect.element(sidebar.getByRole("alert")).not.toBeInTheDocument();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(choose).not.toHaveBeenCalled();
+});
+
 it("keeps the local drawer and archive usable while Grida history is offline and refreshes automatically on open", async () => {
   const chats: AcpView["chats"] = [
     { id: "local", agent: "codex", title: "Local notes" },

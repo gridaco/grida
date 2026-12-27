@@ -9,6 +9,7 @@
 
 import { useContext, useMemo } from "react";
 import { WorkspaceChatHost } from "./workspace-chat-host";
+import type { WorkspaceChatSurfaces } from "./chat-workbench-handoff";
 import { cn } from "@app/ui/lib/utils";
 import {
   useDesktopBridge,
@@ -16,10 +17,7 @@ import {
   type Workspace,
 } from "@/lib/desktop/bridge";
 import { reply_images } from "@/kits/agent-chat/reply-images";
-import type {
-  NativeChatController,
-  NativeChatEditorSurfaces,
-} from "@/lib/agent-chat/native-chat-controller";
+import type { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
 import type { SideChatPlacement } from "./side-chat-placement";
 import {
   NativeAgentPaneGate,
@@ -59,7 +57,7 @@ export type AgentPaneProps = {
   /** Connects an optional host-owned input source to this pane's chat. */
   bindCapturedInput?: (controller: CapturedChatInput) => () => void;
   /** Artifact presentation supplied by the host. */
-  surfaceHost?: NativeChatEditorSurfaces;
+  surfaceHost?: WorkspaceChatSurfaces;
   onProjectOnly?: () => void;
   /** Where the chat's side chat is shown in this workbench. */
   sideChatPlacement: SideChatPlacement;

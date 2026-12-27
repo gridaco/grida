@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import type { NativeChatEditorSurfaces } from "@/lib/agent-chat/native-chat-controller";
 import type { AcpSelectionBridge } from "../src/acp-selection-contract";
 import { useAcpSelection } from "./acp-selection";
+import { localWorkbenchId } from "../../editor/scaffolds/desktop/workbench/chat-workbench-handoff";
 
 /** Keep the workbench in its project window when the chat moves.
  * Local chat IDs are stable from creation, including for unsent drafts. */
@@ -25,7 +26,7 @@ export function bindAcpWorkbench(
         return (
           (await surfaces.beforeWorkbenchChange?.(current, {
             kind: "chat",
-            id: request.id,
+            id: localWorkbenchId(request.id),
           })) === true && current()
         );
       case "cancel":
@@ -35,7 +36,7 @@ export function bindAcpWorkbench(
         if (!surfaces.activateWorkbench) return false;
         active = undefined;
         await surfaces.activateWorkbench(
-          { kind: "chat", id: request.id },
+          { kind: "chat", id: localWorkbenchId(request.id) },
           current
         );
         if (!current()) return false;
@@ -43,7 +44,7 @@ export function bindAcpWorkbench(
         return true;
       case "forget":
         if (active === request.id) return false;
-        surfaces.forgetWorkbench?.(request.id);
+        surfaces.forgetWorkbench?.(localWorkbenchId(request.id));
         return true;
       case "open": {
         const valid = () =>

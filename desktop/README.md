@@ -687,7 +687,9 @@ the current text.
 The same picker and history work in a pop-out. When switching between
 Grida and a local agent, the workspace opens a replacement chat window
 after the first one returns safely. If it cannot open the new window, the
-chat stays in the workspace.
+chat stays in the workspace. Saved Grida conversations keep a separate unsent
+draft in each window. A new Grida draft moves with the chat, as do drafts in
+Claude and Codex.
 
 Model and effort choices load automatically for the active chat.
 A read-only options request can

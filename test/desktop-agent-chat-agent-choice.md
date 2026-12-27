@@ -13,6 +13,8 @@ covered_by:
   - desktop/src/main/acp-workspace.test.ts
   - desktop/scripts/acp-chat-windows.test.ts
   - desktop/scripts/acp-navigation.test.ts
+  - desktop/renderer/acp-workbench.test.ts
+  - editor/scaffolds/desktop/workbench/workspace-chat-workbench.test.ts
   - desktop/src/main/agent-notifications.test.ts
   - editor/scaffolds/desktop/workbench/acp-chat-pane.browser.tsx
 ---
@@ -32,12 +34,17 @@ project's chats. A fresh composer has no saved conversation selected.
    a second message unsent. Choose **New chat** and check the drawer. No
    saved row should be selected. Choose Claude and repeat with the other
    file. Start a Codex chat and confirm all three icons appear in the list.
-3. Pop out chat, search for Grida and open the first chat. Verify its reply,
-   unsent text and file tab. Choose the Claude conversation from the detached
-   drawer. Check its own reply, text and tab. Return to the project, reload
-   and check that no extra turn ran.
+3. Pop out chat, search for Grida and open the first chat. Verify its reply
+   and file tab. Type a different unsent draft in the saved Grida chat window.
+   Open the Claude conversation from the detached drawer. Check its own reply,
+   text and tab. Return to the project, reload and check that no extra turn
+   ran. Reopen Grida in each window. Each window should show its own text.
 4. Archive one local and one Grida conversation. Open the drawer as the
    menu closes. Check that search finds neither chat until **Archived** is
    selected. Open and restore just one. Check that the other remains archived.
 5. Open a different project and verify that none of the previous chats appear.
    Return to the original project. Check its current conversation and draft.
+6. Reopen the project with the Grida model connection unavailable. From a
+   local chat, open the saved Grida chat. Open another file while the saved
+   reply is visible. Check that the file stays with Grida when switching back
+   and forth. Try the same in a new Grida chat before connecting a model.

@@ -1128,8 +1128,11 @@ actions.
   [current editor frame](desktop/src/main/acp-selection-host.ts). Only the project
   can supply a selection. The detached chat can present and answer the live
   request. The [project workbench](desktop/renderer/acp-workbench.ts) owns
-  tab restoration and editor selection across chat transfers. Main checks
-  the chat ID and project before routing a file link back to this frame.
+  tab restoration and editor selection across chat transfers. The
+  [workbench handoff](editor/scaffolds/desktop/workbench/chat-workbench-handoff.ts)
+  switches tab groups only after Main accepts a change. Local presentation
+  keys stay in the renderer. Main checks the original chat ID and project
+  before routing a file link back to this frame.
   [Videos admission](desktop/scripts/acp-video-project.ts) uses the same
   folder identity and viewer grant as the editor. The
   [comment binding](desktop/renderer/acp-video-input.ts) follows the active

@@ -10,6 +10,7 @@ import type {
 } from "@/lib/agent-chat/acp-contract";
 import { WorkspaceMention } from "@/kits/composer/workspace-mention";
 import type { AgentPaneProps } from "./agent-pane";
+import { handoffChat } from "./chat-workbench-handoff";
 import type { ChatAgent, OtherChat } from "./chat-agents";
 
 type Route = {
@@ -28,6 +29,7 @@ function useAgentHistory(placement: Listing | undefined) {
   const [historyError, setHistoryError] = useState<string>();
   const [changing, setChanging] = useState(false);
   const generation = useRef(0);
+  const historyRetry = useRef<number>(undefined);
   const moving = useRef(false);
   const local = route?.index.grida === false;
   const starting = route?.index.gridaStarting;
@@ -35,18 +37,32 @@ function useAgentHistory(placement: Listing | undefined) {
     route?.index.grida && route.index.agents.some((a) => !a.available);
 
   const loadHistory = useCallback(
-    async (index: AcpIndex, current: () => boolean) => {
+    (index: AcpIndex, current: () => boolean) => {
+      window.clearTimeout(historyRetry.current);
       setHistoryError(undefined);
-      if (!placement?.listGrida || index.grida) return;
-      try {
-        const chats = await placement.listGrida();
-        if (current())
-          setNativeChats(chats.map((row) => ({ ...row, agent: "grida" })));
-      } catch {
+      const list = placement?.listGrida;
+      if (!list || index.grida) return;
+      // The native catalog can still be starting when the local chat mounts.
+      // Retry this read once. Changing owners invalidates the pending read.
+      const read = async (retry: boolean) => {
         if (!current()) return;
-        setNativeChats([]);
-        setHistoryError("Couldn’t load Grida chats.");
-      }
+        try {
+          const chats = await list();
+          if (!current()) return;
+          setHistoryError(undefined);
+          setNativeChats(chats.map((row) => ({ ...row, agent: "grida" })));
+        } catch {
+          if (!current()) return;
+          setNativeChats([]);
+          setHistoryError("Couldn’t load Grida chats.");
+          if (retry)
+            historyRetry.current = window.setTimeout(
+              () => void read(false),
+              2000
+            );
+        }
+      };
+      void read(true);
     },
     [placement]
   );
@@ -59,7 +75,7 @@ function useAgentHistory(placement: Listing | undefined) {
         if (!current()) return;
         setError(false);
         setRoute((previous) => ({ ...previous, index }));
-        void loadHistory(index, current);
+        loadHistory(index, current);
       },
       () => {
         if (current()) {
@@ -74,6 +90,7 @@ function useAgentHistory(placement: Listing | undefined) {
     window.addEventListener("focus", refresh);
     return () => {
       window.removeEventListener("focus", refresh);
+      window.clearTimeout(historyRetry.current);
       generation.current++;
     };
   }, [refresh]);
@@ -111,7 +128,7 @@ function useAgentHistory(placement: Listing | undefined) {
         const next = await action(current);
         if (current() && next) {
           setRoute(next);
-          void loadHistory(next.index, current);
+          loadHistory(next.index, current);
         }
       } catch {
         if (current())
@@ -238,30 +255,20 @@ export function useWorkspaceAgents(
       const handoff = placement?.handoff;
       if (!handoff || !chatId || !showMainChat) return;
       void navigate(async (current) => {
-        try {
-          const allowed = await surfaceHost?.beforeWorkbenchChange?.(
-            current,
-            id ? { kind: "chat", id } : undefined
-          );
-          if (allowed === false || !current()) return;
-          const index = await handoff(
-            agent === "grida"
-              ? { type: "grida", chatId: from ?? chatId }
-              : id
-                ? { type: "open", id }
-                : { type: "draft", agent }
-          );
-          return {
-            index,
-            session: agent === "grida" ? id : undefined,
-            detach: options?.detached
-              ? { agent, id: agent === "grida" ? id : index.chatId }
-              : undefined,
-          };
-        } catch (error) {
-          if (current()) surfaceHost?.cancelWorkbenchChange?.();
-          throw error;
-        }
+        const index = await handoffChat(
+          surfaceHost,
+          { agent, id, from: from ?? chatId },
+          handoff,
+          current
+        );
+        if (!index) return;
+        return {
+          index,
+          session: agent === "grida" ? id : undefined,
+          detach: options?.detached
+            ? { agent, id: agent === "grida" ? id : index.chatId }
+            : undefined,
+        };
       });
     },
     [placement, chatId, showMainChat, surfaceHost, navigate]
