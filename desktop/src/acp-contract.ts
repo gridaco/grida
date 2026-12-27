@@ -20,4 +20,4 @@ export type {
   AcpTool,
   AcpView,
 } from "../../editor/lib/agent-chat/acp-contract";
-export { ACP_HOME_MODES } from "../../editor/lib/agent-chat/acp-contract";
+export { AcpAccessMode } from "../../editor/lib/agent-chat/acp-contract";

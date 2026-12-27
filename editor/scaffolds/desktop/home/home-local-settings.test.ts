@@ -30,6 +30,7 @@ describe("local Home agent preferences", () => {
     expect(selection.mode?.options.map(({ id }) => id)).toEqual([
       "workspace-write",
       "agent",
+      "agent-full-access",
     ]);
     for (const id of [
       "agent-full-access",
@@ -124,11 +125,60 @@ describe("local Home agent preferences", () => {
     expect(settings.choices(off)).toEqual({ ultracode: false });
   });
 
-  it("never guesses a restricted label for an unreviewed full access preview", () => {
+  it.each([
+    ["codex", "agent", "agent-full-access"],
+    ["claude", "auto", "bypassPermissions"],
+  ] as const)(
+    "stages only reviewed %s access and forgets it on downgrade",
+    (agent, initial, id) => {
+      const settings = new HomeLocalSettings(agent, {
+        mode: choices(initial, id),
+        models: choices("first", "second"),
+      });
+      const action = { chatId: "", agent, type: "mode", id } as const;
+      const initialState = settings.preview;
+      expect(settings.select(initialState, action)).toBe(initialState);
+      const full = settings.select(initialState, {
+        ...action,
+        confirmed: true,
+      });
+      const changed = settings.select(full, {
+        chatId: "",
+        type: "model",
+        id: "second",
+      });
+      expect(settings.choices(changed)).toEqual({
+        model: "second",
+        mode: { id, confirmed: true },
+      });
+      const limited = settings.select(changed, { ...action, id: initial });
+      expect(settings.choices(limited)).toEqual({ model: "second" });
+      expect(settings.select(limited, action)).toBe(limited);
+      expect(limited.confirmedMode).toBeUndefined();
+    }
+  );
+
+  it("does not restore Claude Full access on leaving Plan", () => {
+    const settings = new HomeLocalSettings("claude", {
+      mode: choices("default", "bypassPermissions", "plan"),
+    });
+    const action = { chatId: "", agent: "claude", type: "mode" } as const;
+    const full = settings.select(settings.preview, {
+      ...action,
+      id: "bypassPermissions",
+      confirmed: true,
+    });
+    const plan = settings.select(full, { ...action, id: "plan" });
+    expect(plan.beforePlan).toBeUndefined();
+    expect(plan.confirmedMode).toBeUndefined();
+    expect(settings.choices(plan)).toEqual({ mode: "plan" });
+  });
+
+  it("shows the agent's own current mode without staging a new approval", () => {
     const settings = new HomeLocalSettings("claude", {
       mode: choices("bypassPermissions", "default"),
     });
-    expect(settings.preview.mode).toBeUndefined();
+    expect(settings.preview.mode?.selected).toBe("bypassPermissions");
     expect(settings.choices(settings.preview)).toBeUndefined();
   });
 });

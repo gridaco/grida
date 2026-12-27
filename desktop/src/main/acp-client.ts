@@ -20,6 +20,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { Readable, Writable } from "node:stream";
+import { AcpAccessMode } from "../acp-contract";
 import type {
   AccountQuota,
   AcpAgent,
@@ -442,18 +443,7 @@ function picker(
 // The agents assign different permissions to their mode IDs. Never infer
 // authority from a display name or let one adapter select the other's modes.
 function permissionMode(agent: AcpAgent, options?: AcpModels) {
-  const valid = (id: string) =>
-    agent === "claude"
-      ? [
-          "default",
-          "acceptEdits",
-          "plan",
-          "auto",
-          "bypassPermissions",
-        ].includes(id)
-      : ["read-only", "workspace-write", "agent", "agent-full-access"].includes(
-          id
-        ) || /^permission-profile:[^:\s].*$/u.test(id);
+  const valid = (id: string) => AcpAccessMode.kind(agent, id) !== undefined;
   // Keep an active Plan or read-only restriction even when an adapter
   // advertises new choices we don't know how to select safely.
   if (!options || !valid(options.selected)) return;

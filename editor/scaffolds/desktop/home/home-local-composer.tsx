@@ -173,7 +173,7 @@ export function HomeLocalComposer({
       );
     },
   };
-  const { access } = useAcpAccess(controller, state, view);
+  const { access, confirmation } = useAcpAccess(controller, state, view);
   const plan = planMode(view);
   function choosePlan(active: boolean) {
     controller.dispatch(planAction(view, active));
@@ -220,73 +220,78 @@ export function HomeLocalComposer({
   }
 
   return (
-    <AgentComposerLayout
-      autofocus
-      draft={draft}
-      draftRef={editing}
-      submissionScope={chatId}
-      catalog={catalog}
-      history={{ previous: () => [], retainSent: true, disabled: busy }}
-      isStreaming={false}
-      onStop={() => {}}
-      onAttachmentTransfer={explainLocalFiles}
-      allowEmptySubmit
-      emptySubmitLabel="Open workspace"
-      awaitSubmission
-      readOnly={submitting || !destination}
-      submitting={submitting}
-      canSubmit={!busy && !picking && available && !!destination}
-      onSubmit={async (text) => {
-        if (!destination || !available)
-          throw new Error("Choose an available agent and workspace.");
-        if (AcpChatController.tooLong(text))
-          throw new Error("Shorten this message to 64 KiB or less to send it.");
-        setSubmitting(true);
-        try {
-          await bridge.start(
-            destination.id,
-            agent,
-            text,
-            options?.settings.choices(options.selection)
-          );
-          onOpen(destination);
-        } finally {
-          setSubmitting(false);
+    <>
+      {confirmation}
+      <AgentComposerLayout
+        autofocus
+        draft={draft}
+        draftRef={editing}
+        submissionScope={chatId}
+        catalog={catalog}
+        history={{ previous: () => [], retainSent: true, disabled: busy }}
+        isStreaming={false}
+        onStop={() => {}}
+        onAttachmentTransfer={explainLocalFiles}
+        allowEmptySubmit
+        emptySubmitLabel="Open workspace"
+        awaitSubmission
+        readOnly={submitting || !destination}
+        submitting={submitting}
+        canSubmit={!busy && !picking && available && !!destination}
+        onSubmit={async (text) => {
+          if (!destination || !available)
+            throw new Error("Choose an available agent and workspace.");
+          if (AcpChatController.tooLong(text))
+            throw new Error(
+              "Shorten this message to 64 KiB or less to send it."
+            );
+          setSubmitting(true);
+          try {
+            await bridge.start(
+              destination.id,
+              agent,
+              text,
+              options?.settings.choices(options.selection)
+            );
+            onOpen(destination);
+          } finally {
+            setSubmitting(false);
+          }
+        }}
+        onSubmitError={reportError}
+        access={access}
+        actions={{
+          files: {
+            disabled: busy || picking || !workspaceId,
+            onSelect: () => void addFiles(),
+          },
+          plan: plan
+            ? { active: plan === "plan", disabled: busy, onChange: choosePlan }
+            : undefined,
+        }}
+        commandActions={
+          plan
+            ? [
+                {
+                  id: "plan",
+                  title: "plan",
+                  description: "Plan before making changes",
+                  standalone: true,
+                  run: () => choosePlan(true),
+                },
+              ]
+            : undefined
         }
-      }}
-      onSubmitError={reportError}
-      access={access}
-      actions={{
-        files: {
-          disabled: busy || picking || !workspaceId,
-          onSelect: () => void addFiles(),
-        },
-        plan: plan
-          ? { active: plan === "plan", disabled: busy, onChange: choosePlan }
-          : undefined,
-      }}
-      commandActions={
-        plan
-          ? [
-              {
-                id: "plan",
-                title: "plan",
-                description: "Plan before making changes",
-                standalone: true,
-                run: () => choosePlan(true),
-              },
-            ]
-          : undefined
-      }
-      onCommandSelect={({ id }) => {
-        if (id !== "plan" || !plan) return false;
-        choosePlan(true);
-        return true;
-      }}
-      modelLeading={<ContextMeter usage={undefined} quota={view.quota} />}
-      modelPicker={
-        <AcpModelPicker controller={controller} state={state} view={view} />
-      }
-    />
+        onCommandSelect={({ id }) => {
+          if (id !== "plan" || !plan) return false;
+          choosePlan(true);
+          return true;
+        }}
+        modelLeading={<ContextMeter usage={undefined} quota={view.quota} />}
+        modelPicker={
+          <AcpModelPicker controller={controller} state={state} view={view} />
+        }
+      />
+    </>
   );
 }

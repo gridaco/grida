@@ -1,5 +1,5 @@
 import {
-  ACP_HOME_MODES,
+  AcpAccessMode,
   type AcpAction,
   type AcpAgent,
   type AcpHomeChoices,
@@ -14,9 +14,10 @@ export class HomeLocalSettings {
     readonly agent: AcpAgent,
     preview: AcpHomePreview
   ) {
-    const options = preview.mode?.options.filter(({ id }) =>
-      ACP_HOME_MODES[agent].includes(id)
-    );
+    const options = preview.mode?.options.filter(({ id }) => {
+      const kind = AcpAccessMode.kind(agent, id);
+      return kind === "standard" || kind === "full_access";
+    });
     const mode =
       preview.mode && options?.some(({ id }) => id === preview.mode?.selected)
         ? { ...preview.mode, options }
@@ -37,7 +38,11 @@ export class HomeLocalSettings {
   ): HomeLocalSettings.Selection {
     switch (action.type) {
       case "mode":
-        if (action.agent !== this.agent || action.confirmed || action.profile)
+        if (
+          action.agent !== this.agent ||
+          action.profile ||
+          !AcpAccessMode.home(this.agent, action.id, action.confirmed)
+        )
           return state;
         break;
       case "model":
@@ -61,7 +66,17 @@ export class HomeLocalSettings {
         : id === "plan" && (previous === "acceptEdits" || previous === "auto")
           ? previous
           : undefined;
-    return { ...state, [key]: { ...offered, selected: id }, beforePlan };
+    return {
+      ...state,
+      [key]: { ...offered, selected: id },
+      beforePlan,
+      confirmedMode:
+        action.type === "mode"
+          ? action.confirmed
+            ? id
+            : undefined
+          : state.confirmedMode,
+    };
   }
 
   choices(selection: HomeLocalSettings.Selection): AcpHomeChoices | undefined {
@@ -83,7 +98,12 @@ export class HomeLocalSettings {
         !offered.options.some((option) => option.id === id)
       )
         continue;
-      if (key === "plan") choices.plan = id === "plan";
+      if (key === "mode") {
+        const confirmed = selection.confirmedMode === id;
+        if (!AcpAccessMode.home(this.agent, id, confirmed))
+          throw new Error("Review your access choice before sending.");
+        choices.mode = confirmed ? { id, confirmed: true } : id;
+      } else if (key === "plan") choices.plan = id === "plan";
       else if (key === "ultracode") choices.ultracode = id === "on";
       else choices[key === "models" ? "model" : key] = id;
     }
@@ -92,5 +112,8 @@ export class HomeLocalSettings {
 }
 
 export namespace HomeLocalSettings {
-  export type Selection = AcpHomePreview & Pick<AcpView, "beforePlan">;
+  export type Selection = AcpHomePreview &
+    Pick<AcpView, "beforePlan"> & {
+      confirmedMode?: string;
+    };
 }

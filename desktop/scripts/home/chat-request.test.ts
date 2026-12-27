@@ -15,6 +15,47 @@ it("distinguishes Home, the project, an unrelated origin and a pop-out", () => {
   expect(isHome("https://desktop/desktop/welcome")).toBe(false);
   expect(isHome(base + "/desktop/settings")).toBe(false);
 });
+it.each([
+  ["codex", "agent-full-access", "agent"],
+  ["claude", "bypassPermissions", "auto"],
+] as const)(
+  "binds confirmed %s access to the advertised mode",
+  (agent, id, initial) => {
+    const option = {
+      id,
+      name: "Full access",
+      description: "Outside the project",
+    };
+    const mode = {
+      selected: initial,
+      options: [option, { id: initial, name: "Auto" }],
+    };
+    const reviewed = { mode: { id, confirmed: true } };
+    expect(chatRequest(agent, "hi", reviewed, { mode })).toEqual({
+      agent,
+      text: "hi",
+      choices: [{ type: "mode", selected: option }],
+    });
+    for (const value of [
+      id,
+      { id },
+      { id, confirmed: "true" },
+      { id, confirmed: false },
+      { ...reviewed.mode, name: "Auto" },
+      { id: initial, confirmed: true },
+    ])
+      expect(() => chatRequest(agent, "hi", { mode: value }, { mode })).toThrow(
+        /Invalid|Review/
+      );
+    expect(() => chatRequest(agent, "hi", reviewed)).toThrow(/Review/);
+    expect(() =>
+      chatRequest(agent === "codex" ? "claude" : "codex", "hi", reviewed, {
+        mode,
+      })
+    ).toThrow(/Review/);
+  }
+);
+
 it("limits new chats to the advertised settings and checks elevated access separately", () => {
   const option = { id: "agent", name: "Agent" };
   const mode = {

@@ -1103,8 +1103,11 @@ actions.
   admitted window, live frame, bundled route, registered folder and directory
   identity. Home can stage one [validated request](desktop/scripts/home/chat-request.ts)
   for its next matching workspace. The URL contains no prompt or settings.
-  The workspace rechecks live choices before sending. A reload cannot replay
-  that request. [Request tests](desktop/scripts/home/chat-request.test.ts)
+  Full access requires confirmation of the selected agent’s advertised mode.
+  Home and the workspace share the [mode checks](editor/lib/agent-chat/acp-contract.ts).
+  Main blocks chat changes until the new chat takes the request. The workspace
+  checks the live mode and its description before sending. A reload cannot
+  replay that request. [Request tests](desktop/scripts/home/chat-request.test.ts)
   cover untrusted destinations and elevated modes. Both development launches
   use the same [project binding](desktop/scripts/acp-project.ts) and
   [chat IPC](desktop/scripts/acp-project-ipc.ts). Only the originating window

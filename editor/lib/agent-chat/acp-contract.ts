@@ -158,16 +158,33 @@ export type AcpIndex = Pick<
   AcpView,
   "chatId" | "agent" | "agents" | "chats"
 > & { grida: boolean; gridaStarting?: boolean };
-/** Home can stage only settings the agent offers for a new project chat.
- * Elevated and custom modes require the workspace's own review. */
-export const ACP_HOME_MODES: Record<AcpAgent, readonly string[]> = {
-  claude: ["default", "auto", "acceptEdits", "plan"],
-  codex: ["workspace-write", "agent", "read-only"],
-};
+/** GRIDA-SEC-004 — classify only known IDs for the agent that advertised them. */
+export namespace AcpAccessMode {
+  const standard: Record<AcpAgent, readonly string[]> = {
+    claude: ["default", "auto", "acceptEdits", "plan"],
+    codex: ["workspace-write", "agent", "read-only"],
+  };
+
+  export function kind(agent: AcpAgent, id: string) {
+    if (standard[agent].includes(id)) return "standard";
+    if (id === (agent === "claude" ? "bypassPermissions" : "agent-full-access"))
+      return "full_access";
+    if (agent === "codex" && /^permission-profile:[^:\s].*$/u.test(id))
+      return "profile";
+  }
+
+  /** Custom profiles still require review in the open workspace. */
+  export function home(agent: AcpAgent, id: string, confirmed?: boolean) {
+    const mode = kind(agent, id);
+    return mode === "full_access"
+      ? confirmed === true
+      : mode === "standard" && !confirmed;
+  }
+}
 export type AcpHomeChoices = {
   model?: string;
   effort?: string;
-  mode?: string;
+  mode?: string | { id: string; confirmed: true };
   speed?: string;
   ultracode?: boolean;
   plan?: boolean;

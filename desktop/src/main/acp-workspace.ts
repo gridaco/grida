@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename } from "node:path";
+import { AcpAccessMode } from "../acp-contract";
 import type {
   AcpAction,
   AcpIndex,
@@ -470,6 +471,7 @@ export class AcpWorkspace {
     const chat = this.chat;
     if (
       this.closed ||
+      this.opening ||
       this.changingWorkbench ||
       this.preparing ||
       (this.status !== "idle" && this.status !== "uncertain") ||
@@ -1147,6 +1149,8 @@ export class AcpWorkspace {
   }
 
   async dispatch(action: AcpAction) {
+    // Only present() may consume the Home request for this exact new chat.
+    if (this.opening) throw new Error("Opening chat");
     if (this.grida || this.closed || !action || typeof action !== "object")
       throw new Error("Invalid chat");
     const chat = this.chat;
@@ -1365,16 +1369,12 @@ export class AcpWorkspace {
       if (!selected) throw new Error("Unavailable choice");
       if (action.type === "mode") {
         if (action.agent !== chat.agent) throw new Error("Inactive agent");
-        const custom = action.id.startsWith("permission-profile:");
-        if (
-          (action.id === "agent-full-access" ||
-            action.id === "bypassPermissions" ||
-            custom) &&
-          action.confirmed !== true
-        )
+        const kind = AcpAccessMode.kind(chat.agent, selected.id);
+        if (!kind) throw new Error("Unavailable choice");
+        if (kind !== "standard" && action.confirmed !== true)
           throw new Error("Confirm this access change first.");
         if (
-          custom &&
+          kind === "profile" &&
           (action.profile?.name !== selected.name ||
             action.profile.description !== selected.description)
         )

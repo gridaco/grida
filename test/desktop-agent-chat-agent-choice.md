@@ -71,3 +71,10 @@ project's chats. A fresh composer has no saved conversation selected.
 4. Pop out the empty Grida draft while the model is loading. Type, return it,
    edit the text, then pop it out again. The draft follows the window. No
    conversation starts and no message is sent.
+5. On Home, choose Claude and type a draft. If offered, select **Full access**
+   and check the named agent and project. Cancel and check the draft and
+   previous access. Confirm instead, then change agents or projects. The
+   approval should stay behind. Return to the original agent and project,
+   confirm again and send. Check **Full access** in the new workspace chat,
+   one send and no second confirmation. Repeat with Codex. If the setting
+   changes before the session opens, the message should remain unsent.

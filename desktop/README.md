@@ -672,6 +672,12 @@ discover their settings automatically for the selected folder. The workspace
 checks them again before sending. If an option changed, review the unsent
 draft there. A reload never repeats the send. Gallery workflows use Grida.
 
+To use **Full access** from the first message, choose Claude or Codex, open
+the shield menu on Home and select **Full access** if the agent offers it.
+Confirm for this chat in the selected project. Cancel keeps the draft and
+previous mode. Switching agents or projects clears the approval. You can
+also open the workspace with an empty draft to check the mode before sending.
+
 For an isolated project without the account or Home, run **`just desktop agents`**.
 This opens a separate development app with Grida, Claude and Codex in the
 same workspace. It builds the bundled renderer, adapters and extensions.

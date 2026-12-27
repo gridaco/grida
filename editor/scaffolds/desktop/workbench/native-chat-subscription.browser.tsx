@@ -1007,7 +1007,13 @@ function localHomeBridge() {
                 { id: "bypassPermissions", name: "Full access" },
               ],
             }
-          : undefined,
+          : {
+              selected: "agent",
+              options: [
+                { id: "agent", name: "Auto" },
+                { id: "agent-full-access", name: "Full access" },
+              ],
+            },
     })
   );
   const pickFiles = vi.fn<AcpHomeBridge["pickFiles"]>(async () => [
@@ -1118,6 +1124,58 @@ it("opens a local chat from Home with its own draft, model, plan and project fil
   await expect.element(await chooseHomeAgent("Grida")).toHaveTextContent(draft);
 });
 
+it.each([
+  ["Claude", "claude", "bypassPermissions", "Ask for approval"],
+  ["Codex", "codex", "agent-full-access", "Auto"],
+] as const)(
+  "reviews %s Full access on Home for one new chat",
+  async (name, agent, id, initial) => {
+    const { start } = localHomeBridge();
+    await mountComposer(fixture({ start: "ready" }), true);
+    const input = await chooseHomeAgent(name);
+    await input.fill("Keep this draft");
+    const dialog = page.getByRole("alertdialog", {
+      name: "Enable Full access?",
+    });
+    const review = async () => {
+      await click("Access: " + initial);
+      await page.getByRole("button", { name: /^Full access/ }).click();
+      await expect.element(dialog).toHaveTextContent("Fixture workspace");
+      await expect
+        .element(dialog)
+        .toHaveTextContent(name + " can read and edit");
+    };
+    await review();
+    await click("Cancel");
+    await expect.element(input).toHaveTextContent("Keep this draft");
+    await review();
+    await click("Enable");
+    const full = page.getByRole("button", { name: "Access: Full access" });
+    await expect.element(full).toBeVisible();
+    await expect.element(input).toHaveTextContent("Keep this draft");
+    await chooseHomeAgent("Grida");
+    await expect
+      .element(await chooseHomeAgent(name))
+      .toHaveTextContent("Keep this draft");
+    await review();
+    await click("Enable");
+    await expect.element(full).toBeVisible();
+    expect(start).not.toHaveBeenCalled();
+    await send.click();
+    await expect
+      .poll(() => start.mock.calls)
+      .toEqual([
+        [
+          "fixture-workspace",
+          agent,
+          "Keep this draft",
+          { mode: { id, confirmed: true } },
+        ],
+      ]);
+    await expect.element(dialog).not.toBeInTheDocument();
+  }
+);
+
 it("keeps Grida's subscription warning out of local Home composers", async () => {
   const f = fixture({ start: "ready" });
   localHomeBridge();
@@ -1172,8 +1230,17 @@ it("isolates Home drafts across agents and destinations, keeps failures and supp
   await expect
     .element(await chooseHomeAgent("Codex"))
     .toHaveTextContent("Local message");
+  await click("Access: Auto");
+  await page.getByRole("button", { name: /^Full access/ }).click();
+  await click("Enable");
+  await expect
+    .element(page.getByRole("button", { name: "Access: Full access" }))
+    .toBeVisible();
   await page.getByTestId("desktop-home-workspace-picker").click();
   await page.getByRole("option", { name: "Other project" }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Access: Auto" }))
+    .toBeVisible();
   await expect
     .poll(() => preview.mock.calls.at(-1))
     .toEqual(["other-workspace", "codex"]);

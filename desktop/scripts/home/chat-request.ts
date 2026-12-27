@@ -1,6 +1,6 @@
 // GRIDA-SEC-004 — stage only the choices Main saw for this account and folder.
 import {
-  ACP_HOME_MODES,
+  AcpAccessMode,
   type AcpAgent,
   type AcpHomePreview,
 } from "../../src/acp-contract";
@@ -63,7 +63,27 @@ export function chatRequest(
     if (!Object.hasOwn(changes, type)) continue;
     const value = (changes as Record<string, unknown>)[type];
     let id: string;
-    if (type === "plan" && agent === "codex" && typeof value === "boolean")
+    if (type === "mode") {
+      if (typeof value === "string") id = value;
+      else if (
+        value &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        "id" in value &&
+        typeof value.id === "string" &&
+        "confirmed" in value &&
+        value.confirmed === true &&
+        Object.keys(value).length === 2
+      )
+        id = value.id;
+      else throw new Error("Invalid access choice");
+      if (!AcpAccessMode.home(agent, id, typeof value !== "string"))
+        throw new Error("Review your access choice before sending.");
+    } else if (
+      type === "plan" &&
+      agent === "codex" &&
+      typeof value === "boolean"
+    )
       id = value ? "plan" : "default";
     else if (
       type === "ultracode" &&
@@ -81,8 +101,7 @@ export function chatRequest(
     const selected = preview?.[
       type === "model" ? "models" : type
     ]?.options.find((option) => option.id === id);
-    if (!selected || (type === "mode" && !ACP_HOME_MODES[agent].includes(id)))
-      throw new Error("Review your choices before sending.");
+    if (!selected) throw new Error("Review your choices before sending.");
     choices.push({ type, selected });
   }
   return { agent, text, choices };

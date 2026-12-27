@@ -2698,6 +2698,109 @@ describe("Videos comments in local chats", () => {
 });
 
 describe("Home to workspace", () => {
+  it.each([
+    ["codex", "agent", "agent-full-access"],
+    ["claude", "auto", "bypassPermissions"],
+  ] as const)(
+    "applies reviewed %s access to the intended chat before its first prompt",
+    async (name, initial, id) => {
+      const { open } = fixture();
+      const peer = agent();
+      const selected = {
+        id,
+        name: "Full access",
+        description: "Outside the project",
+      };
+      const chat = open(undefined, true, {
+        agent: name,
+        text: "My new task",
+        choices: [{ type: "mode", selected }],
+      });
+      const { chatId } = chat.index();
+      await expect(chat.handoff({ type: "grida", chatId })).rejects.toThrow(
+        /before switching chats/
+      );
+      await expect(chat.dispatch({ type: "new", agent: name })).rejects.toThrow(
+        "Opening chat"
+      );
+      await expect(draft(chat, "Unrelated chat")).rejects.toThrow(
+        "Opening chat"
+      );
+      const report = (value: string) =>
+        peer.emit({
+          type: "models",
+          models: { selected: "a", options: [{ id: "a", name: "Alpha" }] },
+          mode: {
+            selected: value,
+            options: [{ id: initial, name: "Auto" }, selected],
+          },
+        });
+      peer.start.mockImplementationOnce(async () => {
+        report(initial);
+        return "session";
+      });
+      const ready = Promise.withResolvers<void>();
+      peer.setMode.mockImplementationOnce(async (value) => {
+        await ready.promise;
+        report(value);
+      });
+      chat.present();
+      await vi.waitFor(() =>
+        expect(peer.setMode).toHaveBeenCalledExactlyOnceWith(id)
+      );
+      expect(peer.prompt).not.toHaveBeenCalled();
+      ready.resolve();
+      await vi.waitFor(() => expect(peer.prompt).toHaveBeenCalledTimes(1));
+      expect(chat.present()).toMatchObject({
+        chatId,
+        agent: name,
+        mode: { selected: id },
+      });
+      expect(chat.view().messages[0]).toMatchObject({
+        role: "user",
+        text: "My new task",
+      });
+      expect(peer.setMode).toHaveBeenCalledTimes(1);
+      expect(peer.prompt).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it("keeps the Home draft unsent when the agent changes the reviewed scope", async () => {
+    const { open } = fixture();
+    const peer = agent();
+    const selected = {
+      id: "agent-full-access",
+      name: "Full access",
+      description: "Original scope",
+    };
+    const chat = open(undefined, true, {
+      agent: "codex",
+      text: "Review me",
+      choices: [{ type: "mode", selected }],
+    });
+    peer.start.mockImplementationOnce(async () => {
+      peer.emit({
+        type: "models",
+        models: { selected: "a", options: [{ id: "a", name: "Alpha" }] },
+        mode: {
+          selected: "agent",
+          options: [
+            { id: "agent", name: "Auto" },
+            { ...selected, description: "Changed scope" },
+          ],
+        },
+      });
+      return "session";
+    });
+    chat.present();
+    await vi.waitFor(() =>
+      expect(chat.view().error).toContain("permission option changed")
+    );
+    expect(chat.view().draft).toBe("Review me");
+    expect(peer.setMode).not.toHaveBeenCalled();
+    expect(peer.prompt).not.toHaveBeenCalled();
+  });
+
   it.each(["claude", "codex"] as const)(
     "applies %s settings, preserves other drafts, and sends only on first presentation",
     async (name) => {
