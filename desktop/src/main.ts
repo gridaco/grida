@@ -89,10 +89,13 @@ import {
 } from "./main/native-image-routes";
 import { VoiceService } from "./main/voice";
 import { installVoiceMicrophonePolicy } from "./main/voice-microphone";
-import { NativeChatSelections } from "./main/native-chat-selections";
+import type { NativeChatSelections } from "./main/native-chat-selections";
 import { ModelCatalogueStore } from "@grida/ai-host/model-catalogue";
 import { NativeDesktopAgent } from "./main/native-desktop-agent";
-import { NativeAgentProcess } from "./main/native-agent-process";
+import {
+  openNativeChatSelections,
+  nativeWorkspaceChatIpc,
+} from "./main/native-workspace-chat";
 import { NativeDesktopProfile } from "./main/native-desktop-profile";
 import { NativeDevelopmentResources } from "./main/native-development-resources";
 import { configurationErrorMessage } from "./main/native-agent-config";
@@ -1288,24 +1291,10 @@ app.on("ready", async () => {
       user_data_path: profile.userData,
     });
     if (nativeDesktopAgent) {
-      const native = nativeDesktopAgent;
-      chatSelections = await NativeChatSelections.open({
-        userDataPath: profile.userData,
-        choice: (workspaceId, profileId) =>
-          native.selectionChoice(workspaceId, profileId),
-        normalize: (workspaceId, selected) =>
-          native.normalizeSubscriptionChoice(workspaceId, selected),
-        initial: (workspaceId) => native.initialSelection(workspaceId),
-        legacy: (workspaceId, value) =>
-          native.legacySelection(workspaceId, value),
-        query: (workspaceId, sessionId, operation, body) =>
-          native.selectionRequest(workspaceId, sessionId, operation, body),
-      });
-      void chatSelections
-        .recover()
-        .catch(() =>
-          console.error("[grida] pending chat selection needs recovery")
-        );
+      chatSelections = await openNativeChatSelections(
+        nativeDesktopAgent,
+        profile.userData
+      );
     }
   } catch {
     console.error("[grida] desktop preferences could not be read");
@@ -1544,13 +1533,7 @@ app.on("ready", async () => {
     retire_workspace_surfaces: (event, viewId) =>
       nativeEditorMcp?.retireView(event, viewId),
     ...(native && {
-      resolve_native_chat: (_window, workspaceId, profileId) =>
-        native.currentForWindow(workspaceId, profileId),
-      ensure_native_chat: (workspaceId, requireCurrent) =>
-        native.ensure(workspaceId, requireCurrent),
-      supports_automatic_approval_review: () =>
-        NativeAgentProcess.supportsScopedApprovals(profile.resourcesPath),
-      native_chat_skills: (workspaceId) => native.skills(workspaceId),
+      ...nativeWorkspaceChatIpc(native, profile.resourcesPath),
       resolve_welcome_chat_workspace: (workspaceId) =>
         native.welcomeWorkspace(workspaceId),
       forget_native_workspace: (workspaceId) =>
@@ -1578,22 +1561,6 @@ app.on("ready", async () => {
           native.ensureDocument(key, requireCurrent),
         close: (key) => native.closeDocument(key),
       },
-      native_chat_profiles: native.selectableProfiles
-        ? {
-            list: (workspaceId) => native.profiles(workspaceId),
-            isSavedSubscription: (workspaceId, profileId) =>
-              native.isSavedSubscription(workspaceId, profileId),
-            turnCapabilities: (workspaceId, profileId, model) =>
-              native.turnCapabilities(workspaceId, profileId, model),
-            select: (workspaceId, selection, requireCurrent) =>
-              native.selectProfile(workspaceId, selection, requireCurrent),
-            fallback: () => native.fallbackProfile(),
-            welcome: () => native.welcomeProfiles(),
-            welcomeSaved: (selection) =>
-              native.welcomeSavedSubscriptionChoice(selection),
-          }
-        : undefined,
-      native_chatgpt_oauth: native.chatgptOAuth,
     }),
     on_onboarding_complete: async ({ window, workspace_id: workspaceId }) => {
       try {

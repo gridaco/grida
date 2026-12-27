@@ -34,13 +34,17 @@ async function compileEntry(name, source) {
     root: desktop,
     configFile: path.join(
       desktop,
-      name === "main" ? "vite.main.config.ts" : "vite.preload.config.ts"
+      name === "services-sidecar"
+        ? "vite.services-sidecar.config.ts"
+        : name === "main"
+          ? "vite.main.config.ts"
+          : "vite.preload.config.ts"
     ),
     mode: "production",
     logLevel: "warn",
     // Resolve the same Node exports as Forge and bench-chat-startup.mjs.
     resolve:
-      name === "main"
+      name === "main" || name === "services-sidecar"
         ? {
             conditions: ["node"],
             mainFields: ["module", "jsnext:main", "jsnext"],
@@ -89,7 +93,7 @@ async function stageNativeResources() {
     process.env.CARGO_TARGET_DIR || "target"
   );
   for (const name of ["grida-agent", "agent-kit-sandbox-helper"]) {
-    const binary = path.join(output, "native-agent", name);
+    const binary = path.join(output, "extensions", "native-agent", name);
     const temporary = binary + ".tmp-" + process.pid;
     await copyFile(path.join(target, "debug", name), temporary);
     await rename(temporary, binary);
@@ -125,8 +129,8 @@ async function buildApp() {
     output,
     renderer,
     path.join(output, "adapters"),
-    path.join(output, "native-agent"),
     path.join(output, "extensions"),
+    path.join(output, "extensions", "native-agent"),
   ]) {
     await mkdir(directory, { recursive: true });
     if (!(await lstat(directory)).isDirectory())
@@ -139,22 +143,19 @@ async function buildApp() {
   await stageNativeResources();
   await buildAcpAdapters();
   await compileEntry("main", "acp-electron.ts");
+  await compileEntry("services-sidecar", "../src/services-sidecar.ts");
   await compileEntry("preload", "acp-preload.ts");
   await compileEntry("chat-preload", "acp-chat-preload.ts");
   await compileEntry(
     "browser-guest-preload",
     "../src/browser-guest-preload.ts"
   );
-  let videoPaneResolved = false;
-  let videoStateResolved = false;
-  let paneResolved = false;
-  let windowStateResolved = false;
   await build({
     configFile: path.join(desktop, "vite.renderer.config.ts"),
     mode: "development",
     plugins: [
       {
-        name: "grida-acp-workspace-pane",
+        name: "grida-development-entry",
         enforce: "pre",
         transformIndexHtml: {
           order: "pre",
@@ -164,41 +165,11 @@ async function buildApp() {
             return html.replace('src="/main.tsx"', 'src="/acp-entry.tsx"');
           },
         },
-        resolveId(source, importer) {
-          const workbench = importer?.endsWith(
-            "/scaffolds/desktop/workbench/workspace-workbench.tsx"
-          );
-          const video = importer?.endsWith(
-            "/desktop/renderer/video-workspace.tsx"
-          );
-          if (!workbench && !video) return;
-          const entry = source
-            .split("/")
-            .pop()
-            ?.replace(/\.tsx?$/, "");
-          if (entry === "agent-pane") {
-            if (video) videoPaneResolved = true;
-            else paneResolved = true;
-          } else if (entry === "use-native-chat-window-state") {
-            if (video) videoStateResolved = true;
-            else windowStateResolved = true;
-          } else return;
-          return path.join(desktop, "renderer", "acp-workspace-pane.tsx");
-        },
       },
     ],
     logLevel: "warn",
     build: { outDir: renderer },
   });
-  if (
-    !paneResolved ||
-    !windowStateResolved ||
-    !videoPaneResolved ||
-    !videoStateResolved
-  )
-    throw new Error(
-      "Could not locate the workspace chat pane in the development renderer."
-    );
   verifyRendererBundle(renderer);
   await writeFile(ready, "Grida ACP Dev\n", { flag: "wx" });
   console.log(`Built ${output}`);
@@ -272,11 +243,12 @@ async function main() {
   for (const file of [
     ".ready",
     "main.js",
+    "services-sidecar.js",
     "preload.js",
     "chat-preload.js",
     "browser-guest-preload.js",
     "renderer/index.html",
-    "native-agent/grida-agent",
+    "extensions/native-agent/grida-agent",
     "adapters/claude.mjs",
     "adapters/codex.mjs",
   ]) {

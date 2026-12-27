@@ -2,6 +2,7 @@
 
 import {
   useCallback,
+  useLayoutEffect,
   useRef,
   useState,
   useEffect,
@@ -9,10 +10,19 @@ import {
   type ComponentProps,
   type RefObject,
 } from "react";
+import { AgentMark, names, type ChatAgent } from "./chat-agents";
+import {
+  useChatDirectory,
+  type ChatListController,
+  type ChatListData,
+} from "./use-chat-directory";
+import { toast } from "sonner";
 import { Command as CommandPrimitive } from "cmdk";
 import { startOfToday, subDays } from "date-fns";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import {
+  ArchiveIcon,
+  HashIcon,
   ListIcon,
   EllipsisVerticalIcon,
   EyeOffIcon,
@@ -25,6 +35,7 @@ import { Dialog, DialogTrigger, DialogTitle } from "@app/ui/components/dialog";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
+  DropdownMenuItem,
   DropdownMenuContent,
 } from "@app/ui/components/dropdown-menu";
 import {
@@ -46,31 +57,38 @@ import {
   ContextMenuTrigger,
 } from "@app/ui/components/context-menu";
 
-type ChatListState = {
-  sessions: readonly string[];
-  selected: string | null;
-  hasUnreadChats?: boolean;
-  profileBusy?: boolean;
-  catalogLoading?: boolean;
-  catalogError?: string | null;
-  catalogCursor?: string | null;
-  nextCatalogCursor?: string | null;
-};
+/** Radix restores focus after the exit animation. By then a different chat
+ * or the drawer may already have received focus. Keep the original owner
+ * through that last callback, including when a menu action closes it. */
+export function useChatOptions<T extends string | number>(
+  scope: T,
+  current: () => T | undefined,
+  drawer: RefObject<boolean>
+) {
+  const [menu, setMenu] = useState<{ scope: T } | null>(null);
+  const openedFor = useRef<T>(scope);
+  const active = menu?.scope === scope ? menu : null;
+  return {
+    open: active !== null,
+    onOpenChange(open: boolean) {
+      if (open) openedFor.current = scope;
+      setMenu(open ? { scope } : null);
+    },
+    close() {
+      setMenu((menu) => (menu === active ? null : menu));
+    },
+    canRestore(event: Event) {
+      if (drawer.current || openedFor.current !== current()) {
+        event.preventDefault();
+        return false;
+      }
+      if (document.activeElement?.closest("[data-composer-editor]"))
+        event.preventDefault();
+      return true;
+    },
+  };
+}
 
-type ChatListController = {
-  chatTitle(id: string): string;
-  chatReadState(id: string): { unread: boolean } | undefined;
-  chatLastActivityAtMs(id: string): number | undefined;
-  markChatUnread(id: string): void;
-  select(id: string | null): void;
-  listChats?(cursor?: string | null, archived?: boolean): void;
-};
-
-type ChatListData = {
-  state: ChatListState;
-  controller: ChatListController;
-  activityFor(id: string): ChatActivity;
-};
 function ChatListButton({ className, ...props }: ComponentProps<"button">) {
   return (
     <button
@@ -124,13 +142,16 @@ function ChatListRowContents({
   title,
   unread,
   activity,
+  agent,
 }: {
+  agent?: ChatAgent;
   title: string;
   unread?: boolean;
   activity: ChatActivity;
 }) {
   return (
     <>
+      {agent && <AgentMark agent={agent} />}
       <span className={`min-w-0 flex-1 ${layout.chatListTitle}`}>
         <span>{title}</span>
       </span>
@@ -181,6 +202,7 @@ function ChatListSwipePreview({
                       )}
                     >
                       <ChatListRowContents
+                        agent={controller.chatAgent?.(id)}
                         title={controller.chatTitle(id)}
                         unread={controller.chatReadState(id)?.unread}
                         activity={activityFor(id)}
@@ -220,9 +242,11 @@ function ChatListSwipePreview({
 /** The drawer owns gestures, selection, keyboard search and focus. Each agent
  * surface supplies its own saved chats and the actions it can perform. */
 export function ChatListHeader({
-  controller,
-  state,
-  activityFor,
+  controller: source,
+  state: ownState,
+  activityFor: ownActivity,
+  activeLocalChat,
+  archived = false,
   disabled = false,
   readOnly = false,
   onChatSelected,
@@ -233,6 +257,8 @@ export function ChatListHeader({
   chatListTrigger,
   openRef,
 }: ChatListData & {
+  activeLocalChat?: string;
+  archived?: boolean;
   disabled?: boolean;
   /** Allow browsing, search and row menus while a chat cannot be switched. */
   readOnly?: boolean;
@@ -247,13 +273,29 @@ export function ChatListHeader({
   chatListTrigger?: RefObject<HTMLButtonElement | null>;
   openRef?: RefObject<boolean>;
 }) {
+  const {
+    state,
+    controller,
+    activityFor,
+    entryFor,
+    changing,
+    archives,
+    browsingArchive,
+    setBrowsingArchive,
+  } = useChatDirectory({
+    controller: source,
+    state: ownState,
+    activityFor: ownActivity,
+    activeLocalChat,
+    archived,
+  });
   const localOpen = useRef(false);
   const pickerOpen = openRef ?? localOpen;
   const [presentation, setPresentation] = useState<
     "closed" | "preview" | "open" | "swipe"
   >("closed");
   const open = presentation === "open" || presentation === "swipe";
-  const selectionDisabled = readOnly || state.profileBusy;
+  const selectionDisabled = readOnly || state.profileBusy || changing;
   const previewing = presentation === "preview";
   const pickerPreview = useRef(false);
   const returnFocusToTrigger = useRef(true);
@@ -268,17 +310,23 @@ export function ChatListHeader({
     setSearchOpen(false);
     setPresentation("closed");
   }, [pickerOpen]);
+  // Keep the swipe listeners mounted across title and activity refreshes.
+  const loadList = useRef(controller);
+  useLayoutEffect(() => {
+    loadList.current = controller;
+  }, [controller]);
   const openChatList = useCallback(
     (presentation: "open" | "swipe") => {
       pickerOpen.current = true;
       pickerPreview.current = false;
       returnFocusToTrigger.current = presentation === "open";
+      setBrowsingArchive(false);
       setPresentation(presentation);
       selecting.current = false;
       afterDismiss.current = null;
-      void controller.listChats?.(null, false);
+      void loadList.current.listChats?.(null, false);
     },
-    [controller, pickerOpen]
+    [pickerOpen]
   );
 
   const bindOpening = useCallback(
@@ -448,12 +496,18 @@ export function ChatListHeader({
                         >
                           {ids.map((id) => {
                             const chatTitle = controller.chatTitle(id);
+                            const agent = controller.chatAgent?.(id);
                             const readState = controller.chatReadState(id);
                             const activeRow = state.selected === id;
+                            const entry = entryFor(id);
                             const row = (
                               <CommandPrimitive.Item
                                 value={`chat:${id}`}
                                 disabled={selectionDisabled}
+                                aria-label={chatTitle}
+                                aria-description={
+                                  agent ? names[agent] : undefined
+                                }
                                 aria-current={activeRow ? "true" : undefined}
                                 className={cn(
                                   chatListRowClassName,
@@ -464,6 +518,7 @@ export function ChatListHeader({
                                 onSelect={() => selectChatFromList(id)}
                               >
                                 <ChatListRowContents
+                                  agent={agent}
                                   title={chatTitle}
                                   unread={readState?.unread}
                                   activity={activityFor(id)}
@@ -475,7 +530,7 @@ export function ChatListHeader({
                                 key={id}
                                 className={`group/chat-row ${layout.chatListRow}`}
                               >
-                                {readState ? (
+                                {readState && !entry ? (
                                   <ContextMenu>
                                     <ContextMenuTrigger asChild>
                                       {row}
@@ -516,10 +571,24 @@ export function ChatListHeader({
                                       event.stopPropagation()
                                     }
                                   >
-                                    {renderOptions(id, (action) => {
-                                      afterDismiss.current = action;
-                                      closeChatList();
-                                    })}
+                                    {entry ? (
+                                      <>
+                                        <DropdownMenuItem
+                                          disabled={selectionDisabled}
+                                          onSelect={() =>
+                                            selectChatFromList(id)
+                                          }
+                                        >
+                                          Open chat
+                                        </DropdownMenuItem>
+                                        <CopyChatId id={entry.id} />
+                                      </>
+                                    ) : (
+                                      renderOptions(id, (action) => {
+                                        afterDismiss.current = action;
+                                        closeChatList();
+                                      })
+                                    )}
                                   </DropdownMenuContent>
                                 </DropdownMenu>
                               </div>
@@ -568,13 +637,17 @@ export function ChatListHeader({
                     </CommandEmpty>
                     {state.sessions.map((id) => {
                       const title = controller.chatTitle(id);
+                      const agent = controller.chatAgent?.(id);
                       return (
                         <CommandItem
                           key={id}
-                          value={`${id} ${title}`}
+                          aria-label={title}
+                          aria-description={agent ? names[agent] : undefined}
+                          value={`${id} ${title} ${agent ? names[agent] : ""}`}
                           disabled={selectionDisabled}
                           onSelect={() => selectChatFromList(id)}
                         >
+                          {agent && <AgentMark agent={agent} />}
                           <span className="min-w-0 flex-1 truncate">
                             {title}
                           </span>
@@ -584,12 +657,27 @@ export function ChatListHeader({
                     })}
                   </CommandList>
                 </CommandDialog>
-                {footer}
+                {archives ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-pressed={browsingArchive}
+                    onClick={() => setBrowsingArchive(!browsingArchive)}
+                  >
+                    <ArchiveIcon aria-hidden className="size-3" />
+                    {browsingArchive ? "All chats" : "Archived"}
+                  </Button>
+                ) : (
+                  footer
+                )}
                 {(state.catalogCursor || state.catalogError) && (
                   <ChatListButton
                     className="h-6 px-2 text-xs"
                     disabled={state.catalogLoading}
-                    onClick={() => void controller.listChats?.()}
+                    onClick={() => {
+                      setBrowsingArchive(false);
+                      void controller.listChats?.();
+                    }}
                   >
                     Newest chats
                   </ChatListButton>
@@ -696,4 +784,20 @@ export function selectAll(input: HTMLInputElement | null) {
   if (!input) return;
   input.focus();
   input.select();
+}
+
+export function CopyChatId({ id }: { id: string }) {
+  return (
+    <DropdownMenuItem
+      onSelect={() =>
+        void navigator.clipboard.writeText(id).then(
+          () => toast.success("Chat ID copied"),
+          () => toast.error("Couldn't copy to the clipboard.")
+        )
+      }
+    >
+      <HashIcon aria-hidden />
+      Copy chat ID
+    </DropdownMenuItem>
+  );
 }

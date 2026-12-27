@@ -102,27 +102,77 @@ export namespace ipc_sender {
     revoke: () => void,
     permitSameDocument?: (url: string, stage: "start" | "commit") => boolean
   ): () => void {
+    let group = navigationObservers.get(sender);
+    if (!group) {
+      group = observeNavigation(sender);
+      navigationObservers.set(sender, group);
+    }
+    const owner = { revoke, permitSameDocument };
+    group.owners.add(owner);
+    return () => {
+      if (!group.owners.delete(owner) || group.owners.size) return;
+      navigationObservers.delete(sender);
+      group.stop();
+    };
+  }
+
+  // Several chat, editor and browser capabilities share the same frame. One
+  // Electron subscription fans out to independent revocation decisions. Take
+  // a snapshot because revoking one capability can release another.
+  const navigationObservers = new WeakMap<
+    WebContents,
+    ReturnType<typeof observeNavigation>
+  >();
+  function observeNavigation(sender: WebContents) {
+    const owners = new Set<{
+      revoke: () => void;
+      permitSameDocument?: (url: string, stage: "start" | "commit") => boolean;
+    }>();
+    function revokeAll(url?: string, stage?: "start" | "commit") {
+      const snapshot = [...owners];
+      for (const owner of snapshot) {
+        try {
+          if (
+            stage &&
+            url !== undefined &&
+            owner.permitSameDocument?.(url, stage)
+          )
+            continue;
+        } catch {
+          // A failed admission check cannot extend a capability.
+        }
+        try {
+          owner.revoke();
+        } catch {
+          // One failed cleanup must not skip the remaining owners. The
+          // thrown error may contain a full URL or private project details.
+          console.error("[grida] Frame capability cleanup failed.");
+        }
+      }
+    }
     const navigating = (details: WebContentsDidStartNavigationEventParams) => {
-      if (
-        details.isMainFrame &&
-        !(details.isSameDocument && permitSameDocument?.(details.url, "start"))
-      )
-        revoke();
+      if (!details.isMainFrame) return;
+      if (details.isSameDocument) revokeAll(details.url, "start");
+      else revokeAll();
     };
     const inPage = (_event: unknown, url: string, isMainFrame: boolean) => {
-      if (isMainFrame && !permitSameDocument?.(url, "commit")) revoke();
+      if (isMainFrame) revokeAll(url, "commit");
     };
+    const revoke = () => revokeAll();
     sender.on("did-start-navigation", navigating);
     sender.on("did-navigate-in-page", inPage);
     sender.on("did-navigate", revoke);
-    sender.once("destroyed", revoke);
-    sender.once("render-process-gone", revoke);
-    return () => {
-      sender.off("did-start-navigation", navigating);
-      sender.off("did-navigate-in-page", inPage);
-      sender.off("did-navigate", revoke);
-      sender.off("destroyed", revoke);
-      sender.off("render-process-gone", revoke);
+    sender.on("destroyed", revoke);
+    sender.on("render-process-gone", revoke);
+    return {
+      owners,
+      stop() {
+        sender.off("did-start-navigation", navigating);
+        sender.off("did-navigate-in-page", inPage);
+        sender.off("did-navigate", revoke);
+        sender.off("destroyed", revoke);
+        sender.off("render-process-gone", revoke);
+      },
     };
   }
 }

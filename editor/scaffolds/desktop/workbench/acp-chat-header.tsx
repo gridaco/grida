@@ -10,7 +10,6 @@ import {
   ExternalLinkIcon,
   FolderIcon,
   GitForkIcon,
-  HashIcon,
   SearchIcon,
   Undo2Icon,
   PencilIcon,
@@ -41,7 +40,13 @@ import { WorkspaceMention } from "@/kits/composer/workspace-mention";
 import type { AcpView } from "@/lib/agent-chat/acp-contract";
 import { AcpChatController } from "./acp-chat-controller";
 import { ChatActivityIndicators } from "./chat-activity-indicators";
-import { ChatListHeader, ChatTitleInput, selectAll } from "./chat-list-header";
+import {
+  ChatListHeader,
+  ChatTitleInput,
+  selectAll,
+  CopyChatId,
+  useChatOptions,
+} from "./chat-list-header";
 
 type Row = AcpView["chats"][number];
 type Edit = { kind: "rename" | "delete"; row: Row };
@@ -65,6 +70,12 @@ export function AcpChatHeader({
   const { chats, agent, chatId } = view;
   const trigger = useRef<HTMLButtonElement>(null);
   const openingFind = useRef(false);
+  const pickerOpen = useRef(false);
+  const options = useChatOptions(
+    chatId,
+    () => controller.read().view?.chatId,
+    pickerOpen
+  );
   const titleInput = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState<Edit>();
   const [title, setTitle] = useState("");
@@ -95,6 +106,7 @@ export function AcpChatHeader({
   const list = useMemo(
     () => ({
       chatTitle: (id: string) => rows.get(id)?.title || "New chat",
+      chatAgent: (id: string) => rows.get(id)?.agent,
       chatReadState: (id: string) => ({ unread: !!rows.get(id)?.unread }),
       chatLastActivityAtMs: (id: string) => rows.get(id)?.updatedAtMs,
       markChatUnread: (id: string) => dispatch({ type: "unread", id }),
@@ -234,17 +246,7 @@ export function AcpChatHeader({
               sideOffset={8}
               className="w-max max-w-(--radix-dropdown-menu-content-available-width)"
             >
-              <DropdownMenuItem
-                onSelect={() =>
-                  void navigator.clipboard.writeText(id).then(
-                    () => toast.success("Chat ID copied"),
-                    () => toast.error("Couldn't copy to the clipboard.")
-                  )
-                }
-              >
-                <HashIcon aria-hidden />
-                Copy chat ID
-              </DropdownMenuItem>
+              <CopyChatId id={id} />
               {controller.canCopyWorkingDirectory && (
                 <DropdownMenuItem
                   onSelect={() =>
@@ -296,6 +298,9 @@ export function AcpChatHeader({
   return (
     <ChatListHeader
       chatListTrigger={trigger}
+      openRef={pickerOpen}
+      activeLocalChat={chatId}
+      archived={archived}
       controller={list}
       state={{
         sessions: visible.map((row) => row.id),
@@ -365,7 +370,7 @@ export function AcpChatHeader({
         </Button>
       )}
       {current?.title && !inline && (
-        <DropdownMenu>
+        <DropdownMenu open={options.open} onOpenChange={options.onOpenChange}>
           <DropdownMenuTrigger asChild>
             <Button
               type="button"
@@ -381,6 +386,10 @@ export function AcpChatHeader({
             align="end"
             className="w-52"
             onCloseAutoFocus={(event) => {
+              if (!options.canRestore(event)) {
+                openingFind.current = false;
+                return;
+              }
               if (openingFind.current) {
                 openingFind.current = false;
                 if (onFind) queueMicrotask(onFind);

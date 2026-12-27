@@ -31,7 +31,6 @@ import {
   EyeOffIcon,
   FolderIcon,
   GitForkIcon,
-  HashIcon,
   PanelLeftOpenIcon,
   PencilIcon,
   SearchIcon,
@@ -80,7 +79,14 @@ import {
   type NativeChatController,
   type NativeChatView,
 } from "@/lib/agent-chat/native-chat-controller";
-import { ChatListHeader, ChatTitleInput, selectAll } from "./chat-list-header";
+import {
+  ChatListHeader,
+  ChatTitleInput,
+  selectAll,
+  CopyChatId,
+  useChatOptions,
+} from "./chat-list-header";
+import { useChatAgents, useRestoreChatWindow } from "./chat-agents";
 import { useNativeChatWindowState } from "./use-native-chat-window-state";
 import { ChatGptRecoveryNotice } from "../shared/chatgpt-recovery-notice";
 import { ChatGptSubscriptionRecovery } from "@/lib/agent-chat/chatgpt-subscription-recovery";
@@ -141,9 +147,6 @@ export function NativeChatHeader({
   onOpenDraftWindow?: () => Promise<void>;
 }) {
   const catalog = useDesktopBridge()?.chatCatalog;
-  const [optionsMenu, setOptionsMenu] = useState<{ scope: number } | null>(
-    null
-  );
   const [openingWindow, setOpeningWindow] = useState(false);
   const [renameTarget, setRenameTarget] = useState<{
     scope: number;
@@ -158,8 +161,11 @@ export function NativeChatHeader({
     ? controller.chatTitle(state.selected)
     : NEW_CHAT_TITLE;
   const entry = state.catalogEntry;
-  const currentOptions =
-    optionsMenu?.scope === state.scope ? optionsMenu : null;
+  const options = useChatOptions(
+    state.scope,
+    () => controller.read().scope,
+    pickerOpen
+  );
   const canOpenWindow =
     !!onOpenWindow &&
     !disabled &&
@@ -172,6 +178,12 @@ export function NativeChatHeader({
     !state.loading &&
     state.selected === null &&
     !!controller.windowDraftId;
+  useRestoreChatWindow(
+    "grida",
+    state.selected,
+    canOpenWindow || canOpenDraftWindow,
+    () => void openChatWindow()
+  );
   const showOptions =
     state.selected !== null &&
     (entry || state.catalogEntryError || canOpenWindow || onFind);
@@ -215,7 +227,7 @@ export function NativeChatHeader({
     setOpeningWindow(true);
     try {
       await open();
-      setOptionsMenu((menu) => (menu === currentOptions ? null : menu));
+      options.close();
     } catch (error) {
       if (
         !selected &&
@@ -387,12 +399,7 @@ export function NativeChatHeader({
         </Button>
       )}
       {showOptions && (
-        <DropdownMenu
-          open={currentOptions !== null}
-          onOpenChange={(open) =>
-            setOptionsMenu(open ? { scope: state.scope } : null)
-          }
-        >
+        <DropdownMenu open={options.open} onOpenChange={options.onOpenChange}>
           <DropdownMenuTrigger asChild>
             <Button
               type="button"
@@ -408,6 +415,11 @@ export function NativeChatHeader({
             align="end"
             className="w-52"
             onCloseAutoFocus={(e) => {
+              if (!options.canRestore(e)) {
+                openingFind.current = false;
+                renaming.current = false;
+                return;
+              }
               if (openingFind.current) {
                 openingFind.current = false;
                 // Let Radix restore the trigger before Find captures focus.
@@ -649,12 +661,7 @@ function ChatMenuItems({
               sideOffset={8}
               className="w-max max-w-(--radix-dropdown-menu-content-available-width)"
             >
-              <DropdownMenuItem
-                onSelect={() => void copyChatValue(copyId, "Chat ID copied")}
-              >
-                <HashIcon aria-hidden />
-                Copy chat ID
-              </DropdownMenuItem>
+              <CopyChatId id={copyId} />
               {workingDirectory && (
                 <DropdownMenuItem
                   onSelect={() =>
@@ -803,6 +810,7 @@ export function NativeModelPicker({
 }) {
   const desktop = useDesktopBridge();
   const [open, setOpen] = useState(false);
+  const hosted = useChatAgents()?.hosted !== false;
   const [view, setView] = useState<"effort" | "models">("effort");
   const [allModels, setAllModels] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
@@ -816,7 +824,8 @@ export function NativeModelPicker({
     savedSelection ?? profiles?.choices.find((p) => p.id === profiles.active);
   const label =
     selected?.model ??
-    (!defaultUnavailable &&
+    (hosted &&
+    !defaultUnavailable &&
     (profiles?.active === null || (!profiles && !onSelect))
       ? "Default model"
       : !profiles || !onSelect
@@ -1032,7 +1041,7 @@ export function NativeModelPicker({
           onSearchChange={setModelSearch}
           empty="No models found. Add a provider in Settings."
         >
-          {!compact && (
+          {!compact && hosted && (
             <CommandGroup>
               <CommandItem
                 value="Default model"

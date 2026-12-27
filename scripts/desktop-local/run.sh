@@ -18,8 +18,9 @@ fail() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 case "${1:-}" in
   '') renderer_hot=0 ;;
+  agents) exec pnpm --dir desktop dev:acp ;;
   hot) renderer_hot=1 ;;
-  *) fail 'Usage: just desktop [hot]' ;;
+  *) fail 'Usage: just desktop [hot|agents]' ;;
 esac
 
 editor_account_ready() {

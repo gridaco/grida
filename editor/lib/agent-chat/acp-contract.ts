@@ -153,11 +153,44 @@ export type AcpAction =
   | { type: "answer"; id: string; option: string }
   | { type: "stop" }
   | { type: "refresh"; installationsOnly?: boolean };
+/** Metadata only. Listing the other chats must never launch a CLI or load a session. */
+export type AcpIndex = Pick<
+  AcpView,
+  "chatId" | "agent" | "agents" | "chats"
+> & { grida: boolean };
+export type AcpHandoff =
+  | { type: "grida"; chatId: string }
+  | { type: "open"; id: string }
+  | { type: "draft"; agent: AcpAgent };
+export type GridaChatSummary = {
+  id: string;
+  title: string;
+  updatedAtMs?: number;
+  unread?: boolean;
+  running?: boolean;
+  inputNeeded?: boolean;
+};
+/** Navigation never transports a prompt, attachment, credential or grant. */
+export type ChatDestination = {
+  agent: "grida" | AcpAgent;
+  id: string | null;
+  from?: string;
+  archived?: boolean;
+};
+export type ChatNavigation = {
+  index(): Promise<AcpIndex>;
+  listGrida(archived?: boolean): Promise<GridaChatSummary[]>;
+  choose(target: ChatDestination): Promise<void>;
+};
 export type AcpBridge = {
-  /** Only the workspace can create a chat window. Its peer can only return. */
+  /** Only the workspace can transfer ownership or create a chat window. */
   window?:
     | {
         role: "workspace";
+        index?(): Promise<AcpIndex>;
+        listGrida?(archived?: boolean): Promise<GridaChatSummary[]>;
+        onChoose?(fn: (target: ChatDestination) => void): () => void;
+        handoff?(target: AcpHandoff): Promise<AcpIndex>;
         popOut(chatId: string): Promise<void>;
         getWindowState(): Promise<NativeChatWindowState>;
         onWindowStateChange(
@@ -166,6 +199,7 @@ export type AcpBridge = {
       }
     | {
         role: "chat";
+        navigation?: ChatNavigation;
         returnToMainWindow(): Promise<void>;
         voice?: Pick<
           DesktopVoice,

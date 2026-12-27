@@ -7,7 +7,8 @@
 
 "use client";
 
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
+import { WorkspaceChatHost } from "./workspace-chat-host";
 import { cn } from "@app/ui/lib/utils";
 import {
   useDesktopBridge,
@@ -29,6 +30,12 @@ import { NativeExternalAgentPanel } from "./native-external-agent-panel";
 import type { NativeBackgroundProcessController } from "@/lib/agent-chat/native-background-process-controller";
 import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
 
+export type CapturedChatInput = Pick<
+  NativeChatController,
+  "capturedInputScope" | "submitCapturedInput" | "subscribe"
+> & {
+  read(): Pick<ReturnType<NativeChatController["read"]>, "scope" | "selected">;
+};
 export type AgentPaneProps = {
   workspace: Workspace;
   initialSession: string | null;
@@ -50,7 +57,7 @@ export type AgentPaneProps = {
   /** The workspace Processes panel uses the chat's live process controls. */
   showBackgroundProcesses?: boolean;
   /** Connects an optional host-owned input source to this pane's chat. */
-  bindCapturedInput?: (controller: NativeChatController) => () => void;
+  bindCapturedInput?: (controller: CapturedChatInput) => () => void;
   /** Artifact presentation supplied by the host. */
   surfaceHost?: NativeChatEditorSurfaces;
   onProjectOnly?: () => void;
@@ -63,7 +70,14 @@ export type AgentPaneProps = {
   className?: string;
 };
 
-export function AgentPane({
+export function AgentPane(props: AgentPaneProps) {
+  const host = useContext(WorkspaceChatHost);
+  if (!props.nativeOnly && host)
+    return <host.Pane key={props.workspace.id} {...props} />;
+  return <GridaAgentPane {...props} />;
+}
+
+export function GridaAgentPane({
   workspace,
   initialSession,
   initialProfileId,

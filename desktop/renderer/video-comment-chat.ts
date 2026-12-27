@@ -1,4 +1,4 @@
-import type { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
+import type { CapturedChatInput } from "@/scaffolds/desktop/workbench/agent-pane";
 import { FilmChatContext } from "../../editor/lib/desktop/film-chat-context";
 import { VideoCommentDeliveryError } from "./video-comment-delivery";
 
@@ -9,12 +9,7 @@ export type VideoComment = Readonly<{
   image?: File;
 }>;
 
-export type VideoChatInput = Pick<
-  NativeChatController,
-  "capturedInputScope" | "submitCapturedInput" | "subscribe"
-> & {
-  read(): Pick<ReturnType<NativeChatController["read"]>, "scope" | "selected">;
-};
+export type VideoChatInput = CapturedChatInput;
 type ChatBinding = { chat: VideoChatInput };
 type ChatTarget = { binding: ChatBinding; scope: number; token: string };
 

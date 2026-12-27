@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useState, type ReactNode } from "react";
-import { motion, useReducedMotion } from "motion/react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import {
   CheckIcon,
@@ -135,7 +134,6 @@ export function ModelPickerPopover({
   const activeSpeed = activeResponseSpeed(speed);
   const speedDescription = activeSpeed && `${activeSpeed.label} response speed`;
   const [panelHeight, setPanelHeight] = useState<number>();
-  const reducedMotion = useReducedMotion();
   const measurePanel = useCallback((node: HTMLDivElement | null) => {
     if (!node) return;
     const measure = () => setPanelHeight(node.offsetHeight);
@@ -215,20 +213,16 @@ export function ModelPickerPopover({
         collisionPadding={8}
         className="w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl p-0"
       >
-        <motion.div
-          initial={false}
-          animate={{ height: panelHeight ?? "auto" }}
-          transition={{
-            type: "tween",
-            duration: reducedMotion ? 0 : 0.18,
-            ease: "easeOut",
-          }}
-          className="overflow-hidden"
+        {/* The popover scales on entry. Start at natural height so that
+            transform never feeds back into the measured panel size. */}
+        <div
+          style={{ height: panelHeight }}
+          className="overflow-hidden transition-[height] duration-180 ease-out motion-reduce:transition-none"
         >
           <div ref={measurePanel} className="relative">
             {children}
           </div>
-        </motion.div>
+        </div>
       </PopoverContent>
     </Popover>
   );

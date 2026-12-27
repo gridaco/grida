@@ -126,8 +126,8 @@ function fixture() {
     publish: vi.fn<(view: AcpView) => void>(),
   };
   const owners: AcpWorkspace[] = [];
-  function open(file = host.file) {
-    const workspace = new AcpWorkspace({ ...host, file });
+  function open(file = host.file, startWithGrida = false) {
+    const workspace = new AcpWorkspace({ ...host, file, startWithGrida });
     owners.push(workspace);
     return workspace;
   }
@@ -173,6 +173,63 @@ function changeQueue(
   });
 }
 
+describe("workspace chat ownership", () => {
+  it("lists installations without launching or disclosing a draft, persists a switch, and rejects stale writes", async () => {
+    const { open, launch } = fixture();
+    const w = open(undefined, true);
+    const index = w.index(true);
+    expect(index.grida).toBe(true);
+    expect(index).not.toHaveProperty("messages");
+    expect(index).not.toHaveProperty("draft");
+    expect(() => w.present()).toThrow("The selected chat changed");
+    await expect(w.dispatch({ type: "new", agent: "claude" })).rejects.toThrow(
+      "Invalid chat"
+    );
+    expect(launch).not.toHaveBeenCalled();
+    const selected = await w.handoff({ type: "draft", agent: "claude" });
+    expect(selected.grida).toBe(false);
+    await draft(w, "Only this conversation");
+    await expect(w.handoff({ type: "grida", chatId: "wrong" })).rejects.toThrow(
+      "The selected chat changed"
+    );
+    await w.handoff({ type: "grida", chatId: selected.chatId });
+    await expect(draft(w, "stale")).rejects.toThrow("Invalid chat");
+    await w.close();
+    const restored = open(undefined, true);
+    expect(restored.index().grida).toBe(true);
+    const codex = await restored.handoff({ type: "draft", agent: "codex" });
+    expect(codex.chatId).not.toBe(selected.chatId);
+    expect(restored.view().draft).toBe("");
+    await restored.handoff({ type: "grida", chatId: codex.chatId });
+    await restored.handoff({ type: "open", id: selected.chatId });
+    expect(restored.view()).toMatchObject({
+      agent: "claude",
+      draft: "Only this conversation",
+    });
+    expect(launch).not.toHaveBeenCalled();
+    await restored.close();
+    expect(open(undefined, true).index()).toMatchObject({
+      grida: false,
+      agent: "claude",
+      chatId: selected.chatId,
+    });
+  });
+  it("does not transfer an in-flight turn or route an old answer to another runtime", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    const pending = peer.pending();
+    const target = { type: "grida" as const, chatId: w.view().chatId };
+    await send(w, "Review");
+    await expect(w.handoff(target)).rejects.toThrow("Finish");
+    expect(peer.close).not.toHaveBeenCalled();
+    pending.resolve("completed");
+    await setImmediate();
+    await w.handoff(target);
+    await expect(w.dispatch(answer)).rejects.toThrow("Invalid chat");
+    expect(peer.answer).not.toHaveBeenCalled();
+    expect(peer.close).toHaveBeenCalledOnce();
+  });
+});
 describe("local follow-ups", () => {
   it("keeps a rejected draft, limits waiting work and never queues a fork command", async () => {
     const { w } = fixture();

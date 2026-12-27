@@ -80,6 +80,7 @@ type ChatWindowHandoff = {
   release: () => void;
   extension?: ChatWindowExtension;
   capturedInputChannel?: string;
+  afterReturn?: () => void;
   draft?: {
     url: string;
     closing: boolean;
@@ -333,6 +334,7 @@ export function nativeChatDraftWindowStatus(
     throw new Error("native_chat_window_unavailable");
   draft.closing = false;
   if (status === "refused") {
+    handoff.afterReturn = undefined;
     draft.focusOrigin = false;
     publishWindowState(popup);
   } else {
@@ -343,12 +345,17 @@ export function nativeChatDraftWindowStatus(
   }
 }
 
-export function returnNativeChatToMainWindow(event: IpcMainInvokeEvent): void {
+export function returnNativeChatToMainWindow(
+  event: IpcMainInvokeEvent,
+  afterReturn?: () => void
+): void {
   const popup = requestWindow(event);
   const handoff = popup && byPopup.get(popup);
   const url = URL.parse(event.senderFrame?.url ?? "");
   if (!popup || !handoff?.current() || !url || !isNativeChatWindowUrl(url))
     throw new Error("native_chat_window_origin_unavailable");
+  if (handoff.draft?.closing) return;
+  handoff.afterReturn = afterReturn;
   if (handoff.draft) {
     handoff.draft.focusOrigin = true;
     popup.close();
@@ -545,6 +552,12 @@ export async function openNativeChatWindow(
               }
             }
             publishWindowState(origin);
+            // Only a completed return can continue a pending navigation.
+            if (
+              popup.isDestroyed() &&
+              (!handoff.draft || handoff.draft.closeAllowed)
+            )
+              handoff.afterReturn?.();
           }
           if (!popup.isDestroyed() && navigation.admits(popup))
             publishWindowState(popup);

@@ -1,42 +1,51 @@
-import { useChatWindowState } from "@/scaffolds/desktop/workbench/use-native-chat-window-state";
 import { useMemo } from "react";
 import { AcpChatPane } from "@/scaffolds/desktop/workbench/acp-chat-pane";
-import type { NativeChatEditorSurfaces } from "@/lib/agent-chat/native-chat-controller";
+import {
+  GridaAgentPane,
+  type AgentPaneProps,
+} from "@/scaffolds/desktop/workbench/agent-pane";
+import { ChatAgents } from "@/scaffolds/desktop/workbench/chat-agents";
+import { useWorkspaceAgents } from "@/scaffolds/desktop/workbench/use-workspace-agents";
 import type { AcpBridge } from "../src/acp-contract";
 import { useAcpWorkbench } from "./acp-workbench";
-import type { VideoCommentChat } from "./video-comment-chat";
 import { AcpVideoInput } from "./acp-video-input";
 import type { AcpChatController } from "@/scaffolds/desktop/workbench/acp-chat-controller";
 
 const bridge = (window as Window & { gridaAcpDev?: AcpBridge }).gridaAcpDev;
-
-export function useNativeChatWindowState(enabled = true) {
-  return useChatWindowState(
-    bridge?.window?.role === "workspace" ? bridge.window : undefined,
-    enabled
-  );
-}
-
-// Project surfaces stay mounted in the workbench while the chat moves.
-export function AgentPane({
-  showMainChat = true,
-  bindCapturedInput,
-  surfaceHost,
-}: {
-  showMainChat?: boolean;
-  bindCapturedInput?: VideoCommentChat["bind"];
-  surfaceHost?: NativeChatEditorSurfaces;
-}) {
-  useAcpWorkbench(surfaceHost);
+export function WorkspaceAgentPane(props: AgentPaneProps) {
+  const { bindCapturedInput, showMainChat = true } = props;
+  const { host, session, error } = useWorkspaceAgents(props, bridge);
+  const local = host?.index.grida === false;
+  useAcpWorkbench(local ? props.surfaceHost : undefined);
   const bindController = useMemo(() => {
     if (!bridge || !bindCapturedInput) return;
     return (chat: AcpChatController) =>
       bindCapturedInput(new AcpVideoInput(chat, bridge));
   }, [bindCapturedInput]);
-  if (!showMainChat) return null;
-  return bridge?.window?.role === "workspace" ? (
-    <AcpChatPane bridge={bridge} bindController={bindController} />
-  ) : (
-    <p role="alert">Reopen the development workspace to connect.</p>
+
+  if (!host || !bridge) {
+    if (!error) return null;
+    return (
+      <p role="alert" className="p-4 text-sm text-muted-foreground">
+        Couldn’t open chat. Reopen the project if the folder has moved.
+      </p>
+    );
+  }
+  return (
+    <ChatAgents value={host}>
+      {local ? (
+        showMainChat && (
+          <AcpChatPane bridge={bridge} bindController={bindController} />
+        )
+      ) : (
+        <GridaAgentPane
+          {...props}
+          initialSession={
+            session === undefined ? props.initialSession : session
+          }
+          nativeOnly
+        />
+      )}
+    </ChatAgents>
   );
 }

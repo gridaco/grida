@@ -1,7 +1,8 @@
+// GRIDA-SEC-004 — scope chat history and navigation to the current project window.
 import type { NativeChatWindowState } from "@grida/desktop-bridge";
 import { afterEach, expect, it, vi } from "vitest";
 import { IPC_CHANNELS } from "../src/bridge/contract";
-import { exposeChat } from "./acp-bridge-preload";
+import { exposeChat, exposeNativeNavigation } from "./acp-bridge-preload";
 import type { AcpBridge } from "../src/acp-contract";
 
 type Wire = (
@@ -65,6 +66,7 @@ it("exposes only chat controls to the exact dedicated main frame", () => {
   ]);
   expect(bridge.window).toEqual({
     role: "chat",
+    navigation: expect.any(Object),
     returnToMainWindow: expect.any(Function),
     voice: expect.any(Object),
   });
@@ -106,6 +108,11 @@ it("keeps placement and pop-out controls on the workspace and strips IPC events"
   void controls.popOut("current");
   expect(invoke).toHaveBeenCalledExactlyOnceWith("acp:pop-out", "current");
   expect(controls).not.toHaveProperty("returnToMainWindow");
+  void controls.index?.();
+  expect(invoke).toHaveBeenLastCalledWith("acp:index");
+  const target = { type: "draft", agent: "claude" } as const;
+  void controls.handoff?.(target);
+  expect(invoke).toHaveBeenLastCalledWith("acp:handoff", target);
   void bridge.pickFiles?.("current");
   expect(invoke).toHaveBeenLastCalledWith("acp:pick-files", "current");
 });
@@ -173,4 +180,37 @@ it("offers only the composer side of Voice to the detached chat", async () => {
     [IPC_CHANNELS.WINDOW_OPEN_SETTINGS, "voice"],
     [IPC_CHANNELS.VOICE_CANCEL, "recording"],
   ]);
+});
+
+it("exposes only history and navigation to a native pop-out and strips the workspace choose event", () => {
+  for (const href of [
+    base + id,
+    windowUrl + "&" + id,
+    windowUrl.replace("desktop/", "other/"),
+  ]) {
+    route(href);
+    expect(exposeNativeNavigation()).toBe(false);
+  }
+  route(windowUrl, false);
+  expect(exposeNativeNavigation()).toBe(false);
+  route(windowUrl + "&session=chat#chat-profile=plan");
+  expect(exposeNativeNavigation()).toBe(true);
+  expect(expose).toHaveBeenCalledExactlyOnceWith("gridaChatNavigation", {
+    index: expect.any(Function),
+    listGrida: expect.any(Function),
+    choose: expect.any(Function),
+  });
+  route(base + id);
+  exposeChat("workspace");
+  const controls = expose.mock.calls[1][1].window;
+  if (controls?.role !== "workspace") throw Error("Missing workspace");
+  const chosen = vi.fn<(value: unknown) => void>();
+  const off = controls.onChoose?.(chosen);
+  const [name, listener] = on.mock.calls[0];
+  expect(name).toBe("acp:choose");
+  const target = { agent: "codex", id: null };
+  listener({ private: true }, target);
+  expect(chosen).toHaveBeenCalledExactlyOnceWith(target);
+  off?.();
+  expect(removeListener).toHaveBeenCalledWith(name, listener);
 });

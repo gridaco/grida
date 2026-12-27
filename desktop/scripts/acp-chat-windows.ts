@@ -1,6 +1,11 @@
 // GRIDA-SEC-004 — Only the active chat frame can request project file references.
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
-import type { AcpAction, AcpView } from "../src/acp-contract";
+import type {
+  AcpAction,
+  AcpView,
+  AcpIndex,
+  AcpHandoff,
+} from "../src/acp-contract";
 import {
   NATIVE_CHAT_MAX_ATTACHMENTS,
   type WorkspacePathMatch,
@@ -17,6 +22,9 @@ type ChatWindow = Endpoint & {
   };
 };
 type Chat = {
+  index?(refresh?: boolean): AcpIndex;
+  readonly gridaSelected?: boolean;
+  handoff?(target: AcpHandoff, admit?: () => void): Promise<AcpIndex>;
   readImage?(chatId: string, digest: string): Uint8Array;
   present(): AcpView;
   view(): AcpView;
@@ -54,6 +62,7 @@ export class AcpChatWindows {
   private popup?: ChatWindow;
   private disposed = false;
   private lookup?: AbortController;
+  private switching = false;
   private picker?: Pick<AcpView, "chatId" | "agent">;
 
   constructor(
@@ -71,6 +80,14 @@ export class AcpChatWindows {
       pickFiles(owner: BrowserWindow): Promise<string[]>;
     }
   ) {}
+
+  requirePopup(event: IpcMainInvokeEvent) {
+    this.requireLocal();
+    const popup = this.popup;
+    if (!popup || popup.opening || this.picker)
+      throw new Error("Inactive chat window");
+    this.check(event, popup);
+  }
 
   ownsChatWindow(window: BrowserWindow) {
     return (
@@ -101,7 +118,49 @@ export class AcpChatWindows {
     return this.placement();
   }
 
+  /** Bind metadata to the original directory identity even after a folder
+   * was replaced at the same path while the window stayed open. */
+  async checkProject(admit: () => void) {
+    admit();
+    await this.directory.check();
+    admit();
+  }
+
+  async index(event: IpcMainInvokeEvent) {
+    await this.checkProject(() => this.check(event, this.workspace));
+    this.check(event, this.workspace);
+    if (!this.chat.index) throw new Error("Chat index unavailable");
+    return this.chat.index(true);
+  }
+  async handoff(
+    event: IpcMainInvokeEvent,
+    target: AcpHandoff,
+    check?: () => void
+  ) {
+    const admit = () => {
+      this.check(event, this.workspace);
+      if (this.popup || this.picker) throw new Error("Chat unavailable");
+      check?.();
+    };
+    admit();
+    if (!this.chat.handoff || this.switching)
+      throw new Error("Chat unavailable");
+    this.switching = true;
+    this.lookup?.abort();
+    try {
+      return await this.chat.handoff(target, admit);
+    } finally {
+      this.switching = false;
+    }
+  }
+
+  private requireLocal() {
+    if (this.chat.gridaSelected || this.switching)
+      throw new Error("Inactive chat");
+  }
+
   read(event: IpcMainInvokeEvent) {
+    this.requireLocal();
     const popup = this.popup;
     if (
       !popup ||
@@ -128,12 +187,14 @@ export class AcpChatWindows {
   }
 
   dispatch(event: IpcMainInvokeEvent, action: AcpAction) {
+    this.requireLocal();
     if (this.popup?.opening) throw new Error("Chat is moving");
     this.check(event, this.popup ?? this.workspace);
     return this.chat.dispatch(action);
   }
 
   private checkChat(event: IpcMainInvokeEvent, chatId: string) {
+    this.requireLocal();
     if (this.popup?.opening) throw new Error("Chat is moving");
     this.check(event, this.popup ?? this.workspace);
     if (this.chat.view().chatId !== chatId) throw new Error("Inactive chat");
@@ -225,6 +286,7 @@ export class AcpChatWindows {
   }
 
   publish(view: AcpView) {
+    if (this.chat.gridaSelected) return;
     if (
       this.picker &&
       (this.picker.chatId !== view.chatId || this.picker.agent !== view.agent)
@@ -237,6 +299,7 @@ export class AcpChatWindows {
   }
 
   async popOut(event: IpcMainInvokeEvent, chatId: string) {
+    this.requireLocal();
     this.check(event, this.workspace);
     if (this.chat.view().chatId !== chatId) throw new Error("Inactive chat");
     if (this.popup) {

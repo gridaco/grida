@@ -1,3 +1,4 @@
+// GRIDA-SEC-004 — scope chat history and navigation to the current project window.
 import {
   mkdtempSync,
   mkdirSync,
@@ -53,7 +54,10 @@ function endpoint(url: string) {
 }
 
 type Lookup = ConstructorParameters<typeof AcpChatWindows>[3];
-function setup(search: Lookup = async () => []) {
+function setup(
+  search: Lookup = async () => [],
+  options: Partial<ConstructorParameters<typeof AcpChatWindows>[1]> = {}
+) {
   const main = endpoint(base + id);
   const popups: ReturnType<typeof endpoint>[] = [];
   let data: AcpView = {
@@ -89,6 +93,7 @@ function setup(search: Lookup = async () => []) {
       view: () => data,
       dispatch,
       readImage: () => new Uint8Array([42]),
+      ...options,
     },
     () => {
       const child = endpoint(
@@ -523,4 +528,64 @@ it("limits composer access to the current detached chat and live project", async
   main.contents.mainFrame.url = main.url;
   windows.returnToMain(child.event());
   expect(windows.ownsChatWindow(child.window)).toBe(false);
+});
+
+it("denies detached controls, media and live events for a dormant local chat", async () => {
+  const { windows, main, publish, popups } = setup(undefined, {
+    gridaSelected: true,
+  });
+  expect(() => windows.read(main.event())).toThrow("Inactive chat");
+  expect(() => windows.readImage(main.event(), "active", "image")).toThrow(
+    "Inactive chat"
+  );
+  await expect(windows.popOut(main.event(), "active")).rejects.toThrow(
+    "Inactive chat"
+  );
+  expect(popups).toHaveLength(0);
+  publish({ draft: "hidden" });
+  expect(main.contents.send).not.toHaveBeenCalled();
+});
+it("checks the workspace frame again after the project check and serializes handoffs", async () => {
+  const gate = Promise.withResolvers<void>();
+  const { windows, main } = setup(undefined, {
+    handoff: async (_target, admit) => {
+      await gate.promise;
+      admit?.();
+      throw Error("Stale commit");
+    },
+  });
+  const target = { type: "draft", agent: "claude" } as const;
+  const move = windows.handoff(main.event(), target);
+  await expect(windows.handoff(main.event(), target)).rejects.toThrow(
+    "Chat unavailable"
+  );
+  await expect(windows.popOut(main.event(), "active")).rejects.toThrow(
+    "Inactive chat"
+  );
+  main.contents.mainFrame = { url: main.url };
+  gate.resolve();
+  await expect(move).rejects.toThrow("Inactive chat window");
+  expect(windows.read(main.event()).draft).toBe("Unsent");
+});
+
+it("does not expose an index to a replaced project or a frame lost during admission", async () => {
+  const index = vi.fn<
+    NonNullable<ConstructorParameters<typeof AcpChatWindows>[1]["index"]>
+  >(() => ({
+    agent: "codex",
+    chatId: "active",
+    agents: [],
+    chats: [],
+    grida: true,
+  }));
+  const { windows, main, directory } = setup(undefined, { index });
+  await expect(windows.index(main.event())).resolves.toMatchObject({
+    grida: true,
+  });
+  directory.check.mockRejectedValueOnce(Error("replaced"));
+  await expect(windows.index(main.event())).rejects.toThrow("replaced");
+  const pending = windows.index(main.event());
+  main.contents.mainFrame = { url: main.url };
+  await expect(pending).rejects.toThrow("Inactive chat window");
+  expect(index).toHaveBeenCalledExactlyOnceWith(true);
 });

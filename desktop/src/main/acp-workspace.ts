@@ -11,7 +11,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename } from "node:path";
-import type { AcpAction, AcpAgent, AcpMessage, AcpView } from "../acp-contract";
+import type {
+  AcpAction,
+  AcpIndex,
+  AcpHandoff,
+  AcpAgent,
+  AcpMessage,
+  AcpView,
+} from "../acp-contract";
 import {
   ClientError,
   frameDigest,
@@ -45,6 +52,7 @@ type Chat = {
   unread?: boolean;
 };
 type Host = {
+  startWithGrida?: boolean;
   film?: AcpEditorInput.Film;
   root: string;
   displayName?: string;
@@ -159,8 +167,8 @@ function finishSteer(
   if (outcome === "uncertain" && chat.queue) chat.queue.held = true;
 }
 
-function load(file: string): Chat[] {
-  if (!existsSync(file)) return [];
+function load(file: string): { chats: Chat[]; grida?: boolean } {
+  if (!existsSync(file)) return { chats: [] };
   const info = lstatSync(file);
   if (
     !info.isFile() ||
@@ -205,7 +213,7 @@ function load(file: string): Chat[] {
     if (chat.queue?.steeringId) finishSteer(chat, "uncertain");
     if (chat.queue) chat.queue.held = true;
   }
-  return data.chats;
+  return { chats: data.chats, grida: data.grida === true };
 }
 
 /** Private to the development harness. Each instance has one workspace grant and one active chat. */
@@ -231,6 +239,7 @@ export class AcpWorkspace {
   private beforePlan?: AcpView["beforePlan"];
   private preparing = false;
   private presented = false;
+  private grida: boolean;
   private preview?: Pick<
     AcpView,
     "models" | "effort" | "speed" | "ultracode" | "plan" | "mode"
@@ -264,7 +273,9 @@ export class AcpWorkspace {
 
   constructor(private readonly host: Host) {
     this.agents = this.scan();
-    this.chats = load(host.file);
+    const history = load(host.file);
+    this.chats = history.chats;
+    this.grida = !!host.startWithGrida && (history.grida ?? true);
     if (!this.chats.length)
       this.chats.push(
         blank(this.agents.find((a) => a.available)?.agent ?? "codex")
@@ -401,9 +412,89 @@ export class AcpWorkspace {
       this.publish();
   }
 
+  get gridaSelected() {
+    return this.grida;
+  }
+
+  index(refresh = false): AcpIndex {
+    if (this.grida && refresh) this.agents = this.scan();
+    const { agent, chatId, agents, chats } = this.view();
+    return { agent, chatId, agents, chats, grida: this.grida };
+  }
+
+  /** Only a docked workspace may hand off its editor and chat. The renderer
+   * has already asked the workbench about drafts and unsaved tabs. Never copy
+   * history, prompt text, approvals or a connection between runtimes. */
+  async handoff(target: AcpHandoff, admit?: () => void): Promise<AcpIndex> {
+    await this.host.check();
+    admit?.();
+    const chat = this.chat;
+    if (
+      this.closed ||
+      this.changingWorkbench ||
+      this.preparing ||
+      (this.status !== "idle" && this.status !== "uncertain") ||
+      !target
+    )
+      throw new ClientError(
+        "Finish the current request before switching chats."
+      );
+    if (target.type === "grida") {
+      if (this.grida || target.chatId !== chat.id)
+        throw new ClientError("The selected chat changed.");
+      this.grida = true;
+      if (!this.save()) {
+        this.grida = false;
+        throw new ClientError(saveFailure);
+      }
+      this.generation++;
+      this.presented = false;
+      this.disconnect();
+      this.selection?.reset();
+    } else {
+      if (!this.grida) throw new ClientError("The selected chat changed.");
+      let next: Chat | undefined;
+      if (target.type === "open" && typeof target.id === "string")
+        next = this.chats.find((c) => c.id === target.id);
+      if (target.type === "draft" && agentName(target.agent)) {
+        this.agents = this.scan();
+        if (!this.installations.has(target.agent))
+          throw new ClientError(agentUnavailable);
+        const draft = this.chats.find(
+          (c) =>
+            c.agent === target.agent &&
+            !c.archived &&
+            !c.messages.length &&
+            !c.title
+        );
+        const empty = draft ?? this.chats.find(reusable);
+        next = empty
+          ? {
+              ...empty,
+              agent: target.agent,
+              ...(empty.agent !== target.agent && { peer: undefined }),
+            }
+          : blank(target.agent);
+      }
+      if (!next) throw new ClientError("This chat is unavailable.");
+      const list = [
+        { ...next, unread: false },
+        ...this.chats.filter((c) => c.id !== next.id),
+      ];
+      this.grida = false;
+      if (!this.save(list)) {
+        this.grida = true;
+        throw new ClientError(saveFailure);
+      }
+      this.applyList(chat, list);
+    }
+    return this.index();
+  }
+
   /** Called after admitting the chat frame. A reload or a window handoff
    * shares the active snapshot, including a pending or failed lookup. */
   present() {
+    if (this.grida) throw new ClientError("The selected chat changed.");
     if (!this.presented) {
       this.presented = true;
       void this.previewModels();
@@ -603,7 +694,11 @@ export class AcpWorkspace {
     this.saving = undefined;
     const temp = this.host.file + "." + randomUUID();
     try {
-      const text = JSON.stringify({ version: 1, chats });
+      const text = JSON.stringify({
+        version: 1,
+        chats,
+        ...(this.grida && { grida: true }),
+      });
       if (Buffer.byteLength(text) > limit)
         throw new Error("Local history full");
       writeFileSync(temp, text, { flag: "wx", mode: 0o600, flush: true });
@@ -1001,7 +1096,7 @@ export class AcpWorkspace {
   }
 
   async dispatch(action: AcpAction) {
-    if (this.closed || !action || typeof action !== "object")
+    if (this.grida || this.closed || !action || typeof action !== "object")
       throw new Error("Invalid chat");
     const chat = this.chat;
     if (this.changingWorkbench && action.type !== "stop")

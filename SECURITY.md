@@ -1097,6 +1097,22 @@ actions.
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-004 .` to enumerate.
 
+- The [development workspace](desktop/scripts/acp-electron.ts) and ordinary
+  Desktop share the [native chat binding](desktop/src/main/native-workspace-chat.ts).
+  The [development preload](desktop/scripts/acp-preload.ts) adds
+  [navigation](desktop/scripts/acp-bridge-preload.ts) only for bundled project
+  and chat documents. Main verifies the owning window, exact current frame,
+  workspace and folder identity before returning chat metadata. A detached
+  chat requests a [validated destination](desktop/scripts/acp-navigation.ts).
+  Main forwards only the agent and issued chat identifiers to the workspace
+  after a successful [window return](desktop/src/main/agent-notifications.ts).
+  Leaving a project invalidates in-flight reads. The shared list uses a
+  read-only, single-workspace [archive query](desktop/src/main/native-archives.ts).
+  Cross-workspace Settings actions still require their original opaque handles.
+  [Window](desktop/scripts/acp-chat-windows.test.ts),
+  [preload](desktop/scripts/acp-bridge-preload.test.ts),
+  [return](desktop/src/main/agent-notifications.test.ts) and
+  [navigation](desktop/scripts/acp-navigation.test.ts) tests check these limits.
 - The opt-in development harness binds the [active chat window](desktop/scripts/acp-chat-windows.ts),
   [workspace and turn](desktop/src/main/acp-workspace.ts), [local adapter launch](desktop/src/main/acp-process.ts),
   [Claude signature check](desktop/src/main/acp-claude-session.ts),
@@ -3620,6 +3636,12 @@ platform credential store is a separate hardening step.
 
 - [Preload](desktop/src/preload.ts) exposes bounded operations and keeps
   the subscription credential outside renderer custody.
+- The [development launch](desktop/scripts/acp-native.ts) uses the same
+  [native subscription owner](desktop/src/main/native-workspace-chat.ts)
+  in its own profile. The [window registry](desktop/scripts/acp-electron.ts)
+  grants the model settings role only to the registered provider section.
+  [Role tests](desktop/src/main/ipc-admission.test.ts) pin the bounded
+  provider channels. A failed connection never selects a local agent.
 - [Prediction route resolution](desktop/src/main/native-prediction-route.ts)
   captures the economy model through the same subscription owner and verifies
   its sign-in scope. [Desktop subscription tests](desktop/src/main/native-subscription-profiles.test.ts)
@@ -4941,6 +4963,12 @@ TypeScript custody owner, protocol fixtures and cross-language tests remain.
 
 **Files bound by this id.**
 
+- The [standalone chat host](desktop/scripts/acp-native.ts) passes the
+  private development home to its native services and protects the profile
+  from workspace registration and confined Grida tools. The
+  [development app](desktop/scripts/acp-electron.ts) supplies neither
+  Grida settings nor a credential route to local adapters. A CLI running
+  as the user retains its own filesystem permissions.
 - [Saved-chat delivery](crates/grida-agent/src/host/chats/delivery.rs)
   retains destination provider authority through
   [supervised requests](crates/grida-agent/tests/process/responses.rs). The
@@ -5507,8 +5535,16 @@ outside that tool surface. Users can open DevTools for an actual owned page.
   usage descriptions and native capability declarations.
 - `desktop/src/main/ipc-handlers.ts` and `desktop/src/main/ipc-admission.ts` —
   exact shell/frame and operation-specific workspace or Settings admission.
-- `desktop/src/main/ipc-sender.ts` — navigation and teardown revocation for
-  pending Settings confirmations.
+- [Frame observers](desktop/src/main/ipc-sender.ts) revoke pending Settings
+  confirmations and document grants independently even when multiple owners
+  share a frame. [Observer tests](desktop/src/main/ipc-sender.test.ts)
+  cover disposal, same-document travel and failed callbacks.
+- The [browser session](editor/scaffolds/desktop/workbench/workspace-browser-session.ts)
+  and [tabs](editor/scaffolds/desktop/workbench/workspace-browser-tabs.ts)
+  release renderer observers when a project document leaves. Main still owns
+  navigation revocation. Same-document disposal explicitly detaches the lease.
+  [Guest lifecycle tests](editor/scaffolds/desktop/workbench/browser-guest-mounts.test.tsx)
+  distinguish the two paths.
 - `desktop/src/main.ts` and `desktop/src/window.ts` — global attachment guard,
   fixed shell preferences, exact account-navigation observer and role teardown.
 - `desktop/src/preload.ts` and `desktop/src/bridge/contract.ts` — purpose-scoped

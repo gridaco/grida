@@ -1260,6 +1260,7 @@ export class NativeChatController {
   }
 
   private drafts?: { store: ComposerDrafts; workspace: string };
+  private preferDraft = false;
   private windowDraft?: { handoff: NativeChatDraftHandoff; applied: boolean };
   private startupComposer?: Scope["startupComposer"];
   private returnedComposer?: { key: string; bindingRevision: symbol };
@@ -1272,6 +1273,8 @@ export class NativeChatController {
     store: ComposerDrafts,
     workspace: string,
     opening?: {
+      /** An explicit new chat may reuse the open draft but never an old conversation. */
+      preferDraft?: boolean;
       sessionId: string | null;
       home?: NativeChatInitialComposer;
       windowDraft?: {
@@ -1282,6 +1285,7 @@ export class NativeChatController {
     }
   ): void {
     this.drafts = { store, workspace };
+    this.preferDraft = opening?.preferDraft === true;
     if (opening?.windowDraft && this.memory) {
       const draft = opening.windowDraft;
       this.windowDraft = {
@@ -2543,6 +2547,7 @@ export class NativeChatController {
   /** Begin listing this workspace's chats and connections. */
   private beginConnection() {
     const saved = this.restore();
+    this.preferDraft = false;
     this.chatStart = undefined;
     this.pendingFocus = undefined;
     this.catalogConnection = {};
@@ -13033,10 +13038,13 @@ export class NativeChatController {
   }
 
   private restore() {
-    return NativeChatController.readMemory(
+    const saved = NativeChatController.readMemory(
       this.memory,
       this.selectionMemoryKey()
     );
+    return this.preferDraft && saved.selected
+      ? { ...saved, selected: null, draftId: undefined }
+      : saved;
   }
 
   private static readMemory(

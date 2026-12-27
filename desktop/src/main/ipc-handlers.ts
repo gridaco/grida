@@ -617,8 +617,13 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     operation: (media: BundledMedia, ...args: A) => Promise<R>
   ) {
     guarded(channel, (event, ...args: A) => {
-      return windowRequest(event, "The Desktop service is unavailable.", () =>
-        operation(servicesSidecarClient.media(), ...args)
+      return windowRequest(
+        event,
+        "The Desktop service is unavailable.",
+        () => operation(servicesSidecarClient.media(), ...args),
+        undefined,
+        undefined,
+        "model-settings"
       );
     });
   }
@@ -1798,7 +1803,11 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     run: (signal: AbortSignal, check: () => void) => Promise<T>,
     owner?: (window: BrowserWindow, frameUrl: string) => boolean,
     onNavigation?: () => T,
-    auxiliary?: "voice-composer" | "voice-settings" | "follow-up-settings"
+    auxiliary?:
+      | "voice-composer"
+      | "voice-settings"
+      | "follow-up-settings"
+      | "model-settings"
   ): Promise<T> {
     const { sender, senderFrame: frame } = event;
     const window = BrowserWindow.fromWebContents(sender);
@@ -1869,7 +1878,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       event,
       "provider endpoint request denied",
       (_signal, check) => run(check),
-      (_window, url) => ipc_sender.pathname(url) === "/desktop/settings"
+      (_window, url) => ipc_sender.pathname(url) === "/desktop/settings",
+      undefined,
+      "model-settings"
     );
   }
   guarded(

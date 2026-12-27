@@ -11,7 +11,28 @@ export type DesktopIpcRole =
   | "main"
   | "voice-composer"
   | "voice-settings"
+  | "model-settings"
   | "follow-up-settings";
+
+const MODEL_SETTINGS_CHANNELS = new Set<IpcChannel>([
+  IPC_CHANNELS.SERVICE_HANDSHAKE,
+  IPC_CHANNELS.SERVICE_HAS_KEY,
+  IPC_CHANNELS.SERVICE_SET_KEY,
+  IPC_CHANNELS.SERVICE_DELETE_KEY,
+  IPC_CHANNELS.SERVICE_LIST_ENDPOINTS,
+  IPC_CHANNELS.SERVICE_ENDPOINT_LOCATION,
+  IPC_CHANNELS.PROVIDER_ENDPOINT_SET,
+  IPC_CHANNELS.PROVIDER_ENDPOINT_DELETE,
+  IPC_CHANNELS.PROVIDER_ENDPOINT_PROBE,
+  IPC_CHANNELS.PROVIDER_ENDPOINT_AUTHORIZATION,
+  IPC_CHANNELS.PROVIDER_ENDPOINT_UPDATE_MODELS,
+  IPC_CHANNELS.CHATGPT_CONNECT,
+  IPC_CHANNELS.CHATGPT_CANCEL,
+  IPC_CHANNELS.CHATGPT_STATUS,
+  IPC_CHANNELS.CHATGPT_SIGN_OUT,
+  IPC_CHANNELS.CHATGPT_CONNECTION_STATE,
+  IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED,
+]);
 
 const SIGN_IN_CHANNELS = new Set<IpcChannel>([
   // The contained sign-in page asks the fixed same-origin start route for its
@@ -92,6 +113,13 @@ export namespace ipc_admission {
   }): boolean {
     switch (role) {
       // Standalone chat and its settings sections have no general Desktop authority.
+      case "model-settings":
+        return (
+          !nestedDeck &&
+          !selectedDocument &&
+          pathname === "/desktop/settings" &&
+          MODEL_SETTINGS_CHANNELS.has(channel)
+        );
       case "follow-up-settings":
         return (
           !nestedDeck &&

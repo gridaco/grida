@@ -260,7 +260,14 @@ async function setup(
               allowChatWindow={allowChatWindow}
               persistenceScope={persistenceScope}
               showMainChat={presented}
-              bindCapturedInput={bindCapturedInput}
+              bindCapturedInput={
+                bindCapturedInput &&
+                ((controller) => {
+                  if (!(controller instanceof NativeChatController))
+                    throw new Error("Expected the native chat fixture");
+                  return bindCapturedInput(controller);
+                })
+              }
               surfaceHost={surfaceHost}
               sideChatPlacement={{ present() {}, withdraw() {} }}
             />

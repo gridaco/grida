@@ -1,4 +1,4 @@
-// GRIDA-SEC-004 / GRIDA-SEC-005 — native role-scoped IPC capability pins.
+// GRIDA-SEC-004 / GRIDA-SEC-005 / GRIDA-SEC-008 — role-scoped IPC capabilities.
 import { describe, expect, it } from "vitest";
 import { IPC_CHANNELS, type IpcChannel } from "../bridge/contract";
 import { ipc_admission } from "./ipc-admission";
@@ -18,6 +18,44 @@ const workbenchPublication: readonly IpcChannel[] = [
 const documentFiles = [IPC_CHANNELS.DOCUMENT_READ, IPC_CHANNELS.DOCUMENT_WRITE];
 
 describe("ipc_admission", () => {
+  it("grants the development model settings window only provider operations at Settings", () => {
+    const expected = new Set<IpcChannel>([
+      IPC_CHANNELS.SERVICE_HANDSHAKE,
+      IPC_CHANNELS.SERVICE_HAS_KEY,
+      IPC_CHANNELS.SERVICE_SET_KEY,
+      IPC_CHANNELS.SERVICE_DELETE_KEY,
+      IPC_CHANNELS.SERVICE_LIST_ENDPOINTS,
+      IPC_CHANNELS.SERVICE_ENDPOINT_LOCATION,
+      IPC_CHANNELS.PROVIDER_ENDPOINT_SET,
+      IPC_CHANNELS.PROVIDER_ENDPOINT_DELETE,
+      IPC_CHANNELS.PROVIDER_ENDPOINT_PROBE,
+      IPC_CHANNELS.PROVIDER_ENDPOINT_AUTHORIZATION,
+      IPC_CHANNELS.PROVIDER_ENDPOINT_UPDATE_MODELS,
+      IPC_CHANNELS.CHATGPT_CONNECT,
+      IPC_CHANNELS.CHATGPT_CANCEL,
+      IPC_CHANNELS.CHATGPT_STATUS,
+      IPC_CHANNELS.CHATGPT_SIGN_OUT,
+      IPC_CHANNELS.CHATGPT_CONNECTION_STATE,
+      IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED,
+    ]);
+    for (const channel of allChannels) {
+      const settings = {
+        role: "model-settings" as const,
+        channel,
+        pathname: "/desktop/settings",
+      };
+      expect(ipc_admission.allows(settings)).toBe(expected.has(channel));
+      expect(
+        ipc_admission.allows({ ...settings, pathname: "/desktop/workspace" })
+      ).toBe(false);
+      expect(ipc_admission.allows({ ...settings, nestedDeck: true })).toBe(
+        false
+      );
+      expect(
+        ipc_admission.allows({ ...settings, selectedDocument: true })
+      ).toBe(false);
+    }
+  });
   it("admits opening native Settings only in the authenticated main role", () => {
     const channel = IPC_CHANNELS.WINDOW_OPEN_SETTINGS;
     for (const pathname of [

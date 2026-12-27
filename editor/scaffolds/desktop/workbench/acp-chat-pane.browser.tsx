@@ -1,3 +1,6 @@
+import type { ContextType } from "react";
+import { ChatAgents } from "./chat-agents";
+import { useDetachedAgents } from "./use-workspace-agents";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -21,7 +24,8 @@ function setup(
   initial: Partial<AcpView> = {},
   placement?: AcpBridge["window"],
   copyWorkingDirectory?: AcpBridge["copyWorkingDirectory"],
-  openWeb?: Browser.OpenHandler
+  openWeb?: Browser.OpenHandler,
+  host?: ContextType<typeof ChatAgents>
 ) {
   const view: AcpView = {
     workspace: "/project",
@@ -56,10 +60,20 @@ function setup(
   container.style.cssText = "width: 300px; height: 560px;";
   document.body.append(container);
   root = createRoot(container);
+  function TestPane() {
+    const detached = useDetachedAgents(
+      placement?.role === "chat" ? placement.navigation : undefined
+    );
+    return (
+      <ChatAgents value={host ?? detached}>
+        <AcpChatPane bridge={bridge} />
+      </ChatAgents>
+    );
+  }
   root.render(
     <>
       <BrowserOpen.Provider value={openWeb ?? null}>
-        <AcpChatPane bridge={bridge} />
+        <TestPane />
       </BrowserOpen.Provider>
       <Toaster />
     </>
@@ -612,6 +626,37 @@ it("withdraws confirmation when a custom permission profile changes", async () =
   expect(dispatch).not.toHaveBeenCalled();
 });
 
+it("opens and closes the model list without cycling the popover size", async () => {
+  const problems: string[] = [];
+  const watch = (event: ErrorEvent) => {
+    if (event.message?.includes("ResizeObserver loop"))
+      problems.push(event.message);
+  };
+  window.addEventListener("error", watch);
+  try {
+    const { dispatch } = setup({
+      models: {
+        selected: "a",
+        options: [
+          { id: "a", name: "Alpha" },
+          { id: "b", name: "Beta" },
+        ],
+      },
+    });
+    await modelPicker.click();
+    const choice = page.getByRole("option", { name: "Beta" });
+    await expect.element(choice).toBeVisible();
+    await choice.click();
+    await expect.element(choice).not.toBeInTheDocument();
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "model", id: "b" })
+    );
+    expect(problems).toEqual([]);
+  } finally {
+    window.removeEventListener("error", watch);
+  }
+});
+
 it("uses the loaded agent's effort stops, speed opt-in and searchable model list", async () => {
   const { dispatch, update } = setup({ agent: "claude", draft: "Review" });
   await modelPicker.click();
@@ -746,6 +791,9 @@ it.each(["", "Still writing"])(
     await button("Open chat list").click();
     const previous = chatList.getByRole("option", { name: "hi", exact: true });
     await expect.element(previous).toBeVisible();
+    await expect
+      .element(previous)
+      .toHaveAttribute("aria-description", "Claude");
     await userEvent.hover(sidebar.getByRole("button", { name: "New chat" }));
     for (const row of chatList.getByRole("option").all()) {
       await expect.element(row).toHaveAttribute("aria-selected", "false");
@@ -969,6 +1017,173 @@ it("renames the active chat inline and keeps focus on the title until Enter", as
     id: "current",
     title: "New heading",
   });
+});
+
+function sharedAgentChat(initial: Partial<AcpView> = {}) {
+  const host: NonNullable<ContextType<typeof ChatAgents>> = {
+    index: {
+      grida: false,
+      agent: "codex",
+      agents: [
+        { agent: "claude", available: true },
+        { agent: "codex", available: true },
+      ],
+      chats: [],
+      chatId: "current",
+    },
+    changing: false,
+    refresh: vi.fn<() => void>(),
+    open: vi.fn<NonNullable<ContextType<typeof ChatAgents>>["open"]>(),
+    archives: async () => ({
+      rows: [
+        { agent: "claude", id: "local-archive", title: "Local archive" },
+        { agent: "grida", id: "native-archive", title: "Native archive" },
+      ],
+    }),
+    others: [{ agent: "grida", id: "current", title: "Native notes" }],
+  };
+  const pane = setup(
+    {
+      chats: [{ id: "current", agent: "codex", title: "Local notes" }],
+      ...initial,
+    },
+    undefined,
+    undefined,
+    undefined,
+    host
+  );
+  return { ...pane, host };
+}
+it("opens another agent from the empty state without sending or copying the current draft", async () => {
+  const { host, dispatch } = sharedAgentChat({ draft: "Keep this text" });
+  await button("Choose agent").click();
+  for (const name of ["Claude", "Codex", "Grida"])
+    await expect.element(menu(name)).toBeVisible();
+  await menu("Grida").click();
+  expect(host.open).toHaveBeenCalledExactlyOnceWith("grida", null, "current");
+  expect(dispatch).not.toHaveBeenCalled();
+});
+it("keeps matching session IDs distinct when selecting a different agent through search", async () => {
+  const { host, dispatch } = sharedAgentChat();
+  await button("Open chat list").click();
+  await expect
+    .element(chatList.getByRole("option", { name: "Local notes" }))
+    .toHaveAttribute("aria-current", "true");
+  await expect
+    .element(chatList.getByRole("option", { name: "Native notes" }))
+    .not.toHaveAttribute("aria-current");
+  await button("Search chats").click();
+  const palette = page.getByRole("dialog", { name: "Search chats" });
+  await palette.getByPlaceholder("Search chats…").fill("Grida");
+  await expect.element(palette.getByText("Native notes")).toBeVisible();
+  await expect
+    .element(palette.getByText("Local notes"))
+    .not.toBeInTheDocument();
+  await userEvent.keyboard("{Enter}");
+  expect(host.open).toHaveBeenCalledExactlyOnceWith(
+    "grida",
+    "current",
+    "current",
+    { archived: false }
+  );
+  expect(dispatch).not.toHaveBeenCalled();
+});
+it("keeps all agents' archives separate and sends archive navigation to the owning host", async () => {
+  const { host, dispatch } = sharedAgentChat();
+  await button("Open chat list").click();
+  await button("Archived").click();
+  await expect.element(chatList.getByText("Local archive")).toBeVisible();
+  await expect.element(chatList.getByText("Native archive")).toBeVisible();
+  await expect
+    .element(chatList.getByText("Local notes"))
+    .not.toBeInTheDocument();
+  await button("All chats").click();
+  await expect
+    .element(chatList.getByText("Native archive"))
+    .not.toBeInTheDocument();
+  await expect.element(chatList.getByText("Native notes")).toBeVisible();
+  await button("Archived").click();
+  await chatList.getByText("Native archive").click();
+  expect(host.open).toHaveBeenCalledExactlyOnceWith(
+    "grida",
+    "native-archive",
+    "current",
+    { archived: true }
+  );
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("keeps the local drawer and archive usable while Grida history is offline and refreshes automatically on open", async () => {
+  const chats: AcpView["chats"] = [
+    { id: "local", agent: "codex", title: "Local notes" },
+    { id: "old", agent: "claude", title: "Local archive", archived: true },
+  ];
+  let online = false;
+  const choose = vi.fn<() => Promise<void>>();
+  const { dispatch } = setup(
+    { chats },
+    {
+      role: "chat",
+      returnToMainWindow: async () => {},
+      navigation: {
+        index: async () => ({
+          grida: false,
+          chatId: "current",
+          agents: [{ agent: "codex", available: true }],
+          agent: "codex",
+          chats,
+        }),
+        listGrida: async () => {
+          if (!online) throw new Error("private error");
+          return [{ id: "remote", title: "Grida notes" }];
+        },
+        choose,
+      },
+    }
+  );
+  await button("Open chat list").click();
+  await expect.element(chatList.getByText("Local notes")).toBeVisible();
+  await expect
+    .element(sidebar.getByRole("alert"))
+    .toHaveTextContent("Couldn’t load Grida chats.");
+  await button("Archived").click();
+  await expect.element(chatList.getByText("Local archive")).toBeVisible();
+  await expect
+    .element(sidebar.getByRole("alert"))
+    .toHaveTextContent("Couldn’t load Grida archives.");
+  online = true;
+  await userEvent.keyboard("{Escape}");
+  await button("Open chat list").click();
+  await expect.element(chatList.getByText("Grida notes")).toBeVisible();
+  await expect.element(sidebar.getByRole("alert")).not.toBeInTheDocument();
+  expect(choose).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("keeps local archive actions on local rows in the combined drawer", async () => {
+  const { dispatch, host } = sharedAgentChat({
+    chats: [
+      { id: "current", agent: "codex", title: "Local notes" },
+      {
+        id: "local-archive",
+        agent: "claude",
+        title: "Local archive",
+        archived: true,
+      },
+    ],
+  });
+  await button("Open chat list").click();
+  await button("Archived").click();
+  const row = chatList.getByRole("option", { name: "Local archive" });
+  await userEvent.hover(row);
+  await button("Options for Local archive").click();
+  await menu("Unarchive").click();
+  await expect.poll(() => dispatch.mock.calls.length).toBe(1);
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "restore",
+    id: "local-archive",
+  });
+  expect(host.open).not.toHaveBeenCalled();
 });
 
 it("keeps archived chats reachable without mixing them with current chats", async () => {
@@ -1269,6 +1484,23 @@ it("shows conversation navigation only with a wide gutter and jumps to a loaded 
   await expect.element(button("Scroll to latest message")).toBeVisible();
   await button("Scroll to latest message").click();
   await expect.element(rail).toHaveAttribute("aria-valuenow", "12");
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("keeps focus on the next chat when the previous options menu exits", async () => {
+  const { update, dispatch } = setup({
+    messages: [request, response],
+    chats: [
+      { id: "current", agent: "codex", title: "Review" },
+      { id: "other", agent: "claude", title: "Other chat" },
+    ],
+  });
+  await button("Chat options").click();
+  await expect.element(menu("Find in chat")).toBeVisible();
+  update({ chatId: "other", agent: "claude", draft: "Continue here" });
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  await expect.element(input).toHaveTextContent("Continue here");
+  await expect.element(input).toHaveFocus();
   expect(dispatch).not.toHaveBeenCalled();
 });
 

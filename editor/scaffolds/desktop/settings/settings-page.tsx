@@ -134,33 +134,7 @@ export default function DesktopSettingsPage() {
           <CreditsSection />
         </TabsContent>
         <TabsContent value="models" className="m-0">
-          <SettingsSection
-            title="LLM Providers"
-            description="Text model providers for Grida's native agent."
-          >
-            <ProviderList
-              title="Providers"
-              description={
-                <>
-                  Connect ChatGPT, an API-key provider, or a local model
-                  endpoint. Grida-hosted AI works when you&apos;re signed in and
-                  uses your organization&apos;s prepaid AI credit.
-                </>
-              }
-              modalities={["text"]}
-              onKeyChanged={onProviderKeyChanged}
-              leading={<ChatGptProviderRow />}
-            >
-              {bridge?.caps?.native.gg_api_key && (
-                <ByokRow
-                  providerId="gg"
-                  openAiImages={false}
-                  onKeyChanged={onProviderKeyChanged}
-                />
-              )}
-              <OllamaProviderRow />
-            </ProviderList>
-          </SettingsSection>
+          <ChatModelSettings onProviderKeyChanged={onProviderKeyChanged} />
         </TabsContent>
         <TabsContent value="media" className="m-0">
           <MediaProviderSettings
@@ -185,6 +159,50 @@ export default function DesktopSettingsPage() {
         </TabsContent>
       </SettingsTabs>
     </DesktopPageShell>
+  );
+}
+
+export function ChatModelSettings({
+  onProviderKeyChanged,
+  hosted = true,
+}: {
+  onProviderKeyChanged?: () => void;
+  hosted?: boolean;
+}) {
+  const bridge = getDesktopBridge();
+  return (
+    <SettingsSection
+      title="LLM Providers"
+      description="Text model providers for Grida's native agent."
+    >
+      <ProviderList
+        title="Providers"
+        description={
+          <>
+            Connect ChatGPT, an API-key provider, or a local model endpoint.
+            {hosted && (
+              <>
+                {" "}
+                Grida-hosted AI works when you&apos;re signed in and uses your
+                organization&apos;s prepaid AI credit.
+              </>
+            )}
+          </>
+        }
+        modalities={["text"]}
+        onKeyChanged={onProviderKeyChanged}
+        leading={<ChatGptProviderRow />}
+      >
+        {bridge?.caps?.native.gg_api_key && (
+          <ByokRow
+            providerId="gg"
+            openAiImages={false}
+            onKeyChanged={onProviderKeyChanged}
+          />
+        )}
+        <OllamaProviderRow />
+      </ProviderList>
+    </SettingsSection>
   );
 }
 

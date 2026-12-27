@@ -1,3 +1,4 @@
+// GRIDA-SEC-004 — navigation can proceed only after the current chat returns.
 import { EventEmitter } from "node:events";
 import { realpath } from "node:fs/promises";
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
@@ -518,7 +519,9 @@ it("keeps both ends of a draft handoff until the paired popup confirms them", as
   expect(readNativeChatWindowState(workspace.invoke())).toEqual(originDetached);
   expect(readNativeChatWindowState(popup.invoke())).toEqual(popupPaired);
 
-  popup.window.close();
+  const refused = vi.fn<() => void>();
+  const returned = vi.fn<() => void>();
+  returnNativeChatToMainWindow(popup.invoke(), refused);
   expect(popup.state.destroyed).toBe(false);
   expect(readNativeChatWindowState(popup.invoke())).toEqual({
     ...popupPaired,
@@ -526,10 +529,14 @@ it("keeps both ends of a draft handoff until the paired popup confirms them", as
   });
   nativeChatDraftWindowStatus(popup.invoke(), "refused");
   expect(readNativeChatWindowState(popup.invoke())).toEqual(popupPaired);
-  returnNativeChatToMainWindow(popup.invoke());
+  expect(refused).not.toHaveBeenCalled();
+  returnNativeChatToMainWindow(popup.invoke(), returned);
+  expect(returned).not.toHaveBeenCalled();
   expect(readNativeChatWindowState(workspace.invoke())).toEqual(originDetached);
   nativeChatDraftWindowStatus(popup.invoke(), "returned");
   await vi.waitFor(() => expect(popup.state.destroyed).toBe(true));
+  expect(refused).not.toHaveBeenCalled();
+  expect(returned).toHaveBeenCalledOnce();
   expect(workspace.window.focus).toHaveBeenCalledOnce();
   expect(readNativeChatWindowState(workspace.invoke())).toMatchObject({
     ...standalone,

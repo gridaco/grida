@@ -657,19 +657,38 @@ A disposable launch inherits those settings from its build.
 
 ### Local agent development app
 
-On Apple silicon Macs, run `pnpm --dir desktop dev:acp` from a source
-checkout. This standalone launch builds the bundled workbench, adapters and
-local extensions. Use `--build-only` to prepare the bundle or `--no-build`
-to reopen it. Quit the previous instance before testing a rebuild. No editor
-development server is required.
+On an Apple silicon Mac, run **`just desktop agents`** from the checkout.
+This opens a separate development app with Grida, Claude and Codex in the
+same workspace. It builds the bundled renderer, adapters and extensions.
+No editor server or Supabase instance is required. For a build alone, use
+`pnpm --dir desktop dev:acp --build-only`. Quit the previous instance before
+reopening an existing build with `pnpm --dir desktop dev:acp --no-build`.
+Plain `just desktop` still starts the regular app.
 
-In an empty chat, click the centered agent icon or name to choose Claude or
-Codex. Grida checks for installations automatically when the window gains
-focus, when the picker opens and while an agent is missing. Switching
-keeps your draft and returns focus to the composer. Once a
-conversation starts, use **New chat** in the chat list to choose another agent.
-The composer uses the same model picker as Grida Agent. Model and effort
-choices load automatically for the active chat. A read-only options request can
+Choose **New chat**, then click the centered name or logo. Grida uses its
+own model connections. Use **Choose model → Manage models** or
+**Settings → LLM Providers** to connect one in this profile. The standalone
+launcher has no hosted Grida account session. Claude and Codex use their
+existing local sign-ins. Missing installations are checked again on focus,
+when the picker opens and while an agent is missing.
+
+The chat list and search show all three agents in the current project.
+Search by title or agent name. **Archived** shows archived chats separately.
+Open a chat to manage it with its own agent. The title menu includes
+**Unarchive** for archived conversations. A new chat leaves earlier chats
+unselected. The agent is fixed after the first message. Choosing another
+agent never forwards an existing conversation, permission request or queue.
+Changing between Grida and a local agent keeps unsent text with its original
+draft. Switching between Claude and Codex in the same empty composer keeps
+the current text.
+
+The same picker and history work in a pop-out. When switching between
+Grida and a local agent, the workspace opens a replacement chat window
+after the first one returns safely. If it cannot open the new window, the
+chat stays in the workspace.
+
+Model and effort choices load automatically for the active chat.
+A read-only options request can
 start the selected CLI without opening a conversation or sending a prompt.
 When the agent identifies its default as a listed model, the picker shows
 that name once. The default still follows the agent until you choose a
@@ -679,7 +698,7 @@ While a reply is running, press Enter or click Send to queue a follow-up.
 You can edit, reorder or remove waiting messages above the composer. Use
 **Steer** on a row to give that message to the current turn. To make Send
 steer by default, choose **Settings → Personalization → Follow-up behavior**
-with **⌘,**. This preference applies to Claude and Codex in both windows.
+with **⌘,**. This preference applies to all three agents in both windows.
 
 A waiting message runs after the previous turn finishes normally. **Stop**
 pauses the queue until you choose **Resume**. Opening a saved project never
@@ -687,16 +706,17 @@ resends an unfinished turn. Check the transcript before retrying a message
 marked unconfirmed. An agent that reports the turn has already finished
 leaves the correction in the queue for a separate turn.
 
-These controls accept text and inline workspace file references. Clear an
-active editor selection before sending a follow-up. Send frame comments
+For Claude and Codex, follow-ups accept text and inline workspace file
+references. Clear an active editor selection before sending a follow-up.
+Send frame comments
 and session commands separately when the agent is idle. The development
 app keeps up to 20 waiting messages per chat and locks the model and access
 controls while work is queued.
 
 Use the microphone next to Send to dictate in the workspace or popped-out
 chat. On first use it opens [Voice settings](../docs/agent/desktop-settings.md#voice-dictation).
-This development app has its own profile. Configure Voice once here for both
-Claude and Codex. Return to **Settings → Voice** to change it later. Stop adds editable text to
+This development app has its own profile. Configure Voice once here for all
+three agents. Return to **Settings → Voice** to change it later. Stop adds editable text to
 your draft. Send during recording finishes dictation and sends the prompt.
 Only your chosen transcription provider receives the recording.
 
@@ -789,7 +809,8 @@ This runs in the project folder. The development launcher does not provide
 Grida media credentials or a shared Python installer.
 The launcher keeps its browser profile and plaintext chat history under
 `~/Library/Application Support/Grida ACP Dev`. Local agents can also retain
-their own history. Use the standard launches above for Grida's native agent.
+their own history. Use the standard launches above for a signed-in Grida
+account and the full desktop settings.
 
 ## Testing
 

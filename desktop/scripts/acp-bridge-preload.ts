@@ -1,5 +1,6 @@
+// GRIDA-SEC-004 — scope chat history and navigation to the current project window.
 import { contextBridge, ipcRenderer } from "electron";
-import type { AcpBridge, AcpView } from "../src/acp-contract";
+import type { AcpBridge, AcpView, ChatNavigation } from "../src/acp-contract";
 import { composerVoiceBridge } from "../src/bridge/composer-voice";
 import { IPC_CHANNELS } from "../src/bridge/contract";
 import { isBundledRendererUrl } from "../src/main/bundled-renderer-origin";
@@ -10,6 +11,30 @@ function listen<T>(channel: string, callback: (value: T) => void) {
   return () => {
     ipcRenderer.removeListener(channel, listener);
   };
+}
+
+function navigation(): ChatNavigation {
+  return {
+    index: () => ipcRenderer.invoke("acp:popup-index"),
+    listGrida: (archived) => ipcRenderer.invoke("acp:history", archived),
+    choose: (target) => ipcRenderer.invoke("acp:choose", target),
+  };
+}
+
+/** The native popup has no local chat, agent, filesystem or editor API here. */
+export function exposeNativeNavigation() {
+  const url = new URL(location.href);
+  if (
+    !process.isMainFrame ||
+    !isBundledRendererUrl(url) ||
+    url.pathname !== "/desktop/workspace" ||
+    !/^\?chat-window=1&launch=[0-9a-f-]{36}&id=[0-9a-f]{16}(?:&session=[^&]+)?$/.test(
+      url.search
+    )
+  )
+    return false;
+  contextBridge.exposeInMainWorld("gridaChatNavigation", navigation());
+  return true;
 }
 
 /** Keep Electron objects and raw IPC out of both isolated worlds. */
@@ -47,6 +72,11 @@ export function exposeChat(role: "workspace" | "chat") {
       role === "workspace"
         ? {
             role,
+            index: () => ipcRenderer.invoke("acp:index"),
+            onChoose: (listener) => listen("acp:choose", listener),
+            listGrida: (archived) =>
+              ipcRenderer.invoke("acp:history", archived),
+            handoff: (target) => ipcRenderer.invoke("acp:handoff", target),
             popOut: (chatId) => ipcRenderer.invoke("acp:pop-out", chatId),
             getWindowState: () => ipcRenderer.invoke("acp:window-state"),
             onWindowStateChange: (callback) =>
@@ -54,6 +84,7 @@ export function exposeChat(role: "workspace" | "chat") {
           }
         : {
             role,
+            navigation: navigation(),
             voice: {
               ...composerVoiceBridge(),
               openSettings: () =>

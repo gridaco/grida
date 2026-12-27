@@ -1,3 +1,4 @@
+// GRIDA-SEC-016 — browser mounts belong to the current workspace document.
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { BrowserGuestMounts } from "./browser-guest-mounts";
 import { EditorGroup } from "./editor-group";
@@ -72,7 +73,7 @@ export class WorkspaceBrowserSession {
       this.unwatch = this.browsers.subscribe(() =>
         this.mounts?.reconcile(this.browsers.getSnapshot().entries)
       );
-      this.document?.defaultView?.addEventListener("pagehide", this.dispose);
+      this.document?.defaultView?.addEventListener("pagehide", this.pageHidden);
       this.unsubscribeNavigation =
         getDesktopBridge()?.window.navigation.subscribe(() => {
           const location = this.document?.defaultView?.location;
@@ -125,20 +126,27 @@ export class WorkspaceBrowserSession {
     this.unwatch = undefined;
     this.unsubscribeNavigation?.();
     this.unsubscribeNavigation = undefined;
-    this.document?.defaultView?.removeEventListener("pagehide", this.dispose);
+    this.document?.defaultView?.removeEventListener(
+      "pagehide",
+      this.pageHidden
+    );
   }
 
   isDisposed(): boolean {
     return this.disposed;
   }
 
-  dispose = (): void => {
+  // Main retires guests on top-level navigation or window close. The old
+  // document can no longer request an explicit detach at that point.
+  private pageHidden = () => this.dispose(true);
+
+  dispose = (leavingDocument = false): void => {
     if (this.disposed) return;
     this.disposed = true;
     this.pathSequence++;
     this.releaseSubscriptions();
     this.mounts?.dispose();
-    this.browsers.stop();
+    this.browsers.stop({ leavingDocument });
     if (this.document) {
       const sessions = WorkspaceBrowserSession.documents.get(this.document);
       if (sessions?.get(this.workspaceId) === this)

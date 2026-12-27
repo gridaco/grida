@@ -2277,6 +2277,37 @@ it("opens transcript links only in the active Workbench scope", async () => {
   }
 });
 
+it("starts an explicit new Grida draft without previewing or opening the previously selected chat", async () => {
+  const { bridge } = fixture();
+  const memory = {
+    getItem: () => JSON.stringify({ selected: "chat-a", sessions: ["chat-a"] }),
+    setItem: () => {},
+  };
+  const history = vi.fn<
+    NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+  >(async () => null);
+  bridge.retainedTranscriptPage = history;
+  const load = vi.spyOn(bridge, "load");
+  const controller = new NativeChatController(bridge, memory, "project");
+  controller.keepDrafts(durableDrafts(), "workspace", {
+    sessionId: null,
+    preferDraft: true,
+  });
+  try {
+    controller.prepareSavedHistory(null, false);
+    controller.connect(null);
+    await controller.opened();
+    expect(history).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+    expect(controller.read().selected).toBeNull();
+    await controller.select("chat-a");
+    expect(controller.read().selected).toBe("chat-a");
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally {
+    controller.disconnect();
+  }
+});
+
 it("restores a saved draft's modes and retry before the chat attaches", async () => {
   const { bridge, controller } = fixture();
   const drafts = durableDrafts();
