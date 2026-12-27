@@ -327,7 +327,12 @@ function AgentComposerInner({
     () => voice.cancel,
     [voice, draftKey, draftStore, bindingRevision, submissionScope, editing?.id]
   );
+  // ComposerContent handles first focus after mounting. Refocus on a
+  // subsequent draft change only, so a late mount cannot steal a keystroke.
+  const mountedEditor = useRef(false);
   useLayoutEffect(() => {
+    const alreadyMounted = mountedEditor.current;
+    mountedEditor.current = composer.ready;
     if (
       draft &&
       binding.restore(
@@ -335,6 +340,7 @@ function AgentComposerInner({
         composer,
         editSession.ordinaryEditor(editOwner, composer)
       ) === "restored" &&
+      alreadyMounted &&
       autofocus &&
       !editing
     )

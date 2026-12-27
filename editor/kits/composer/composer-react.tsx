@@ -395,6 +395,10 @@ export function ComposerContent({
   const resolvedTriggerMenuId = triggerMenuId ?? defaultTriggerMenuId;
   const scrollable = scrollAreaClassName !== undefined;
   const editorRef = useRef<Editor | null>(null);
+  const openingFocus = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    openingFocus.current = document.activeElement;
+  }, []);
   // The editor is created once; read the latest callback through a ref so a
   // re-rendered consumer's handler is always the one invoked.
   const suggestionRef = useRef(suggestion);
@@ -508,7 +512,20 @@ export function ComposerContent({
       setEditor(editor);
       ComposerTiptap.syncCore(core, editor);
       if (autofocus) {
-        editor.commands.focus("end");
+        // Tiptap mounts later than the surrounding controls. Check focus in
+        // the frame that will apply it. commands.focus() defers another frame.
+        requestAnimationFrame(() => {
+          if (editor.isDestroyed || editorRef.current !== editor) return;
+          const { view } = editor;
+          const { activeElement, body } = view.dom.ownerDocument;
+          if (
+            !view.dom.isConnected ||
+            (activeElement !== body && activeElement !== openingFocus.current)
+          )
+            return;
+          editor.commands.setTextSelection(editor.state.doc.content.size);
+          view.focus();
+        });
       }
     },
     onUpdate({ editor, transaction }) {

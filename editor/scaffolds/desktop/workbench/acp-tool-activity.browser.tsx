@@ -146,8 +146,27 @@ it("uses exact provider labels without speculating about missing files or conten
   };
   const { report, container } = setup([write]);
   const disclosure = button("Wrote file · example.ts");
-  await expect.element(disclosure).toBeVisible();
-  disclosure.element().focus();
+  // Move to the disclosure on the first render, before the async composer
+  // finishes mounting. Its delayed focus must not consume this Enter.
+  const focus = new MutationObserver(() => {
+    const target = disclosure.query();
+    if (!target) return;
+    focus.disconnect();
+    target.focus();
+  });
+  focus.observe(container, { childList: true, subtree: true });
+  try {
+    await expect.element(disclosure).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Message" }))
+      .toBeVisible();
+    await new Promise<void>((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done()))
+    );
+    await expect.element(disclosure).toHaveFocus();
+  } finally {
+    focus.disconnect();
+  }
   await userEvent.keyboard("{Enter}");
   await expect.element(page.getByText("examples/example.ts")).toBeVisible();
   expect(container.innerText).not.toMatch(/lines|chars|Show details/);
