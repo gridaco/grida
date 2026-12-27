@@ -253,9 +253,16 @@ describe("Subagent content tab in Chromium", () => {
       .poll(() => scroll.scrollHeight > scroll.clientHeight)
       .toBe(true);
     await expect.poll(distance).toBeLessThan(5);
+    const initialHeight = scroll.scrollHeight;
     update(65);
     await act(async () => f.fixture.controller.readConversation());
+    await expect.poll(() => scroll.scrollHeight).toBeGreaterThan(initialHeight);
     await expect.poll(distance).toBeLessThan(5);
+    // A scroll event during content resize can come from layout. Send the
+    // reader's upward wheel intent, then simulate the browser scroll itself.
+    scroll.firstElementChild!.dispatchEvent(
+      new WheelEvent("wheel", { bubbles: true, deltaY: -scroll.scrollHeight })
+    );
     scroll.scrollTop = 0;
     scroll.dispatchEvent(new Event("scroll"));
     await expect.poll(() => scroll.scrollTop).toBe(0);
@@ -263,8 +270,12 @@ describe("Subagent content tab in Chromium", () => {
     await expect
       .element(page.getByRole("button", { name: "Scroll to bottom" }))
       .toBeVisible();
+    const previousHeight = scroll.scrollHeight;
     update(80);
     await act(async () => f.fixture.controller.readConversation());
+    await expect
+      .poll(() => scroll.scrollHeight)
+      .toBeGreaterThan(previousHeight);
     await expect.poll(() => scroll.scrollTop).toBe(0);
     await click("Scroll to bottom");
     await expect.poll(distance).toBeLessThan(5);
