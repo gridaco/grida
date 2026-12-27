@@ -231,4 +231,16 @@ describe("NativeChatProfiles.outputLimit", () => {
   it("keeps the agent default for a model the catalogue does not list", () => {
     expect(NativeChatProfiles.outputLimit("fixture")).toBeUndefined();
   });
+
+  it("leaves room for input on endpoints with a smaller serving window", () => {
+    expect(NativeChatProfiles.outputLimit("fixture", 2_048)).toBe(1_024);
+    expect(NativeChatProfiles.outputLimit("fixture", 8_191)).toBe(4_095);
+    expect(NativeChatProfiles.outputLimit("fixture", 32_768)).toBe(4_096);
+    expect(NativeChatProfiles.outputLimit("openai/gpt-6.1-terra", 32_768)).toBe(
+      16_384
+    );
+    expect(
+      NativeChatProfiles.outputLimit("openai/gpt-6.1-terra", 131_072)
+    ).toBe(65_536);
+  });
 });

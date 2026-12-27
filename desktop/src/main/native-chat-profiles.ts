@@ -333,17 +333,27 @@ export namespace NativeChatProfiles {
     return modelId === "openai/gpt-5.6-sol";
   }
 
-  /**
-   * The output allowance for a launch with the person's own key or endpoint:
-   * the model's catalogue output limit, bounded by what the agent accepts.
-   * An unknown model keeps the agent's default. A small fixed allowance cuts
-   * off long replies, such as a large file written in one tool call.
-   */
-  export function outputLimit(modelId: string): number | undefined {
+  /** Keep the catalogue allowance for long replies unless the configured
+   * endpoint serves the model with a smaller window. */
+  export function outputLimit(
+    modelId: string,
+    endpointWindow?: number
+  ): number | undefined {
     const limit =
       catalog.text.catalog[modelId as keyof typeof catalog.text.catalog]
         ?.outputLimit;
-    return positive(limit) ? Math.min(limit, AGENT_OUTPUT_LIMIT) : undefined;
+    const allowance = positive(limit)
+      ? Math.min(limit, AGENT_OUTPUT_LIMIT)
+      : undefined;
+    if (endpointWindow === undefined) return allowance;
+
+    // The native agent reserves the entire reply allowance before dispatch.
+    // Leave at least half the serving window for input, matching the split
+    // in the custom model defaults. The wire limit must stay positive.
+    return Math.min(
+      allowance ?? catalog.text.registry.CUSTOM_MODEL_DEFAULTS.outputLimit,
+      Math.max(1, Math.floor(endpointWindow / 2))
+    );
   }
 
   /** Whether this provider's binding of the model accepts a reasoning level. */

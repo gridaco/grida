@@ -443,6 +443,13 @@ function record(value: unknown): Record<string, unknown> | undefined {
 /** Facts that are frozen into the native route. A refreshed selector or
  * capability must get its own handle while previous exchanges finish. */
 function routeFacts(launch: NativeProviderRouteLaunch): string | undefined {
+  // A probe can change the effective window without changing the saved
+  // connection or its network grant. The output allowance is derived later.
+  if (launch.configuredEndpointId !== undefined)
+    return JSON.stringify([
+      launch.configuredEndpointId,
+      launch.contextWindowTokens,
+    ]);
   if (launch.wireModel === undefined) return undefined;
   return JSON.stringify([
     launch.wireModel,

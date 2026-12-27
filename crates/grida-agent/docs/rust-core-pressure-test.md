@@ -1005,6 +1005,13 @@ the field, whitespace normalization, and the byte limit. Reconnect, retry,
 and recover with the original normalized value. Changed or omitted focus on
 the same request ID must fail before another provider call or context write.
 
+The [Desktop endpoint cases](../../../desktop/src/main/native-desktop-agent.test.ts)
+check that a smaller window on the same connection reaches the next selected
+message. Verify that the provider receives a reply allowance that fits the
+window and that the earlier turn retains its original limit. The
+[probe cases](../../../packages/grida-ai-host/src/providers/probe.test.ts)
+cover conflicting server limits, invalid values and manual overrides.
+
 The [context limits cases](../tests/process/compaction/limits.rs) exercise the
 exact threshold for both built-in and explicit defaults, the context window
 ceiling, a model downshift, and queued work accepted before a settings
