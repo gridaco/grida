@@ -13,7 +13,7 @@ import {
   ModelPickerOption,
   type ModelSpeed,
 } from "./model-picker";
-import type { AcpView } from "@/lib/agent-chat/acp-contract";
+import type { AcpSettingsController, AcpSettingsView } from "./acp-access";
 import { AcpChatController } from "./acp-chat-controller";
 import { NativeEffortSlider } from "./native-effort-slider";
 
@@ -33,9 +33,9 @@ export function AcpModelPicker({
   state,
   view,
 }: {
-  controller: AcpChatController;
+  controller: AcpSettingsController;
   state: AcpChatController.Snapshot;
-  view: AcpView;
+  view: AcpSettingsView;
 }) {
   const [open, setOpen] = useState(false);
   const [showModels, setShowModels] = useState(false);

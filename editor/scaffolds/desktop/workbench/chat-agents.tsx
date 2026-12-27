@@ -1,22 +1,8 @@
 "use client";
 import { createContext, useContext, useEffect, useRef } from "react";
-import { CheckIcon, ChevronDownIcon } from "lucide-react";
-import {
-  ClaudeLogo,
-  CodexLogo,
-  GridaMarkInset,
-} from "@grida/react-icons/logos";
-import type { AcpAgent, AcpIndex } from "@/lib/agent-chat/acp-contract";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@app/ui/components/dropdown-menu";
-
-export type ChatAgent = AcpAgent | "grida";
-export const names = { grida: "Grida", claude: "Claude", codex: "Codex" };
-const logos = { grida: GridaMarkInset, claude: ClaudeLogo, codex: CodexLogo };
+import type { AcpIndex } from "@/lib/agent-chat/acp-contract";
+import type { ChatAgent } from "../shared/composer-agent";
+export { names, AgentMark, type ChatAgent } from "../shared/composer-agent";
 
 export type OtherChat = {
   id: string;
@@ -70,101 +56,4 @@ export function useRestoreChatWindow(
     host?.finishDetach?.();
     open();
   }, [request, agent, id, ready, open, host]);
-}
-
-export function AgentMark({ agent }: { agent: ChatAgent }) {
-  const Logo = logos[agent];
-  return (
-    <Logo
-      className="size-4 shrink-0 text-muted-foreground"
-      role="img"
-      aria-label={names[agent]}
-    />
-  );
-}
-export function EmptyChatAgentPicker({
-  agent,
-  agents,
-  disabled,
-  choose,
-  refresh,
-  focusComposer,
-}: {
-  agent: ChatAgent;
-  agents: readonly { agent: ChatAgent; available: boolean; reason?: string }[];
-  disabled?: boolean;
-  choose: (agent: ChatAgent) => void;
-  refresh: () => void;
-  focusComposer: () => void;
-}) {
-  const Logo = logos[agent];
-  const selected = useRef(false);
-  return (
-    <DropdownMenu
-      onOpenChange={(open) => {
-        if (open) refresh();
-      }}
-    >
-      <h2 aria-label={names[agent]} className="my-auto">
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            aria-label="Choose agent"
-            aria-description={names[agent]}
-            disabled={disabled}
-            className="flex flex-col items-center gap-3 rounded-xl px-7 py-3 text-base font-medium outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none data-[state=open]:bg-muted/60"
-          >
-            <Logo aria-hidden className="size-8" />
-            <span className="relative">
-              {names[agent]}
-              <ChevronDownIcon
-                aria-hidden
-                className="absolute top-1/2 -right-5 size-3.5 -translate-y-1/2 text-muted-foreground"
-              />
-            </span>
-          </button>
-        </DropdownMenuTrigger>
-      </h2>
-      <DropdownMenuContent
-        align="center"
-        sideOffset={4}
-        collisionPadding={8}
-        className="w-52 max-w-[calc(100vw-2rem)]"
-        onCloseAutoFocus={(event) => {
-          if (!selected.current) return;
-          selected.current = false;
-          event.preventDefault();
-          requestAnimationFrame(focusComposer);
-        }}
-      >
-        {agents.map((entry) => {
-          const Mark = logos[entry.agent];
-          return (
-            <DropdownMenuItem
-              key={entry.agent}
-              disabled={!entry.available}
-              onSelect={() => {
-                selected.current = true;
-                if (entry.agent !== agent) choose(entry.agent);
-              }}
-            >
-              <Mark aria-hidden className="size-4" />
-              <span className="min-w-0 flex-1">{names[entry.agent]}</span>
-              {!entry.available && (
-                <span
-                  className="text-xs text-muted-foreground"
-                  title={entry.reason}
-                >
-                  Not found
-                </span>
-              )}
-              {agent === entry.agent && (
-                <CheckIcon aria-hidden className="size-3.5" />
-              )}
-            </DropdownMenuItem>
-          );
-        })}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
 }

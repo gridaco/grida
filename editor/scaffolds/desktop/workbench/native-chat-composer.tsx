@@ -43,7 +43,6 @@ import { useSkillMentions } from "../shared/use-skill-mentions";
 import { useWorkspaceFileMentions } from "../shared/use-workspace-file-mentions";
 import { NativeAttachmentCard } from "./native-attachment-card";
 import { NativeComposerTray } from "./native-composer-tray";
-import layout from "./native-chat-layout.module.css";
 
 const NO_COMMANDS: ComposerCatalog["commands"] = [];
 const readNoEditorSelection = () => undefined;
@@ -232,7 +231,7 @@ export function NativeChatComposerPane({
     recordedContext?.tokens
   );
   return (
-    <div className={`shrink-0 pt-3 pb-4 ${layout.contentInset}`}>
+    <>
       {state.imageInput && (
         <input
           key={`png-${state.scope}-${queuedInputId ?? "draft"}`}
@@ -802,7 +801,7 @@ export function NativeChatComposerPane({
             }}
           />
         )}
-    </div>
+    </>
   );
 }
 

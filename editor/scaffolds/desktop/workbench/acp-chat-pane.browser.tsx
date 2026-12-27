@@ -170,9 +170,17 @@ it("opens the agent menu from the empty heading by keyboard and disables unavail
     ],
   });
   const heading = page.getByRole("heading", { name: "Codex" });
-  const picker = heading.getByRole("button", { name: "Choose agent" });
+  const picker = heading.getByRole("button", { name: "Change agent" });
   await expect.element(picker).toBeVisible();
-  expect(button("Choose agent").all()).toHaveLength(1);
+  const toolbarPicker = button("Choose agent");
+  await expect
+    .element(toolbarPicker)
+    .toHaveAttribute("aria-description", "Codex");
+  expect(toolbarPicker.all()).toHaveLength(1);
+  expect(button("Change agent").all()).toHaveLength(1);
+  const composer = input.element().closest("[data-composer-menu-anchor]");
+  expect(composer?.contains(toolbarPicker.element())).toBe(true);
+  expect(picker.element().closest("h2")).toBe(heading.element());
   await expect.element(input).toHaveFocus();
   await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
   await expect.element(picker).toHaveFocus();
@@ -197,6 +205,11 @@ it("keeps text across agent selection, sends with Enter, and accepts only the ac
     agent: "claude",
   });
   update({ agent: "claude" });
+  for (const label of ["Choose agent", "Change agent"]) {
+    await expect
+      .element(button(label))
+      .toHaveAttribute("aria-description", "Claude");
+  }
   await expect.element(input).toHaveTextContent("Review");
   await expect.element(input).toHaveFocus();
   await userEvent.keyboard("{End}{Shift>}{Enter}{/Shift}README{Enter}");
@@ -233,6 +246,7 @@ it("keeps text across agent selection, sends with Enter, and accepts only the ac
   });
   await expect.element(page.getByText("Open README")).toBeVisible();
   await expect.element(button("Choose agent")).not.toBeInTheDocument();
+  await expect.element(button("Change agent")).not.toBeInTheDocument();
   await expect.element(modelPicker).toBeDisabled();
   await expect.element(button("Open chat list")).toBeEnabled();
   await expect.element(page.getByText("Input needed")).toBeVisible();
@@ -272,6 +286,7 @@ it("shows saved chats and requires a new chat to change agent after the first se
   await expect.element(button("Send")).toBeDisabled();
   await expect.element(input).toHaveTextContent("Do not resend");
   await expect.element(button("Choose agent")).not.toBeInTheDocument();
+  await expect.element(button("Change agent")).not.toBeInTheDocument();
   update({
     agent: "claude",
     chatId: "old",
@@ -281,6 +296,7 @@ it("shows saved chats and requires a new chat to change agent after the first se
   });
   await expect.element(button("Send")).toBeEnabled();
   await expect.element(button("Choose agent")).not.toBeInTheDocument();
+  await expect.element(button("Change agent")).not.toBeInTheDocument();
   await button("Open chat list").click();
   await sidebar.getByRole("button", { name: "New chat" }).click();
   expect(dispatch).toHaveBeenLastCalledWith({ type: "new", agent: "claude" });
@@ -545,6 +561,7 @@ it.each(["codex", "claude"] as const)(
     });
     await expect.element(confirmed).toBeDisabled();
     await expect.element(button("Choose agent")).not.toBeInTheDocument();
+    await expect.element(button("Change agent")).not.toBeInTheDocument();
     update({ mode: undefined });
     await expect.element(confirmed).not.toBeInTheDocument();
   }
@@ -1056,7 +1073,7 @@ function sharedAgentChat(initial: Partial<AcpView> = {}) {
 }
 it("opens another agent from the empty state without sending or copying the current draft", async () => {
   const { host, dispatch } = sharedAgentChat({ draft: "Keep this text" });
-  await button("Choose agent").click();
+  await button("Change agent").click();
   for (const name of ["Claude", "Codex", "Grida"])
     await expect.element(menu(name)).toBeVisible();
   await menu("Grida").click();

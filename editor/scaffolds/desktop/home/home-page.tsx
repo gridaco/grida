@@ -5,7 +5,8 @@
  *
  * Composer-first and outcome-first: describe what you want, or gather references
  * from the gallery, and the workspace opens with that request as the first turn
- * of a new native chat (see {@link welcome_message}). The composer targets the
+ * of a new chat. Grida uses {@link welcome_message}. Local agents stage only
+ * their own prompt and explicitly selected settings with Desktop. The composer targets the
  * DEFAULT workspace — the managed root `~/Documents/Grida Projects`, always
  * registered — unless the workspace picker aims it at an existing project.
  * "Open folder…" and the recents list stay for opening work that already
@@ -58,6 +59,13 @@ import { TitleBar } from "@/scaffolds/desktop/chrome/title-bar";
 import { AgentComposer } from "@/scaffolds/desktop/shared/agent-composer";
 import { AgentPermissionConfirmation } from "@/scaffolds/desktop/shared/agent-permission-confirmation";
 import { HomeComposer } from "./home-composer";
+import {
+  HomeLocalComposer,
+  explainLocalFiles,
+  useHomeAgents,
+} from "./home-local-composer";
+import { ComposerAgent } from "../shared/composer-agent";
+import type { AgentComposerDraft } from "../shared/agent-composer-input";
 import { NativeAttachmentCard } from "@/scaffolds/desktop/workbench/native-attachment-card";
 import { useSkillMentions } from "@/scaffolds/desktop/shared/use-skill-mentions";
 import { useWorkspaceFileMentions } from "@/scaffolds/desktop/shared/use-workspace-file-mentions";
@@ -286,6 +294,13 @@ function WelcomeSurface({
   const bridge = useDesktopBridge();
   const supportsAttachmentBatches = !!bridge?.nativeChat?.submitAttachments;
   const [composer] = useState(() => new HomeComposer());
+  const home = useHomeAgents();
+  // The gallery presets use Grida's template, attachment and reference
+  // contracts. Only the general composer hands off a plain project prompt.
+  const agent = preset === ApplicationPreset.DEFAULT ? home.agent : "grida";
+  const local = agent !== "grida" && !!home.bridge;
+  const localEditor = useRef<AgentComposerDraft | null>(null);
+  const [localSubmitting, setLocalSubmitting] = useState(false);
   const staged = useSyncExternalStore(
     composer.subscribe,
     composer.read,
@@ -301,7 +316,10 @@ function WelcomeSurface({
   const filePicker = useRef<HTMLInputElement>(null);
   const imagePicker = useRef<HTMLInputElement>(null);
   const editorRef = useRef<
-    | (Pick<ComposerController, "readDocument" | "restoreDocument"> & {
+    | (Pick<
+        ComposerController,
+        "readDocument" | "restoreDocument" | "focus"
+      > & {
         draftKey: string;
       })
     | null
@@ -396,7 +414,7 @@ function WelcomeSurface({
     welcomeFullAccessAcrossPresets === true ? undefined : preset;
   useEffect(
     () => composer.resetPermissionMode(),
-    [composer, permissionPresetScope, target?.id]
+    [agent, composer, permissionPresetScope, target?.id]
   );
   const composerDraft = useMemo(
     () => composer.draftFor(target?.id ?? "default"),
@@ -414,6 +432,7 @@ function WelcomeSurface({
   const draftReady = workspaceReady && staged.draftKey === composerDraft.key;
   const busy =
     !draftReady ||
+    localSubmitting ||
     openingFolder ||
     staged.busy ||
     staged.permissionBusy ||
@@ -753,6 +772,7 @@ function WelcomeSurface({
   const submissionHost: HomeComposer.Host = {
     defaultWorkspace: () =>
       defaultWorkspaceRead.current ?? workspacesNs.getDefault(),
+    preferGrida: home.bridge?.preferGrida,
     stash: welcome_message.stash,
     open: (workspace) => router.push(WorkspaceOpening.href(workspace)),
   };
@@ -864,11 +884,11 @@ function WelcomeSurface({
     [busy, composer, supportsAttachmentBatches]
   );
   useLayoutEffect(() => {
-    dropHandler.current = transferAttachment;
+    dropHandler.current = local ? explainLocalFiles : transferAttachment;
     return () => {
       dropHandler.current = null;
     };
-  }, [dropHandler, transferAttachment]);
+  }, [dropHandler, local, transferAttachment]);
 
   return (
     <div
@@ -1046,195 +1066,250 @@ function WelcomeSurface({
                         onToggle={toggleWorkflowReference}
                       />
                     )}
-                  <AgentComposer
-                    access={{
-                      mode: staged.permissionMode,
-                      available: !!accessHost,
-                      automaticReview:
-                        staged.automaticReviewAvailable &&
-                        (!!defaultsToAutomaticReview ||
-                          !!accessHost?.prepareAutomatic),
-                      staged: true,
-                      busy,
-                      onOpen: composer.refreshAutomaticReview,
-                      onChange: (mode) => {
-                        composer.selectPermissionMode(
-                          mode,
-                          {
-                            workspace: destination,
-                            defaultWorkspace: workspacesNs.getDefault,
-                          },
-                          accessHost
-                        );
-                      },
-                    }}
-                    draft={draftReady ? composerDraft : undefined}
-                    history={{
-                      previous: () => [],
-                      retainSent: true,
-                      attachments: composer.historyAttachments,
-                      disabled:
-                        busy ||
-                        !!staged.outgoing ||
-                        !!pickedTemplate ||
-                        !!selectedWorkflows?.length ||
-                        !!(showImages && pickedRefs.length),
-                    }}
-                    draftRef={(editor) => {
-                      editorRef.current =
-                        editor?.readDocument && editor.restoreDocument
-                          ? {
-                              draftKey: composerDraft.key,
-                              readDocument: editor.readDocument,
-                              restoreDocument: editor.restoreDocument,
-                            }
-                          : null;
-                    }}
-                    submissionScope={composerDraft.key}
-                    catalog={catalog}
-                    onSkillMenuOpen={skillMenu.refresh}
-                    className={docked ? "shadow-xl" : undefined}
-                    onCapture={capture}
-                    onSubmit={(text, _document, skills) =>
-                      composer.submit(submission(text, skills), submissionHost)
-                    }
-                    onSubmitError={reportSubmitError}
-                    awaitSubmission
-                    submitting={staged.busy}
-                    canSubmit={!busy && !subscriptionRecovery}
-                    readOnly={!draftReady}
-                    isStreaming={false}
-                    onStop={NOOP}
-                    allowEmptySubmit
-                    emptySubmitLabel={
-                      selectedWorkflows?.length ||
-                      (showImages && pickedRefs.length > 0)
-                        ? "Send"
-                        : pickedTemplate || staged.attachments.length
-                          ? "Start"
-                          : "Open workspace"
-                    }
-                    autofocus
-                    onAttachmentTransfer={transferAttachment}
-                    attachments={staged.attachments.map(
-                      ({ id, card, input }) => (
-                        <NativeAttachmentCard
-                          key={id}
-                          name={
-                            input ? card.name : `${card.name} (attach again)`
-                          }
-                          size={card.size}
-                          png={card.mimeType === "image/png"}
-                          mimeType={card.mimeType}
-                          preview={input?.kind === "image" ? input.file : null}
-                          onRemove={() => composer.removeAttachment(id)}
-                        />
-                      )
-                    )}
-                    actions={{
-                      files: {
-                        disabled: busy || staged.goal,
-                        onSelect: () => filePicker.current?.click(),
-                      },
-                      image: {
-                        disabled: busy || staged.goal,
-                        onSelect: () => imagePicker.current?.click(),
-                      },
-                      library: showImages
+                  <ComposerAgent
+                    value={
+                      home.bridge && preset === ApplicationPreset.DEFAULT
                         ? {
-                            disabled: busy || staged.goal,
-                            onSelect: () => {
-                              galleryRef.current?.scrollIntoView({
-                                behavior: "smooth",
-                                block: "start",
-                              });
-                              galleryRef.current?.focus({
-                                preventScroll: true,
-                              });
-                            },
+                            agent,
+                            agents: [
+                              { agent: "grida", available: true },
+                              ...home.agents,
+                            ],
+                            disabled: busy,
+                            choose: home.choose,
+                            refresh: home.refresh,
+                            focusComposer: () =>
+                              (
+                                localEditor.current ?? editorRef.current
+                              )?.focus(),
                           }
-                        : undefined,
-                      plan: {
-                        offered: !!bridge?.nativeChat?.submitInRegime,
-                        active: staged.plan,
-                        disabled: busy,
-                        onChange: composer.selectPlan,
-                      },
-                      goal: {
-                        offered: !!bridge?.nativeChat?.startGoal,
-                        active: staged.goal,
-                        disabled: busy || !!staged.attachments.length,
-                        removeDisabled: busy,
-                        onChange: composer.selectGoal,
-                      },
-                    }}
-                    commands={[
-                      ...(bridge?.nativeChat?.submitInRegime
-                        ? [
-                            {
-                              id: "plan" as const,
-                              run: () => composer.selectPlan(true),
-                            },
-                          ]
-                        : []),
-                      ...(bridge?.nativeChat?.startGoal
-                        ? [
-                            {
-                              id: "goal" as const,
-                              run: () => composer.selectGoal(true),
-                            },
-                          ]
-                        : []),
-                    ]}
-                    intents={
-                      preset !== ApplicationPreset.DEFAULT
-                        ? [
-                            {
-                              id: preset,
-                              label: presetSpec.label,
-                              tooltip: presetSpec.composerTooltip,
-                              icon: <PresetIcon />,
-                              disabled: busy,
-                              onRemove: () =>
-                                onPresetChange(ApplicationPreset.DEFAULT),
-                            },
-                          ]
-                        : []
+                        : null
                     }
-                    model={{
-                      subscription: {
-                        notice: subscriptionRecovery,
-                        progress: subscriptionProgress,
-                        reconnected: subscriptionReconnected,
-                      },
-                      loading: awaitingProfiles,
-                      initialError: awaitingProfiles ? profileReadError : null,
-                      profiles: {
-                        active: profileId,
-                        subscriptionIssue: profiles?.subscriptionIssue,
-                        openAiIssue: profiles?.openAiIssue,
-                        gatewayApiKeyIssue: profiles?.gatewayApiKeyIssue,
-                        choices: profiles?.choices ?? [],
-                        saved: profiles?.saved ?? [],
-                      },
-                      busy,
-                      onSelect: (selection) => modelSelection.choose(selection),
-                      onRefresh: readProfiles,
-                      refreshError: profileReadError,
-                      effort: staged.effort,
-                      speed:
-                        !staged.goal && welcomeTurnCapabilities
-                          ? {
-                              value: staged.speed ?? "standard",
-                              capabilities: staged.turnCapabilities,
-                              onChange: composer.selectSpeed,
-                              refresh: refreshOptions,
-                            }
-                          : undefined,
-                      onEffort: composer.selectEffort,
-                      goal: staged.goal,
-                    }}
-                  />
+                  >
+                    {agent !== "grida" && home.bridge ? (
+                      <HomeLocalComposer
+                        key={JSON.stringify([agent, destination?.id])}
+                        bridge={home.bridge}
+                        agent={agent}
+                        agents={home.agents}
+                        destination={destination}
+                        drafts={composer.drafts}
+                        editing={localEditor}
+                        searchMentions={searchMentions}
+                        busy={busy}
+                        submitting={localSubmitting}
+                        setSubmitting={setLocalSubmitting}
+                        onOpen={submissionHost.open}
+                        reportError={reportSubmitError}
+                      />
+                    ) : (
+                      <AgentComposer
+                        noticePlacement={
+                          home.bridge && preset === ApplicationPreset.DEFAULT
+                            ? "below"
+                            : "above"
+                        }
+                        access={{
+                          mode: staged.permissionMode,
+                          available: !!accessHost,
+                          automaticReview:
+                            staged.automaticReviewAvailable &&
+                            (!!defaultsToAutomaticReview ||
+                              !!accessHost?.prepareAutomatic),
+                          staged: true,
+                          busy,
+                          onOpen: composer.refreshAutomaticReview,
+                          onChange: (mode) => {
+                            composer.selectPermissionMode(
+                              mode,
+                              {
+                                workspace: destination,
+                                defaultWorkspace: workspacesNs.getDefault,
+                              },
+                              accessHost
+                            );
+                          },
+                        }}
+                        draft={draftReady ? composerDraft : undefined}
+                        history={{
+                          previous: () => [],
+                          retainSent: true,
+                          attachments: composer.historyAttachments,
+                          disabled:
+                            busy ||
+                            !!staged.outgoing ||
+                            !!pickedTemplate ||
+                            !!selectedWorkflows?.length ||
+                            !!(showImages && pickedRefs.length),
+                        }}
+                        draftRef={(editor) => {
+                          editorRef.current =
+                            editor?.readDocument && editor.restoreDocument
+                              ? {
+                                  draftKey: composerDraft.key,
+                                  focus: editor.focus,
+                                  readDocument: editor.readDocument,
+                                  restoreDocument: editor.restoreDocument,
+                                }
+                              : null;
+                        }}
+                        submissionScope={composerDraft.key}
+                        catalog={catalog}
+                        onSkillMenuOpen={skillMenu.refresh}
+                        className={docked ? "shadow-xl" : undefined}
+                        onCapture={capture}
+                        onSubmit={(text, _document, skills) =>
+                          composer.submit(
+                            submission(text, skills),
+                            submissionHost
+                          )
+                        }
+                        onSubmitError={reportSubmitError}
+                        awaitSubmission
+                        submitting={staged.busy}
+                        canSubmit={!busy && !subscriptionRecovery}
+                        readOnly={!draftReady}
+                        isStreaming={false}
+                        onStop={NOOP}
+                        allowEmptySubmit
+                        emptySubmitLabel={
+                          selectedWorkflows?.length ||
+                          (showImages && pickedRefs.length > 0)
+                            ? "Send"
+                            : pickedTemplate || staged.attachments.length
+                              ? "Start"
+                              : "Open workspace"
+                        }
+                        autofocus
+                        onAttachmentTransfer={transferAttachment}
+                        attachments={staged.attachments.map(
+                          ({ id, card, input }) => (
+                            <NativeAttachmentCard
+                              key={id}
+                              name={
+                                input
+                                  ? card.name
+                                  : `${card.name} (attach again)`
+                              }
+                              size={card.size}
+                              png={card.mimeType === "image/png"}
+                              mimeType={card.mimeType}
+                              preview={
+                                input?.kind === "image" ? input.file : null
+                              }
+                              onRemove={() => composer.removeAttachment(id)}
+                            />
+                          )
+                        )}
+                        actions={{
+                          files: {
+                            disabled: busy || staged.goal,
+                            onSelect: () => filePicker.current?.click(),
+                          },
+                          image: {
+                            disabled: busy || staged.goal,
+                            onSelect: () => imagePicker.current?.click(),
+                          },
+                          library: showImages
+                            ? {
+                                disabled: busy || staged.goal,
+                                onSelect: () => {
+                                  galleryRef.current?.scrollIntoView({
+                                    behavior: "smooth",
+                                    block: "start",
+                                  });
+                                  galleryRef.current?.focus({
+                                    preventScroll: true,
+                                  });
+                                },
+                              }
+                            : undefined,
+                          plan: {
+                            offered: !!bridge?.nativeChat?.submitInRegime,
+                            active: staged.plan,
+                            disabled: busy,
+                            onChange: composer.selectPlan,
+                          },
+                          goal: {
+                            offered: !!bridge?.nativeChat?.startGoal,
+                            active: staged.goal,
+                            disabled: busy || !!staged.attachments.length,
+                            removeDisabled: busy,
+                            onChange: composer.selectGoal,
+                          },
+                        }}
+                        commands={[
+                          ...(bridge?.nativeChat?.submitInRegime
+                            ? [
+                                {
+                                  id: "plan" as const,
+                                  run: () => composer.selectPlan(true),
+                                },
+                              ]
+                            : []),
+                          ...(bridge?.nativeChat?.startGoal
+                            ? [
+                                {
+                                  id: "goal" as const,
+                                  run: () => composer.selectGoal(true),
+                                },
+                              ]
+                            : []),
+                        ]}
+                        intents={
+                          preset !== ApplicationPreset.DEFAULT
+                            ? [
+                                {
+                                  id: preset,
+                                  label: presetSpec.label,
+                                  tooltip: presetSpec.composerTooltip,
+                                  icon: <PresetIcon />,
+                                  disabled: busy,
+                                  onRemove: () =>
+                                    onPresetChange(ApplicationPreset.DEFAULT),
+                                },
+                              ]
+                            : []
+                        }
+                        model={{
+                          subscription: {
+                            notice: subscriptionRecovery,
+                            progress: subscriptionProgress,
+                            reconnected: subscriptionReconnected,
+                          },
+                          loading: awaitingProfiles,
+                          initialError: awaitingProfiles
+                            ? profileReadError
+                            : null,
+                          profiles: {
+                            active: profileId,
+                            subscriptionIssue: profiles?.subscriptionIssue,
+                            openAiIssue: profiles?.openAiIssue,
+                            gatewayApiKeyIssue: profiles?.gatewayApiKeyIssue,
+                            choices: profiles?.choices ?? [],
+                            saved: profiles?.saved ?? [],
+                          },
+                          busy,
+                          onSelect: (selection) =>
+                            modelSelection.choose(selection),
+                          onRefresh: readProfiles,
+                          refreshError: profileReadError,
+                          effort: staged.effort,
+                          speed:
+                            !staged.goal && welcomeTurnCapabilities
+                              ? {
+                                  value: staged.speed ?? "standard",
+                                  capabilities: staged.turnCapabilities,
+                                  onChange: composer.selectSpeed,
+                                  refresh: refreshOptions,
+                                }
+                              : undefined,
+                          onEffort: composer.selectEffort,
+                          goal: staged.goal,
+                        }}
+                      />
+                    )}
+                  </ComposerAgent>
                   <input
                     ref={filePicker}
                     type="file"
@@ -1312,7 +1387,7 @@ function WelcomeSurface({
                       )}
                     </div>
                   )}
-                  {staged.notice && (
+                  {!local && staged.notice && (
                     <p
                       role="status"
                       className="px-1 text-xs text-muted-foreground"

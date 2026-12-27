@@ -459,7 +459,7 @@ export namespace AcpChatController {
     return available;
   }
 
-  export function archived(view: AcpView) {
+  export function archived(view: Pick<AcpView, "chats" | "chatId">) {
     return view.chats.some((chat) => chat.id === view.chatId && chat.archived);
   }
 

@@ -26,14 +26,10 @@ import {
   ChevronRightIcon,
   CopyIcon,
   RotateCcwIcon,
-  EllipsisVerticalIcon,
-  ExternalLinkIcon,
   EyeOffIcon,
   FolderIcon,
   GitForkIcon,
-  PanelLeftOpenIcon,
   PencilIcon,
-  SearchIcon,
   SparklesIcon,
   SettingsIcon,
   Trash2Icon,
@@ -47,7 +43,6 @@ import {
 } from "@grida/react-icons/logos";
 import { Button } from "@app/ui/components/button";
 import { chatActivity } from "@/lib/agent-chat/native-chat-activity";
-import { ChatActivityIndicators } from "./chat-activity-indicators";
 import { cn } from "@app/ui/lib/utils";
 import { NativeEffortSlider } from "./native-effort-slider";
 import { ComposerControlSkeleton } from "../shared/composer-control-skeleton";
@@ -64,15 +59,12 @@ import {
 } from "@app/ui/components/dialog";
 import { Input } from "@app/ui/components/input";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuPortal,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
 } from "@app/ui/components/dropdown-menu";
 import {
   NEW_CHAT_TITLE,
@@ -81,21 +73,22 @@ import {
 } from "@/lib/agent-chat/native-chat-controller";
 import {
   ChatListHeader,
-  ChatTitleInput,
+  ChatHeaderControls,
+  ChatPopOutItem,
   selectAll,
   CopyChatId,
   useChatOptions,
 } from "./chat-list-header";
 import { useChatAgents, useRestoreChatWindow } from "./chat-agents";
+import { ChatWindowTitle } from "./chat-window";
 import { useNativeChatWindowState } from "./use-native-chat-window-state";
 import { ChatGptRecoveryNotice } from "../shared/chatgpt-recovery-notice";
 import { ChatGptSubscriptionRecovery } from "@/lib/agent-chat/chatgpt-subscription-recovery";
 
-export function ReturnChatToMainWindowButton() {
+export function NativeChatWindowTitle({ workspace }: { workspace: string }) {
   const returnToMainWindow = useDesktopBridge()?.nativeChat?.returnToMainWindow;
   const { canReturn } = useNativeChatWindowState();
   const [returning, setReturning] = useState(false);
-  if (!canReturn || !returnToMainWindow) return null;
 
   async function returnChat() {
     if (!returnToMainWindow || returning) return;
@@ -110,18 +103,13 @@ export function ReturnChatToMainWindowButton() {
   }
 
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      className="desktop-no-drag ms-auto"
+    <ChatWindowTitle
+      workspace={workspace}
+      onReturn={
+        canReturn && returnToMainWindow ? () => void returnChat() : undefined
+      }
       disabled={returning}
-      aria-label="Return to main window"
-      title="Return to main window"
-      onClick={() => void returnChat()}
-    >
-      <PanelLeftOpenIcon aria-hidden className="size-3.5" />
-    </Button>
+    />
   );
 }
 
@@ -154,9 +142,6 @@ export function NativeChatHeader({
   } | null>(null);
   const chatListTrigger = useRef<HTMLButtonElement>(null);
   const pickerOpen = useRef(false);
-  const renaming = useRef(false);
-  const openingFind = useRef(false);
-  const titleInput = useRef<HTMLInputElement>(null);
   const title = state.selected
     ? controller.chatTitle(state.selected)
     : NEW_CHAT_TITLE;
@@ -174,10 +159,8 @@ export function NativeChatHeader({
     !!controller.presentedAttachmentId;
   const canOpenDraftWindow =
     !!onOpenDraftWindow &&
-    !disabled &&
-    !state.loading &&
     state.selected === null &&
-    !!controller.windowDraftId;
+    controller.canOpenWindowDraft;
   useRestoreChatWindow(
     "grida",
     state.selected,
@@ -217,9 +200,9 @@ export function NativeChatHeader({
           : undefined;
     if (
       !open ||
-      disabled ||
+      (disabled && !canOpenDraftWindow) ||
       openingWindow ||
-      loading ||
+      (loading && !canOpenDraftWindow) ||
       scope !== state.scope ||
       selected !== state.selected
     )
@@ -358,122 +341,71 @@ export function NativeChatHeader({
           restoreFocus={() => chatListTrigger.current?.focus()}
         />
       )}
-      {state.catalogDraft ? (
-        <ChatTitleInput
-          inputRef={titleInput}
-          focusOnMount={!renaming.current}
-          value={state.catalogDraft.text}
-          disabled={state.catalogChanging}
-          onChange={(text) => controller.changeTitle(text)}
-          onCommit={() => void controller.saveTitle()}
-          onCancel={() => controller.cancelRename()}
-        />
-      ) : (
-        <span
-          className="min-w-0 flex-1 truncate text-muted-foreground"
-          title={title}
-          onDoubleClick={() => controller.beginRename()}
-        >
+      <ChatHeaderControls
+        title={title}
+        titleText={
           <ChatTitleText
             key={state.selected ?? "new"}
             text={title}
             reveal={!!state.selected && state.titleArrived === state.selected}
             onRevealed={() => controller.acknowledgeTitle()}
           />
-          {state.catalogEntry?.archived && " · Archived"}
-        </span>
-      )}
-      <ChatActivityIndicators {...chatActivity(state)} running={false} />
-      {(canOpenWindow || canOpenDraftWindow) && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          disabled={openingWindow}
-          aria-busy={openingWindow}
-          aria-label="Pop out chat"
-          title="Pop out chat"
-          onClick={() => void openChatWindow()}
-        >
-          <ExternalLinkIcon aria-hidden className="size-3.5" />
-        </Button>
-      )}
-      {showOptions && (
-        <DropdownMenu open={options.open} onOpenChange={options.onOpenChange}>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Chat options"
-              title="Chat options"
-            >
-              <EllipsisVerticalIcon className="size-3.5" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="end"
-            className="w-52"
-            onCloseAutoFocus={(e) => {
-              if (!options.canRestore(e)) {
-                openingFind.current = false;
-                renaming.current = false;
-                return;
+        }
+        archived={state.catalogEntry?.archived}
+        inputNeeded={chatActivity(state).inputNeeded}
+        onRename={() => controller.beginRename()}
+        edit={
+          state.catalogDraft
+            ? {
+                value: state.catalogDraft.text,
+                disabled: state.catalogChanging,
+                onChange: (text) => controller.changeTitle(text),
+                onCommit: () => void controller.saveTitle(),
+                onCancel: () => controller.cancelRename(),
               }
-              if (openingFind.current) {
-                openingFind.current = false;
-                // Let Radix restore the trigger before Find captures focus.
-                if (onFind) queueMicrotask(onFind);
+            : undefined
+        }
+        options={options}
+        onFind={onFind}
+        popOut={
+          canOpenWindow || canOpenDraftWindow
+            ? {
+                open: () => void openChatWindow(),
+                disabled: openingWindow,
+                moving: openingWindow,
               }
-              // Hand focus to the title field a rename just opened, with the
-              // whole title selected.
-              if (renaming.current) {
-                e.preventDefault();
-                selectAll(titleInput.current);
-                requestAnimationFrame(() => selectAll(titleInput.current));
-              }
-              renaming.current = false;
-            }}
-          >
-            {onFind && (
-              <DropdownMenuItem
-                onSelect={() => {
-                  openingFind.current = true;
-                }}
-              >
-                <SearchIcon aria-hidden />
-                Find in chat
-              </DropdownMenuItem>
-            )}
-            <ChatMenuItems
-              controller={controller}
-              state={state}
-              sessionId={state.selected}
-              workingDirectory={workingDirectory}
-              openingWindow={openingWindow}
-              onPopOut={
-                canOpenWindow
-                  ? (event) => {
-                      event.preventDefault();
-                      void openChatWindow();
-                    }
-                  : undefined
-              }
-              onRename={
-                entry
-                  ? () => {
-                      renaming.current = true;
-                      controller.beginRename();
-                    }
-                  : undefined
-              }
-              onArchive={archiveChat}
-              onRestore={restoreChat}
-              onDelete={deleteChat}
-            />
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
+            : undefined
+        }
+      >
+        {showOptions && (
+          <ChatMenuItems
+            controller={controller}
+            state={state}
+            sessionId={state.selected}
+            workingDirectory={workingDirectory}
+            openingWindow={openingWindow}
+            onPopOut={
+              canOpenWindow
+                ? (event) => {
+                    event.preventDefault();
+                    void openChatWindow();
+                  }
+                : undefined
+            }
+            onRename={
+              entry
+                ? () => {
+                    options.renaming.current = true;
+                    controller.beginRename();
+                  }
+                : undefined
+            }
+            onArchive={archiveChat}
+            onRestore={restoreChat}
+            onDelete={deleteChat}
+          />
+        )}
+      </ChatHeaderControls>
     </ChatListHeader>
   );
 }
@@ -614,10 +546,11 @@ function ChatMenuItems({
     <>
       {onPopOut && (
         <>
-          <DropdownMenuItem disabled={openingWindow} onSelect={onPopOut}>
-            <ExternalLinkIcon aria-hidden />
-            {openingWindow ? "Popping out chat…" : "Pop out chat"}
-          </DropdownMenuItem>
+          <ChatPopOutItem
+            moving={openingWindow}
+            disabled={openingWindow}
+            onSelect={onPopOut}
+          />
           {(copyId || canRetry) && <DropdownMenuSeparator />}
         </>
       )}

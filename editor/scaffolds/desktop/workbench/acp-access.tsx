@@ -1,10 +1,63 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { AcpModels, AcpView } from "@/lib/agent-chat/acp-contract";
+import type {
+  AcpAction,
+  AcpModels,
+  AcpView,
+} from "@/lib/agent-chat/acp-contract";
 import type { AgentComposerTools } from "../shared/agent-composer-tools";
 import { AgentPermissionConfirmation } from "../shared/agent-permission-confirmation";
 import { AcpChatController } from "./acp-chat-controller";
+
+/** Both a Home preview and an open session can offer these controls. */
+export type AcpSettingsView = Pick<
+  AcpView,
+  | "agent"
+  | "agents"
+  | "chatId"
+  | "chats"
+  | "queue"
+  | "workspace"
+  | "status"
+  | "models"
+  | "loadingModels"
+  | "preparing"
+  | "effort"
+  | "speed"
+  | "ultracode"
+  | "mode"
+  | "error"
+>;
+export type AcpSettingsController = { dispatch(action: AcpAction): void };
+
+// Codex plans independently of access. Claude uses its permission selector.
+// An advertised slash command alone cannot enable either control.
+export function planMode(view: Pick<AcpView, "agent" | "mode" | "plan">) {
+  const plan = view.agent === "claude" ? view.mode : view.plan;
+  if (
+    !plan ||
+    !plan.options.some(({ id }) => id === "plan") ||
+    !plan.options.some(({ id }) => id === "default")
+  )
+    return;
+  return plan.selected;
+}
+
+export function planAction(
+  view: Pick<AcpView, "agent" | "chatId" | "beforePlan">,
+  enabled: boolean
+): AcpAction {
+  const { agent, chatId } = view;
+  if (agent === "claude")
+    return {
+      type: "mode",
+      agent,
+      chatId,
+      id: enabled ? "plan" : (view.beforePlan ?? "default"),
+    };
+  return { type: "plan", chatId, id: enabled ? "plan" : "default" };
+}
 
 type Mode = AcpModels["options"][number];
 type Display = Pick<
@@ -91,9 +144,9 @@ type Review = {
 };
 
 export function useAcpAccess(
-  controller: AcpChatController,
+  controller: AcpSettingsController,
   state: AcpChatController.Snapshot,
-  view: AcpView
+  view: AcpSettingsView
 ) {
   const [review, setReview] = useState<Review>();
   const { mode, agent, chatId } = view;

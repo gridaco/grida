@@ -6,14 +6,14 @@ import { toast } from "sonner";
 import { SquareIcon } from "lucide-react";
 import type { ComposerCatalog } from "@/kits/composer";
 import { WorkspaceMention } from "@/kits/composer/workspace-mention";
-import type { AcpAction, AcpView } from "@/lib/agent-chat/acp-contract";
+import type { AcpView } from "@/lib/agent-chat/acp-contract";
 import { computeContextUsage } from "@/lib/agent-chat/context-usage";
 import { AgentComposerLayout } from "../shared/agent-composer";
 import type { AgentComposerDraft } from "../shared/agent-composer-input";
 import { ContextMeter } from "../shared/context-meter";
 import { AcpChatController } from "./acp-chat-controller";
 import { AcpComposerQueue } from "./acp-composer-queue";
-import { useAcpAccess } from "./acp-access";
+import { planAction, planMode, useAcpAccess } from "./acp-access";
 import { AcpModelPicker } from "./acp-model-picker";
 
 // Session/account controls are deliberately absent from the completion menu.
@@ -36,31 +36,6 @@ const hiddenCommands = new Set([
   "yolo",
   "bypasspermissions",
 ]);
-
-// Codex plans independently of access. Claude uses its permission selector.
-// An advertised slash command alone cannot enable either control.
-function planMode(view: AcpView) {
-  const plan = view.agent === "claude" ? view.mode : view.plan;
-  if (
-    !plan ||
-    !plan.options.some(({ id }) => id === "plan") ||
-    !plan.options.some(({ id }) => id === "default")
-  )
-    return;
-  return plan.selected;
-}
-
-function planAction(view: AcpView, enabled: boolean): AcpAction {
-  const { agent, chatId } = view;
-  if (agent === "claude")
-    return {
-      type: "mode",
-      agent,
-      chatId,
-      id: enabled ? "plan" : (view.beforePlan ?? "default"),
-    };
-  return { type: "plan", chatId, id: enabled ? "plan" : "default" };
-}
 
 const forkCommand = /^\/fork(?:\s|$)/i;
 const planCommand = { name: "plan", description: "Plan before making changes" };

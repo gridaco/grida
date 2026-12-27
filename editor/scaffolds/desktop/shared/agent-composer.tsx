@@ -26,6 +26,7 @@ import { toast } from "sonner";
 export function AgentComposer({
   actions,
   commands = [],
+  noticePlacement = "above",
   model,
   access,
   modelLeading,
@@ -48,17 +49,19 @@ export function AgentComposer({
   };
   const subscriptionFeedback = subscription || model.subscription;
 
+  const notice = (subscriptionFeedback?.notice ||
+    subscriptionFeedback?.reconnected) && (
+    <div className="px-1 pb-1">
+      <ChatGptRecoveryNotice
+        {...subscriptionFeedback}
+        disabled={model.busy}
+        onRetry={model.onRefresh}
+      />
+    </div>
+  );
   return (
     <>
-      {(subscriptionFeedback?.notice || subscriptionFeedback?.reconnected) && (
-        <div className="px-1 pb-1">
-          <ChatGptRecoveryNotice
-            {...subscriptionFeedback}
-            disabled={model.busy}
-            onRetry={model.onRefresh}
-          />
-        </div>
-      )}
+      {noticePlacement === "above" && notice}
       <AgentComposerLayout
         {...input}
         commandActions={commands.map((command) => ({
@@ -83,6 +86,7 @@ export function AgentComposer({
           <NativeModelPicker {...model} subscription={subscriptionFeedback} />
         }
       />
+      {noticePlacement === "below" && notice}
     </>
   );
 }
@@ -245,6 +249,8 @@ export namespace AgentComposer {
   > & {
     actions: Actions;
     commands?: readonly Command[];
+    /** Keep the input anchored when a connection notice appears. */
+    noticePlacement?: "above" | "below";
     model: ComponentProps<typeof NativeModelPicker>;
     access?: AgentComposerTools.Props["access"];
     modelLeading?: ReactNode;

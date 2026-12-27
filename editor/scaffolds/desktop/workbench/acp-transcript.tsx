@@ -18,12 +18,7 @@ import {
 } from "react";
 import { isSameDay } from "date-fns";
 import { GitForkIcon, RotateCcwIcon } from "lucide-react";
-import {
-  Conversation,
-  ConversationContent,
-  ConversationScrollButton,
-  useConversationContext,
-} from "@app/ui/ai-elements/conversation";
+import { useConversationContext } from "@app/ui/ai-elements/conversation";
 import { MessageAction } from "@app/ui/ai-elements/message";
 import { TranscriptActivity } from "@/lib/agent-chat/transcript-activity";
 import {
@@ -55,7 +50,7 @@ import {
   ModelChangeDivider,
   TurnDisclosure,
 } from "./native-turn-activity";
-import layout from "./native-chat-layout.module.css";
+import { ChatTranscript } from "./chat-layout";
 
 type Row = TranscriptActivity.Row;
 
@@ -184,72 +179,68 @@ export function AcpTranscript({
     <workspace_links.Opener.Provider
       value={view.film ? null : openWorkspaceLink}
     >
-      <Conversation
-        initial="instant"
-        resize={running ? "smooth" : "instant"}
-        className="min-h-0 flex-1"
-      >
-        <ConversationContent
-          scrollbar="custom"
-          scrollClassName="desktop-native-drag-scroll-viewport scroll-fade-y scroll-fade-4 scroll-py-5"
-          className={`gap-4 pb-4 ${layout.contentInset} ${layout.transcript}`}
-        >
-          {messages.map((message, index) => {
-            const active =
-              message === last &&
-              message.role === "assistant" &&
-              (running || status === "stopping") &&
-              !view.preparing;
-            return (
-              <TranscriptMessage
-                key={message.id}
-                message={message}
-                readImage={readImage}
-                priorModel={messages[index - 2]?.model}
-                rows={rows[index]}
-                previous={messages[index - 1]}
-                active={active}
-                uncertain={message === last && status === "uncertain"}
-                reveal={find?.reveal}
-                dismiss={dismiss}
-                edit={edit?.id === message.id ? edit.text : undefined}
-                setEdit={setEdit}
-                submitting={state.pending === "fork"}
-                disabled={locked || (!!edit && edit.id !== message.id)}
-                fork={forkable.has(message.id) ? fork : undefined}
-              />
-            );
-          })}
-          {working && (
-            <PendingTurnIndicator
-              key={last?.id}
-              progress={JSON.stringify([last?.text.length, last?.tools])}
-              immediate={
-                last?.role !== "assistant" || (!last.text && !last.tools.length)
-              }
+      <ChatTranscript
+        running={running}
+        working={working}
+        questions={!!view.questions?.length}
+        navigator={<Navigator blocks={blocks} dismiss={dismiss} />}
+        find={
+          find &&
+          pane.current && (
+            <NativeChatFind
+              controller={localHistory}
+              pane={pane.current}
+              input={input}
+              deferred={deferred}
+              blocks={blocks}
+              editing={edit?.id}
+              earlierAnchor={earlierAnchor}
+              onReveal={revealMatch}
+              onClose={() => {
+                dismiss();
+                if (find.restore?.isConnected)
+                  find.restore.focus({ preventScroll: true });
+              }}
             />
-          )}
-        </ConversationContent>
-        <Navigator blocks={blocks} dismiss={dismiss} />
-        <ConversationScrollButton working={working} />
-        {find && pane.current && (
-          <NativeChatFind
-            controller={localHistory}
-            pane={pane.current}
-            input={input}
-            deferred={deferred}
-            blocks={blocks}
-            editing={edit?.id}
-            earlierAnchor={earlierAnchor}
-            onReveal={revealMatch}
-            onClose={() => {
-              dismiss();
-              if (find.restore?.isConnected)
-                find.restore.focus({ preventScroll: true });
-            }}
+          )
+        }
+      >
+        {messages.map((message, index) => {
+          const active =
+            message === last &&
+            message.role === "assistant" &&
+            (running || status === "stopping") &&
+            !view.preparing;
+          return (
+            <TranscriptMessage
+              key={message.id}
+              message={message}
+              readImage={readImage}
+              priorModel={messages[index - 2]?.model}
+              rows={rows[index]}
+              previous={messages[index - 1]}
+              active={active}
+              uncertain={message === last && status === "uncertain"}
+              reveal={find?.reveal}
+              dismiss={dismiss}
+              edit={edit?.id === message.id ? edit.text : undefined}
+              setEdit={setEdit}
+              submitting={state.pending === "fork"}
+              disabled={locked || (!!edit && edit.id !== message.id)}
+              fork={forkable.has(message.id) ? fork : undefined}
+            />
+          );
+        })}
+        {working && (
+          <PendingTurnIndicator
+            key={last?.id}
+            progress={JSON.stringify([last?.text.length, last?.tools])}
+            immediate={
+              last?.role !== "assistant" || (!last.text && !last.tools.length)
+            }
           />
         )}
-      </Conversation>
+      </ChatTranscript>
     </workspace_links.Opener.Provider>
   );
 }

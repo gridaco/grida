@@ -5,12 +5,9 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   CopyIcon,
-  EllipsisVerticalIcon,
   EyeOffIcon,
-  ExternalLinkIcon,
   FolderIcon,
   GitForkIcon,
-  SearchIcon,
   Undo2Icon,
   PencilIcon,
   Trash2Icon,
@@ -25,9 +22,6 @@ import {
   DialogTitle,
 } from "@app/ui/components/dialog";
 import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
@@ -37,12 +31,13 @@ import {
 } from "@app/ui/components/dropdown-menu";
 import { Input } from "@app/ui/components/input";
 import { WorkspaceMention } from "@/kits/composer/workspace-mention";
-import type { AcpView } from "@/lib/agent-chat/acp-contract";
+import type { AcpIndex, AcpView } from "@/lib/agent-chat/acp-contract";
 import { AcpChatController } from "./acp-chat-controller";
-import { ChatActivityIndicators } from "./chat-activity-indicators";
 import {
   ChatListHeader,
-  ChatTitleInput,
+  ChatHeaderControls,
+  ChatPopOutItem,
+  type ChatPopOut,
   selectAll,
   CopyChatId,
   useChatOptions,
@@ -60,16 +55,17 @@ export function AcpChatHeader({
   popOut,
 }: {
   controller: AcpChatController;
-  view: AcpView;
+  view: AcpView | AcpIndex;
   readOnly: boolean;
   focusComposer: () => void;
   onFind?: () => void;
-  popOut?: { open: () => void; disabled: boolean; moving: boolean };
+  popOut?: ChatPopOut;
 }) {
   const { dispatch } = controller;
   const { chats, agent, chatId } = view;
+  // The workspace can paint a new chat before its controller has connected.
+  const active = "status" in view ? view : undefined;
   const trigger = useRef<HTMLButtonElement>(null);
-  const openingFind = useRef(false);
   const pickerOpen = useRef(false);
   const options = useChatOptions(
     chatId,
@@ -182,19 +178,18 @@ export function AcpChatHeader({
   }
 
   function actions(row: Row, afterClose: (action: () => void) => void) {
+    if (!active) return null;
     const { id } = row;
-    const uncertain = id === chatId && view.status === "uncertain";
+    const uncertain = id === chatId && active.status === "uncertain";
     return (
       <>
         {id === chatId && popOut && (
           <>
-            <DropdownMenuItem
+            <ChatPopOutItem
+              moving={popOut.moving}
               disabled={popOut.disabled}
               onSelect={() => afterClose(popOut.open)}
-            >
-              <ExternalLinkIcon aria-hidden />
-              {popOut.moving ? "Popping out chat…" : "Pop out chat"}
-            </DropdownMenuItem>
+            />
             <DropdownMenuSeparator />
           </>
         )}
@@ -213,7 +208,7 @@ export function AcpChatHeader({
           Mark as unread
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        {id === chatId && AcpChatController.canFork(view) && (
+        {id === chatId && AcpChatController.canFork(active) && (
           <>
             <DropdownMenuItem
               disabled={readOnly}
@@ -225,17 +220,19 @@ export function AcpChatHeader({
             <DropdownMenuSeparator />
           </>
         )}
-        {id === chatId && view.parentChatId && rows.has(view.parentChatId) && (
-          <DropdownMenuItem
-            disabled={readOnly}
-            onSelect={() =>
-              void dispatch({ type: "open", id: view.parentChatId! })
-            }
-          >
-            <Undo2Icon aria-hidden />
-            Open original chat
-          </DropdownMenuItem>
-        )}
+        {id === chatId &&
+          active.parentChatId &&
+          rows.has(active.parentChatId) && (
+            <DropdownMenuItem
+              disabled={readOnly}
+              onSelect={() =>
+                void dispatch({ type: "open", id: active.parentChatId! })
+              }
+            >
+              <Undo2Icon aria-hidden />
+              Open original chat
+            </DropdownMenuItem>
+          )}
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
             <CopyIcon aria-hidden />
@@ -292,7 +289,8 @@ export function AcpChatHeader({
     );
   }
 
-  const inputNeeded = view.permissions.length > 0 || !!view.questions?.length;
+  const inputNeeded =
+    !!active?.permissions.length || !!active?.questions?.length;
   const inline = editing?.kind === "rename" && editing.row.id === chatId;
   const deleting = editing?.kind === "delete";
   return (
@@ -308,10 +306,10 @@ export function AcpChatHeader({
         hasUnreadChats: chats.some((chat) => !chat.archived && chat.unread),
       }}
       activityFor={(id) => ({
-        running: id === chatId && AcpChatController.busy(view),
+        running: id === chatId && !!active && AcpChatController.busy(active),
         inputNeeded: id === chatId && inputNeeded,
       })}
-      disabled={!!editing}
+      disabled={!active || !!editing}
       readOnly={readOnly}
       onChatSelected={focusComposer}
       renderOptions={(id, afterClose) => {
@@ -332,88 +330,32 @@ export function AcpChatHeader({
         )
       }
     >
-      {inline ? (
-        <ChatTitleInput
-          inputRef={titleInput}
-          focusOnMount
-          value={title}
-          disabled={readOnly}
-          onChange={setTitle}
-          onCommit={save}
-          onCancel={cancel}
-        />
-      ) : (
-        <span
-          className="min-w-0 flex-1 truncate text-muted-foreground"
-          title={activeTitle}
-          onDoubleClick={() => {
-            if (current?.title && !readOnly) begin("rename", current);
-          }}
-        >
-          {activeTitle}
-          {current?.archived && " · Archived"}
-        </span>
-      )}
-      <ChatActivityIndicators running={false} inputNeeded={inputNeeded} />
-      {popOut && !editing && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Pop out chat"
-          title="Pop out chat"
-          aria-busy={popOut.moving}
-          disabled={popOut.disabled}
-          onClick={popOut.open}
-        >
-          <ExternalLinkIcon aria-hidden className="size-3.5" />
-        </Button>
-      )}
-      {current?.title && !inline && (
-        <DropdownMenu open={options.open} onOpenChange={options.onOpenChange}>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Chat options"
-              title="Chat options"
-            >
-              <EllipsisVerticalIcon className="size-3.5" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="end"
-            className="w-52"
-            onCloseAutoFocus={(event) => {
-              if (!options.canRestore(event)) {
-                openingFind.current = false;
-                return;
+      <ChatHeaderControls
+        title={activeTitle}
+        archived={current?.archived}
+        inputNeeded={inputNeeded}
+        onRename={
+          current?.title && !readOnly
+            ? () => begin("rename", current)
+            : undefined
+        }
+        edit={
+          inline
+            ? {
+                value: title,
+                disabled: readOnly,
+                onChange: setTitle,
+                onCommit: save,
+                onCancel: cancel,
               }
-              if (openingFind.current) {
-                openingFind.current = false;
-                if (onFind) queueMicrotask(onFind);
-              }
-              if (titleInput.current) {
-                event.preventDefault();
-                selectAll(titleInput.current);
-              }
-            }}
-          >
-            {onFind && (
-              <DropdownMenuItem
-                onSelect={() => {
-                  openingFind.current = true;
-                }}
-              >
-                <SearchIcon aria-hidden />
-                Find in chat
-              </DropdownMenuItem>
-            )}
-            {actions(current, (action) => action())}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
+            : undefined
+        }
+        popOut={editing ? undefined : popOut}
+        options={options}
+        onFind={onFind}
+      >
+        {current?.title && !inline && actions(current, (action) => action())}
+      </ChatHeaderControls>
       {editing && !inline && (
         <Dialog
           open

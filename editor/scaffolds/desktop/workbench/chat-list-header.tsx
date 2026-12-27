@@ -25,6 +25,7 @@ import {
   HashIcon,
   ListIcon,
   EllipsisVerticalIcon,
+  ExternalLinkIcon,
   EyeOffIcon,
   PlusIcon,
   SearchIcon,
@@ -68,7 +69,9 @@ export function useChatOptions<T extends string | number>(
   const [menu, setMenu] = useState<{ scope: T } | null>(null);
   const openedFor = useRef<T>(scope);
   const active = menu?.scope === scope ? menu : null;
+  const renaming = useRef(false);
   return {
+    renaming,
     open: active !== null,
     onOpenChange(open: boolean) {
       if (open) openedFor.current = scope;
@@ -741,7 +744,140 @@ function chatsByDate(ids: readonly string[], controller: ChatListController) {
   return Object.entries(groups).filter(([, ids]) => ids.length > 0);
 }
 
-export function ChatTitleInput({
+export type ChatPopOut = {
+  open: () => void;
+  moving: boolean;
+  disabled: boolean;
+};
+
+export function ChatPopOutItem({
+  moving,
+  disabled,
+  onSelect,
+}: {
+  moving?: boolean;
+  disabled?: boolean;
+  onSelect: (event: Event) => void;
+}) {
+  return (
+    <DropdownMenuItem disabled={disabled} onSelect={onSelect}>
+      <ExternalLinkIcon aria-hidden />
+      {moving ? "Popping out chat…" : "Pop out chat"}
+    </DropdownMenuItem>
+  );
+}
+
+/** One action order and one focus handoff for every conversation. */
+export function ChatHeaderControls({
+  title,
+  titleText,
+  archived,
+  inputNeeded,
+  edit,
+  onRename,
+  popOut,
+  options,
+  onFind,
+  children,
+}: {
+  title: string;
+  titleText?: ReactNode;
+  archived?: boolean;
+  inputNeeded: boolean;
+  edit?: Omit<
+    ComponentProps<typeof ChatTitleInput>,
+    "inputRef" | "focusOnMount"
+  >;
+  onRename?: () => void;
+  popOut?: ChatPopOut;
+  options: ReturnType<typeof useChatOptions>;
+  onFind?: () => void;
+  children?: ReactNode;
+}) {
+  const titleInput = useRef<HTMLInputElement>(null);
+  const openingFind = useRef(false);
+  return (
+    <>
+      {edit ? (
+        <ChatTitleInput
+          {...edit}
+          inputRef={titleInput}
+          focusOnMount={!options.renaming.current}
+        />
+      ) : (
+        <span
+          className="min-w-0 flex-1 truncate text-muted-foreground"
+          title={title}
+          onDoubleClick={onRename}
+        >
+          {titleText ?? title}
+          {archived && " · Archived"}
+        </span>
+      )}
+      <ChatActivityIndicators running={false} inputNeeded={inputNeeded} />
+      {popOut && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          disabled={popOut.disabled}
+          aria-busy={popOut.moving}
+          aria-label="Pop out chat"
+          title="Pop out chat"
+          onClick={popOut.open}
+        >
+          <ExternalLinkIcon aria-hidden className="size-3.5" />
+        </Button>
+      )}
+      {children && (
+        <DropdownMenu open={options.open} onOpenChange={options.onOpenChange}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Chat options"
+              title="Chat options"
+            >
+              <EllipsisVerticalIcon className="size-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="end"
+            className="w-52"
+            onCloseAutoFocus={(event) => {
+              const find = openingFind.current;
+              openingFind.current = false;
+              options.renaming.current = false;
+              if (!options.canRestore(event)) return;
+              // Let Radix restore the trigger before Find captures focus.
+              if (find && onFind) queueMicrotask(onFind);
+              if (titleInput.current) {
+                event.preventDefault();
+                selectAll(titleInput.current);
+                requestAnimationFrame(() => selectAll(titleInput.current));
+              }
+            }}
+          >
+            {onFind && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  openingFind.current = true;
+                }}
+              >
+                <SearchIcon aria-hidden />
+                Find in chat
+              </DropdownMenuItem>
+            )}
+            {children}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </>
+  );
+}
+
+function ChatTitleInput({
   inputRef,
   focusOnMount,
   value,

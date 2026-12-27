@@ -1,10 +1,10 @@
+import { ChatWindowFrame } from "@/scaffolds/desktop/workbench/chat-window";
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import type { Workspace } from "@/lib/desktop/bridge";
 import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
-import { TitleBar } from "@/scaffolds/desktop/chrome/title-bar";
 import { AgentPane } from "@/scaffolds/desktop/workbench/agent-pane";
 import { inlineSubagentPlacement } from "@/scaffolds/desktop/workbench/native-agent-activity";
-import { ReturnChatToMainWindowButton } from "@/scaffolds/desktop/workbench/native-chat-controls";
+import { NativeChatWindowTitle } from "@/scaffolds/desktop/workbench/native-chat-controls";
 import { useNativeChatWindowState } from "@/scaffolds/desktop/workbench/use-native-chat-window-state";
 import {
   SideChatInlinePlacement,
@@ -66,17 +66,8 @@ export default function NativeChatWindow({
 
   return (
     <DesktopReplyImages>
-      <main
-        className="flex h-full min-h-0 flex-col bg-background"
-        aria-label="Chat window"
-        data-testid="native-chat-window"
-      >
-        <TitleBar className="border-b-0" navigationDisabled>
-          <h1 className="truncate font-medium text-foreground">
-            {workspace.name}
-          </h1>
-          <ReturnChatToMainWindowButton />
-        </TitleBar>
+      <ChatWindowFrame testId="native-chat-window">
+        <NativeChatWindowTitle workspace={workspace.name} />
         <AgentPane
           className="min-h-0 flex-1"
           workspace={workspace}
@@ -95,7 +86,7 @@ export default function NativeChatWindow({
           placement={sideChats}
           className="h-[40%] shrink-0 border-t"
         />
-      </main>
+      </ChatWindowFrame>
     </DesktopReplyImages>
   );
 }

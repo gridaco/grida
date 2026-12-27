@@ -158,6 +158,36 @@ export type AcpIndex = Pick<
   AcpView,
   "chatId" | "agent" | "agents" | "chats"
 > & { grida: boolean; gridaStarting?: boolean };
+/** Home can stage only settings the agent offers for a new project chat.
+ * Elevated and custom modes require the workspace's own review. */
+export const ACP_HOME_MODES: Record<AcpAgent, readonly string[]> = {
+  claude: ["default", "auto", "acceptEdits", "plan"],
+  codex: ["workspace-write", "agent", "read-only"],
+};
+export type AcpHomeChoices = {
+  model?: string;
+  effort?: string;
+  mode?: string;
+  speed?: string;
+  ultracode?: boolean;
+  plan?: boolean;
+};
+export type AcpHomePreview = Pick<
+  AcpView,
+  "models" | "effort" | "speed" | "mode" | "plan" | "ultracode" | "quota"
+>;
+export type AcpHomeBridge = {
+  agents(): Promise<AcpIndex["agents"]>;
+  preferGrida(workspaceId: string): Promise<void>;
+  pickFiles(workspaceId: string): Promise<string[]>;
+  preview(workspaceId: string, agent: AcpAgent): Promise<AcpHomePreview>;
+  start(
+    workspaceId: string,
+    agent: AcpAgent,
+    text: string,
+    choices?: AcpHomeChoices
+  ): Promise<void>;
+};
 export type AcpHandoff =
   | { type: "grida"; chatId: string }
   | { type: "open"; id: string }
