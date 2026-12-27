@@ -38,17 +38,21 @@ export function exposeNativeNavigation() {
 }
 
 /** Keep Electron objects and raw IPC out of both isolated worlds. */
-export function exposeChat(role: "workspace" | "chat") {
+export function exposeChat(role: "workspace" | "chat", desktop = false) {
   const url = new URL(location.href);
   if (
     !process.isMainFrame ||
     !isBundledRendererUrl(url) ||
-    url.pathname !== "/desktop/workspace" ||
-    url.hash
+    (desktop
+      ? !["/desktop", "/desktop/welcome", "/desktop/workspace"].includes(
+          url.pathname
+        ) || url.searchParams.has("chat-window")
+      : url.pathname !== "/desktop/workspace" || !!url.hash)
   )
     return false;
-  const valid =
-    role === "workspace"
+  const valid = desktop
+    ? role === "workspace"
+    : role === "workspace"
       ? /^\?(?:video=1&project=[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}&)?id=[0-9a-f]{16}$/.test(
           url.search
         )

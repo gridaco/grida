@@ -15,6 +15,7 @@ import type {
   AcpAction,
   AcpIndex,
   AcpHandoff,
+  AcpModels,
   AcpAgent,
   AcpMessage,
   AcpView,
@@ -51,7 +52,15 @@ type Chat = {
   archived?: boolean;
   unread?: boolean;
 };
+type Choice = {
+  type: "model" | "mode" | "effort" | "speed" | "plan" | "ultracode";
+  selected: AcpModels["options"][number];
+};
+export type HomeChat =
+  | "grida"
+  | { agent: AcpAgent; text: string; choices: Choice[] };
 type Host = {
+  home?: HomeChat;
   grida?: { starting(): boolean };
   film?: AcpEditorInput.Film;
   root: string;
@@ -271,6 +280,7 @@ export class AcpWorkspace {
     return this.host.film ? undefined : this.selection?.workbench;
   }
 
+  private opening?: Exclude<HomeChat, "grida">;
   constructor(private readonly host: Host) {
     this.agents = this.scan();
     const history = load(host.file);
@@ -280,6 +290,21 @@ export class AcpWorkspace {
       this.chats.push(
         blank(this.agents.find((a) => a.available)?.agent ?? "codex")
       );
+    if (host.home) {
+      if (host.home === "grida") this.grida = true;
+      else {
+        this.grida = false;
+        this.opening = host.home;
+        const next = {
+          ...blank(host.home.agent),
+          draft: host.home.text,
+          updatedAtMs: Date.now(),
+        };
+        this.chats = [next, ...this.chats.filter((row) => !reusable(row))];
+      }
+      // A restart may restore a draft, never the instruction to send it.
+      if (!this.save()) throw new ClientError(saveFailure);
+    }
     if (this.chat.outstanding) this.status = "uncertain";
     this.workbench?.bind(() => this.chat.id);
   }
@@ -330,13 +355,20 @@ export class AcpWorkspace {
   }
   private scan() {
     this.installations.clear();
+    return AcpWorkspace.discover(
+      this.host.bundle,
+      this.host.root,
+      this.installations
+    );
+  }
+  static discover(
+    bundle: string,
+    root: string,
+    installations?: Map<AcpAgent, AcpInstall>
+  ) {
     return (["codex", "claude"] as const).map((agent) => {
-      const found = AcpProcess.discover(
-        agent,
-        this.host.bundle,
-        this.host.root
-      );
-      if (found) this.installations.set(agent, found);
+      const found = AcpProcess.discover(agent, bundle, root);
+      if (found) installations?.set(agent, found);
       return {
         agent,
         available: !!found,
@@ -504,7 +536,19 @@ export class AcpWorkspace {
     if (this.grida) throw new ClientError("The selected chat changed.");
     if (!this.presented) {
       this.presented = true;
-      void this.previewModels();
+      const home = this.opening;
+      this.opening = undefined;
+      if (home && (home.text.trim() || home.choices.length)) {
+        this.status = "connecting";
+        void this.start(
+          this.chat,
+          this.generation,
+          home.text.trim() ? home.text : undefined,
+          undefined,
+          undefined,
+          home.choices
+        );
+      } else void this.previewModels();
     }
     return this.view();
   }
@@ -1346,38 +1390,7 @@ export class AcpWorkspace {
         await this.connect(chat, current);
         const owner = this.connection;
         if (!current() || !owner || !this.sessionId) return;
-        const live = this[field]?.options.find(
-          (option) => option.id === action.id
-        );
-        if (!live) throw new ClientError("That choice is no longer available.");
-        if (
-          action.type === "mode" &&
-          (live.name !== selected.name ||
-            live.description !== selected.description)
-        )
-          throw new ClientError(
-            "The permission option changed. Review it before choosing again."
-          );
-        switch (action.type) {
-          case "mode":
-            await owner.client.setMode(action.id);
-            break;
-          case "model":
-            await owner.client.setModel(action.id);
-            break;
-          case "effort":
-            await owner.client.setEffort(action.id);
-            break;
-          case "plan":
-            await owner.client.setPlan(action.id);
-            break;
-          case "ultracode":
-            await owner.client.setUltracode(action.id);
-            break;
-          case "speed":
-            await owner.client.setSpeed(action.id);
-            break;
-        }
+        await this.applyChoice({ type: action.type, selected });
       } catch (error) {
         if (current()) {
           if (!this.sessionId) this.disconnect();
@@ -1459,6 +1472,44 @@ export class AcpWorkspace {
       }
       default:
         throw new Error("Unsupported action");
+    }
+  }
+
+  private async applyChoice({ type, selected }: Choice) {
+    const owner = this.connection;
+    if (!owner || !this.sessionId)
+      throw new ClientError("The session changed.");
+    const field = type === "model" ? "models" : type;
+    const live = this[field]?.options.find(
+      (option) => option.id === selected.id
+    );
+    if (!live) throw new ClientError("That choice is no longer available.");
+    if (
+      type === "mode" &&
+      (live.name !== selected.name || live.description !== selected.description)
+    )
+      throw new ClientError(
+        "The permission option changed. Review it before choosing again."
+      );
+    switch (type) {
+      case "mode":
+        await owner.client.setMode(selected.id);
+        break;
+      case "model":
+        await owner.client.setModel(selected.id);
+        break;
+      case "effort":
+        await owner.client.setEffort(selected.id);
+        break;
+      case "plan":
+        await owner.client.setPlan(selected.id);
+        break;
+      case "ultracode":
+        await owner.client.setUltracode(selected.id);
+        break;
+      case "speed":
+        await owner.client.setSpeed(selected.id);
+        break;
     }
   }
 
@@ -1657,7 +1708,8 @@ export class AcpWorkspace {
     comment?: ReturnType<typeof AcpEditorInput.capture> & {
       receipt: PromiseWithResolvers<void>;
     },
-    queuedId?: string
+    queuedId?: string,
+    homeChoices?: Choice[]
   ) {
     let completed = false;
     if (text !== undefined) this.completedTurn = undefined;
@@ -1671,6 +1723,7 @@ export class AcpWorkspace {
         );
       if (!current()) return;
       const withSelection =
+        !homeChoices &&
         !comment &&
         !queuedId &&
         text !== undefined &&
@@ -1685,6 +1738,10 @@ export class AcpWorkspace {
         );
       await this.connect(chat, current);
       if (!current() || !this.connection) return;
+      for (const choice of homeChoices ?? []) {
+        await this.applyChoice(choice);
+        if (!current() || !this.connection) return;
+      }
       if (text === undefined) return;
       if (
         capture &&

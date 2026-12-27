@@ -205,6 +205,16 @@ if (ChatStartupTiming.enabled())
 let entryWindow: DesktopEntryWindow | null = null;
 let browserHost: ReturnType<typeof registerIpcHandlers> | undefined;
 let browserTools: DesktopBrowserTools | undefined;
+// The production entry has no factory or dependency on local agent adapters.
+type DevelopmentAgents =
+  typeof import("../scripts/home/desktop-agents").startDesktopAgents;
+let agentsFactory: DevelopmentAgents | undefined;
+let localAgents: ReturnType<DevelopmentAgents> | undefined;
+export function registerDevelopmentAgents(factory: DevelopmentAgents) {
+  if (app.isPackaged || app.isReady() || agentsFactory)
+    throw new Error("Cannot enable development agents");
+  agentsFactory = factory;
+}
 let browserHistory: BrowserHistory | undefined;
 const workspaceReview = new NativeWorkspaceReview(
   RENDERER_BASE_URL,
@@ -1368,7 +1378,7 @@ app.on("ready", async () => {
     },
     preferences: desktopPreferences,
     startup_main_path:
-      startupBootstrap === "restore-last-workspace"
+      !agentsFactory && startupBootstrap === "restore-last-workspace"
         ? "/desktop/welcome?startup=restore-last-workspace"
         : "/desktop/welcome",
     before_authenticated_entry: async () => {
@@ -1382,6 +1392,7 @@ app.on("ready", async () => {
       await rendererMigration;
     },
     clear_hosted_session: async () => {
+      localAgents?.clear();
       nativeEditorMcp?.revoke();
       await Promise.all([
         workbenchServices.clearGateway(),
@@ -1395,6 +1406,7 @@ app.on("ready", async () => {
     },
     on_role_change: (role) => {
       if (role !== "main") {
+        localAgents?.clear();
         browserHost?.closeAll();
         videoEditor?.close();
       }
@@ -1409,6 +1421,20 @@ app.on("ready", async () => {
   // otherwise the renderer's first bridge call races the registration.
   const native = nativeDesktopAgent;
   const chatCatalog = createDesktopChatCatalog(native, profile.resourcesPath);
+  const archives = createDesktopArchives(native, profile.resourcesPath);
+  if (agentsFactory && native && ordinaryNativeChat) {
+    localAgents = agentsFactory({
+      profile,
+      catalog: chatCatalog,
+      archives,
+      admits: windowAdmission.admits,
+      subject: () => accountSession.currentSubject(),
+      followUp: () =>
+        native.personalization.personalizationSnapshot.followUpBehavior ??
+        "queue",
+      browserTools: () => browserTools,
+    });
+  }
   if (native && chatCatalog && chatSelections) {
     const route = native.bindChatRoutes(
       chatCatalog.live,
@@ -1440,7 +1466,8 @@ app.on("ready", async () => {
       const window = BrowserWindow.fromWebContents(sender);
       return (
         window?.webContents === sender &&
-        entryWindow?.ipcRoleFor(window) === "main"
+        (entryWindow?.ipcRoleFor(window) === "main" ||
+          !!localAgents?.ownsPopup(window))
       );
     },
     ready: () => isDesktopVoiceReady(voice.getSettings()),
@@ -1473,7 +1500,9 @@ app.on("ready", async () => {
       profile.userData,
       app.getPath("downloads")
     ),
-    resolve_ipc_role: (window) => entryWindow?.ipcRoleFor(window) ?? null,
+    resolve_ipc_role: (window) =>
+      entryWindow?.ipcRoleFor(window) ??
+      (localAgents?.ownsPopup(window) ? "voice-composer" : null),
     open_settings: (section) =>
       open_or_focus_settings(app, windowAdmission, section),
     projects: desktopProjects,
@@ -1500,7 +1529,7 @@ app.on("ready", async () => {
       });
     },
     voice,
-    archives: createDesktopArchives(native, profile.resourcesPath),
+    archives,
     chat_catalog: chatCatalog,
     open_restored_chat: (workspaceId, sessionId) =>
       focusNativeChat(workspaceId, { sessionId }, windowAdmission),
@@ -1676,6 +1705,7 @@ app.on("activate", () => {
 });
 
 app.once("will-quit", () => {
+  localAgents?.close();
   // A dirty window can cancel quit. Keep shared services available until
   // Electron confirms that all windows have closed.
   desktopUpdates?.stopBackgroundChecks();

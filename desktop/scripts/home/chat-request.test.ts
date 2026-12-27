@@ -1,0 +1,51 @@
+// GRIDA-SEC-004 — only a named project and a reviewed choice can be staged.
+import { expect, it } from "vitest";
+import { isHome, projectId, chatRequest, localAgent } from "./chat-request";
+import { BUNDLED_RENDERER_BASE_URL as base } from "../../src/main/bundled-renderer-origin";
+const id = "0123456789abcdef";
+it("distinguishes Home, the project, an unrelated origin and a pop-out", () => {
+  const project = base + "/desktop/workspace?id=" + id;
+  expect(isHome(base + "/desktop/welcome")).toBe(true);
+  expect(isHome(base + "/desktop")).toBe(true);
+  expect(isHome(project)).toBe(false);
+  expect(projectId(project)).toBe(id);
+  expect(projectId(project + "&id=" + id)).toBeUndefined();
+  expect(projectId(project + "&chat-window=1")).toBeUndefined();
+  expect(projectId(project.replace(base, "https://desktop"))).toBeUndefined();
+  expect(isHome("https://desktop/desktop/welcome")).toBe(false);
+  expect(isHome(base + "/desktop/settings")).toBe(false);
+});
+it("limits new chats to the advertised settings and checks elevated access separately", () => {
+  const option = { id: "agent", name: "Agent" };
+  const mode = {
+    selected: "read-only",
+    options: [option, { id: "agent-full-access", name: "Full" }],
+  };
+  expect(chatRequest("codex", "hi", { mode: "agent" }, { mode })).toEqual({
+    agent: "codex",
+    text: "hi",
+    choices: [{ type: "mode", selected: option }],
+  });
+  for (const changes of [
+    { mode: "agent-full-access" },
+    { confirmed: true },
+    { mode: "read-only" },
+    { model: "other" },
+    { plan: "default" },
+    { ultracode: true },
+  ])
+    expect(() => chatRequest("codex", "hi", changes, { mode })).toThrow(
+      /Invalid|Review/
+    );
+  expect(() =>
+    chatRequest("claude", "hi", { mode: "agent" }, { mode })
+  ).toThrow(/Invalid|Review/);
+  expect(() => chatRequest("claude", "hi", { mode: "default" })).toThrow(
+    /Invalid|Review/
+  );
+  expect(() => chatRequest("claude", "x".repeat(65537))).toThrow(
+    /Invalid|Review/
+  );
+  expect(() => chatRequest("codex", " /fork now")).toThrow(/Invalid|Review/);
+  expect(() => localAgent("custom")).toThrow(/Invalid|Review/);
+});

@@ -25,7 +25,7 @@ import { AcpProcess } from "./acp-process";
 import type { AcpSelectionHost } from "./acp-selection-host";
 import type { AcpExtensions } from "./acp-extensions";
 import type { DesktopBrowserToolLease } from "./desktop-browser-tools";
-import { AcpWorkspace } from "./acp-workspace";
+import { AcpWorkspace, type HomeChat } from "./acp-workspace";
 
 vi.mock("./acp-process", () => ({
   AcpProcess: {
@@ -127,11 +127,12 @@ function fixture() {
   };
   const owners: AcpWorkspace[] = [];
   const starting = vi.fn<() => boolean>(() => false);
-  function open(file = host.file, startWithGrida = false) {
+  function open(file = host.file, startWithGrida = false, home?: HomeChat) {
     const workspace = new AcpWorkspace({
       ...host,
       file,
       grida: startWithGrida ? { starting } : undefined,
+      home,
     });
     owners.push(workspace);
     return workspace;
@@ -2693,5 +2694,72 @@ describe("Videos comments in local chats", () => {
       expect.stringContaining(comment.messageContext.modelText),
       "Continue",
     ]);
+  });
+});
+
+describe("Home to workspace", () => {
+  it.each(["claude", "codex"] as const)(
+    "applies %s settings, preserves other drafts, and sends only on first presentation",
+    async (name) => {
+      const { w, open } = fixture();
+      await draft(w, "Keep my earlier notes");
+      await w.close();
+      const client = agent();
+      const desktop = open(undefined, true, {
+        agent: name,
+        text: "New task",
+        choices: [{ type: "model", selected: { id: "b", name: "Beta" } }],
+      });
+      expect(desktop.index().grida).toBe(false);
+      expect(desktop.view().draft).toBe("New task");
+      expect(client.start).not.toHaveBeenCalled();
+      desktop.present();
+      desktop.present();
+      await vi.waitFor(() => expect(desktop.view().status).toBe("idle"));
+      expect(client.prompt).toHaveBeenCalledTimes(1);
+      expect(client.setModel).toHaveBeenCalledWith("b");
+      expect(client.setModel.mock.invocationCallOrder[0]).toBeLessThan(
+        client.prompt.mock.invocationCallOrder[0]
+      );
+      expect(desktop.view().messages[0]).toMatchObject({
+        role: "user",
+        text: "New task",
+        model: "Beta",
+      });
+      await desktop.close();
+      const reload = open(undefined, true);
+      agent();
+      expect(reload.present().messages).toHaveLength(2);
+      await setImmediate();
+      expect(client.prompt).toHaveBeenCalledTimes(1);
+      await reload.dispatch({ type: "open", id: w.view().chatId });
+      expect(reload.view().draft).toBe("Keep my earlier notes");
+      await reload.close();
+      const native = open(undefined, true, "grida");
+      expect(native.index().grida).toBe(true);
+      expect(client.prompt).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it("keeps the prompt as a draft when a live option disagrees with Home", async () => {
+    const { open } = fixture();
+    const client = agent();
+    const chat = open(undefined, true, {
+      agent: "claude",
+      text: "Review this",
+      choices: [
+        { type: "model", selected: { id: "retired", name: "Old model" } },
+      ],
+    });
+    chat.present();
+    await vi.waitFor(() =>
+      expect(chat.view().error).toContain("no longer available")
+    );
+    expect(client.prompt).not.toHaveBeenCalled();
+    await chat.close();
+    const restored = open(undefined, true);
+    agent();
+    expect(restored.present().draft).toBe("Review this");
+    expect(restored.view().messages).toHaveLength(0);
   });
 });

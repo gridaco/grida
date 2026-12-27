@@ -652,12 +652,27 @@ sibling directories inside a private temporary root, then launch it from a
 development or Insiders build with `--native-chat`.
 
 Stable loads `https://grida.co` and registers `grida://`. Insiders and both
-source launches load `http://localhost:3000` and register `grida-dev://`.
+source launches use `http://localhost:3000` by default and register `grida-dev://`.
 A disposable launch inherits those settings from its build.
 
 ### Local agent development app
 
-On an Apple silicon Mac, run **`just desktop agents`** from the checkout.
+On an Apple silicon Mac, run **`just desktop home`** to start Grida Dev on
+Home with the three-agent picker. Quit a running Grida Dev first. This
+command keeps the regular development account, Settings, recent projects and
+workspace windows. It uses the editor in this checkout on port 3041 if
+`editor/.env.local` is configured, or an existing editor on port 3000
+otherwise. The usual local sign-in and onboarding apply. Local chat history
+is private to this account and project.
+
+Choose **Grida**, **Claude** or **Codex** beside **+** in the Home composer. Pick a
+workspace, type a message and send it, or use the arrow on an empty composer
+to open the workspace. Home sends only the chosen draft. Claude and Codex
+discover their settings automatically for the selected folder. The workspace
+checks them again before sending. If an option changed, review the unsent
+draft there. A reload never repeats the send. Gallery workflows use Grida.
+
+For an isolated project without the account or Home, run **`just desktop agents`**.
 This opens a separate development app with Grida, Claude and Codex in the
 same workspace. It builds the bundled renderer, adapters and extensions.
 No editor server or Supabase instance is required. For a build alone, use
@@ -665,7 +680,8 @@ No editor server or Supabase instance is required. For a build alone, use
 reopening an existing build with `pnpm --dir desktop dev:acp --no-build`.
 Plain `just desktop` still starts the regular app.
 
-Choose **New chat**, then click the centered name or logo. Grida uses its
+Choose **New chat**, then click the agent beside **+** or the centered logo.
+The composer shows just the agent icon in a narrow sidebar. Grida uses its
 own model connections. Use **Choose model → Manage models** or
 **Settings → LLM Providers** to connect one in this profile. The standalone
 launcher has no hosted Grida account session. Claude and Codex use their

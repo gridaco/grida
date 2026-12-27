@@ -1,21 +1,15 @@
 // Opt-in development app with separate preferences and no Grida account session.
 import { isDesktopVoiceReady } from "@grida/desktop-bridge";
 import { startGridaChat } from "./acp-native";
-import {
-  openNativeChatWindow,
-  hasNativeChatWindowHandoff,
-  readNativeChatWindowState,
-  returnNativeChatToMainWindow,
-} from "../src/main/agent-notifications";
-import { chatDestination, listGridaChats } from "./acp-navigation";
-import type { IpcMainInvokeEvent } from "electron";
+import { openNativeChatWindow } from "../src/main/agent-notifications";
+import { registerProjectChat } from "./acp-project-ipc";
 import { isNativeChatWindowUrl } from "../src/bridge/native-chat-window";
 import type { NativeChatIpc } from "../src/main/native-chat-ipc";
 import { DesktopPreferences } from "../src/main/desktop-preferences";
 import { VoiceService } from "../src/main/voice";
 import { installVoiceMicrophonePolicy } from "../src/main/voice-microphone";
 import type { DesktopIpcRole } from "../src/main/ipc-admission";
-import { app, clipboard, dialog, ipcMain, Menu, BrowserWindow } from "electron";
+import { app, dialog, Menu, BrowserWindow } from "electron";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -44,12 +38,10 @@ import { NativeDesktopProfile } from "../src/main/native-desktop-profile";
 import { WorkspaceFileWorkers } from "../src/main/workspace-file-worker";
 import { servicesSidecarClient } from "../src/main/services-sidecar-client";
 import { disposeAllWorkspaceWatches } from "../src/main/workspace-watcher-host";
-import { ClientError } from "../src/main/acp-client";
-import { AcpWorkspace } from "../src/main/acp-workspace";
-import { AcpSelectionHost } from "../src/main/acp-selection-host";
-import { AcpExtensions } from "../src/main/acp-extensions";
+import { createChatProject } from "./acp-project";
+import type { AcpWorkspace } from "../src/main/acp-workspace";
 import type { DesktopBrowserTools } from "../src/main/desktop-browser-tools";
-import { AcpChatWindows } from "./acp-chat-windows";
+import type { AcpChatWindows } from "./acp-chat-windows";
 
 if (app.isPackaged || process.platform !== "darwin" || process.arch !== "arm64")
   throw new Error(
@@ -306,147 +298,21 @@ async function start() {
     });
   }
 
-  function windows() {
+  const current = () => {
     if (!active || stopping) throw new Error("Inactive workspace");
-    return active.windows;
-  }
-  ipcMain.handle("acp:read-image", (event, chatId, digest) =>
-    windows().readImage(event, chatId, digest)
-  );
-  ipcMain.handle("acp:index", (event) => windows().index(event));
-  ipcMain.handle("acp:handoff", (event, target) =>
-    windows().handoff(event, target, () => {
-      if (gridaWindows.size || hasNativeChatWindowHandoff(window))
-        throw new Error("Chat is moving");
-    })
-  );
-  // Each popup keeps its own preload. Navigation returns only a validated
-  // destination to the originating workspace, after its draft is safe.
-  function navigation(event: IpcMainInvokeEvent, popupOnly = false) {
-    const source = active;
-    const frame = contents.mainFrame;
-    const popup = BrowserWindow.fromWebContents(event.sender);
-    if (!source || !popup) throw new Error("Inactive workspace");
-    const current = () => {
-      if (
-        stopping ||
-        active !== source ||
-        role(window) !== "main" ||
-        contents.mainFrame !== frame ||
-        frame.detached ||
-        frame.isDestroyed()
-      )
-        throw new Error("Inactive workspace");
-    };
-    const check = () => {
-      current();
-      if (!popupOnly && popup === window) {
-        source.windows.windowState(event);
-      } else if (source.chat.gridaSelected) {
-        if (
-          !gridaWindows.has(popup) ||
-          role(popup) !== "main" ||
-          event.sender !== popup.webContents ||
-          event.senderFrame !== event.sender.mainFrame
-        )
-          throw new Error("Inactive chat window");
-      } else {
-        source.windows.requirePopup(event);
-      }
-    };
-    check();
-    const list = async (archived = false) => {
-      await source.windows.checkProject(check);
-      const archives = grida?.archives;
-      const workspace = archived ? await catalog.find(source.id) : null;
-      check();
-      if (archived && (!archives || !workspace))
-        throw new Error("Chat archive unavailable");
-      const rows = await listGridaChats(
-        grida?.ipc.chat_catalog?.list,
-        source.id,
-        check,
-        archives && workspace
-          ? (cursor) => archives.workspacePage(workspace, cursor, check)
-          : undefined
-      );
-      await source.windows.checkProject(check);
-      return rows;
-    };
-    return { source, frame, current, check, list };
-  }
-  ipcMain.handle("acp:popup-index", async (event) => {
-    const { source, check } = navigation(event, true);
-    await source.windows.checkProject(check);
-    check();
-    return source.chat.index(true);
-  });
-  ipcMain.handle("acp:history", (event, archived: unknown) =>
-    navigation(event).list(archived === true)
-  );
-  ipcMain.handle("acp:choose", async (event, target: unknown) => {
-    const { source, frame, current, check, list } = navigation(event, true);
-    const { chat } = source;
-    await source.windows.checkProject(check);
-    const rows =
-      !chat.gridaSelected &&
-      target &&
-      typeof target === "object" &&
-      "id" in target &&
-      target.id !== null
-        ? await list("archived" in target && target.archived === true)
-        : [];
-    check();
-    const intent = chatDestination(target, chat.index(true), rows);
-    const choose = () => {
-      try {
-        current();
-        frame.send("acp:choose", intent);
-      } catch {
-        /* The project closed. */
-      }
-    };
-    if (chat.gridaSelected) {
-      if (!readNativeChatWindowState(event).canReturn)
-        throw new Error("Chat is moving");
-      returnNativeChatToMainWindow(event, choose);
-    } else {
-      const view = chat.view();
-      if (
-        view.preparing ||
-        (view.status !== "idle" && view.status !== "uncertain")
-      )
-        throw new Error("Chat is running");
-      source.windows.returnToMain(event);
-      choose();
-    }
-  });
-  ipcMain.handle("acp:read", (event) => windows().read(event));
-  ipcMain.handle("acp:copy-directory", (event, chatId) =>
-    windows().copyWorkingDirectory(event, chatId)
-  );
-  ipcMain.handle("acp:pick-files", (event, chatId) =>
-    windows().pickFiles(event, chatId)
-  );
-  ipcMain.handle("acp:search-paths", (event, chatId, query) =>
-    windows().searchPaths(event, chatId, query)
-  );
-  ipcMain.handle("acp:dispatch", (event, action) =>
-    windows().dispatch(event, action)
-  );
-  ipcMain.handle("acp:pop-out", (event, chatId) =>
-    windows().popOut(event, chatId)
-  );
-  ipcMain.handle("acp:window-state", (event) => windows().windowState(event));
-  ipcMain.handle("acp:return", (event) => windows().returnToMain(event));
-
-  ipcMain.on("acp:editor-label", (event, label) => {
-    if (event.sender === contents && event.senderFrame)
-      active?.chat.selection?.publish(event.senderFrame, label);
-  });
-  ipcMain.on("acp:editor-reply", (event, id, value) => {
-    if (event.sender === contents && event.senderFrame)
-      active?.chat.selection?.reply(event.senderFrame, id, value);
+    return active;
+  };
+  registerProjectChat({
+    ensure: current,
+    resolve: current,
+    current: (project) =>
+      !stopping && project === active && role(window) === "main",
+    nativePopup: (_project, popup) =>
+      gridaWindows.has(popup) && role(popup) === "main",
+    editor: (event) => (event.sender === contents ? active?.chat : undefined),
+    catalog: grida.ipc.chat_catalog,
+    archives: grida.archives,
+    find: (id) => catalog.find(id),
   });
   let location = "";
   async function open(directory: string) {
@@ -473,113 +339,24 @@ async function start() {
         video?.url ??
         BUNDLED_RENDERER_BASE_URL +
           workspaceWindowPath({ workspace_id: workspace.id });
-      const selection: AcpSelectionHost = new AcpSelectionHost(
-        contents,
+      location = directory;
+      const project = createChatProject({
+        window,
         url,
-        () => active?.chat === chat,
-        () => chat.selectionChanged()
-      );
-      const check = async () => {
-        const next = await catalog.fileGrant(workspace.id).catch(() => {
-          throw new ClientError("Reopen the workspace before continuing.");
-        });
-        if (
-          active?.chat !== chat ||
-          contents.isDestroyed() ||
-          contents.getURL() !== url ||
-          next.root !== grant.root ||
-          next.identity.device !== grant.identity.device ||
-          next.identity.inode !== grant.identity.inode ||
-          next.identity.birthTimeNs !== grant.identity.birthTimeNs
-        )
-          throw new ClientError("Reopen the workspace before continuing.");
-      };
-      const chat: AcpWorkspace = new AcpWorkspace({
-        grida: availability,
+        displayName: grant.root === scratch ? playgroundName : workspace.name,
+        grant,
+        file: path.join(history, key + ".json"),
+        bundle: __dirname,
+        workers,
+        video: video?.film,
+        current: () => active === project,
+        availability,
         followUp: () =>
           personalization.personalizationSnapshot.followUpBehavior ?? "queue",
-        selection: video ? undefined : selection,
-        film: video?.film,
-        extensions: () =>
-          AcpExtensions.prepare(__dirname, grant.root, { videos: !!video }),
-        browser: video
-          ? undefined
-          : () =>
-              browserTools?.lease(contents, contents.mainFrame, () => {
-                if (
-                  active?.chat !== chat ||
-                  contents.isDestroyed() ||
-                  contents.getURL() !== url
-                )
-                  throw new Error("Inactive workspace");
-              }),
-        root: grant.root,
-        displayName: grant.root === scratch ? playgroundName : workspace.name,
-        bundle: __dirname,
-        file: path.join(history, key + ".json"),
-        check,
-        publish: (view) => {
-          if (active?.chat === chat) active.windows.publish(view);
-        },
+        browserTools: () => browserTools,
+        resolveGrant: () => catalog.fileGrant(workspace.id),
       });
-      location = directory;
-      const windows = new AcpChatWindows(
-        { window, url },
-        chat,
-        () => {
-          const target =
-            BUNDLED_RENDERER_BASE_URL +
-            workspaceWindowPath({
-              workspace_id: workspace.id,
-              chat_window: true,
-            });
-          const popup = new BrowserWindow({
-            title: "Grida Chat",
-            width: 720,
-            height: 720,
-            minWidth: 320,
-            minHeight: 600,
-            maximizable: false,
-            fullscreenable: false,
-            show: false,
-            titleBarStyle: "hidden",
-            trafficLightPosition: { x: 14, y: 16 },
-            webPreferences: {
-              session,
-              preload: path.join(__dirname, "chat-preload.js"),
-              sandbox: true,
-              contextIsolation: true,
-              nodeIntegration: false,
-              webSecurity: true,
-              allowRunningInsecureContent: false,
-              webviewTag: false,
-            },
-          });
-          popup.center();
-          return { window: popup, url: target };
-        },
-        async (query, signal) => {
-          await check();
-          signal.throwIfAborted();
-          const matches = await workers.searchPaths(grant, query, signal);
-          await check();
-          return matches;
-        },
-        {
-          check,
-          copy: () => clipboard.writeText(grant.root),
-          scope: { cwd: grant.root, protectedPaths: grant.protected },
-          pickFiles: async (owner) => {
-            const result = await dialog.showOpenDialog(owner, {
-              title: "Choose project files",
-              defaultPath: grant.root,
-              properties: ["openFile", "multiSelections"],
-            });
-            return result.canceled ? [] : result.filePaths;
-          },
-        }
-      );
-      active = { window, id: workspace.id, chat, url, windows };
+      active = project;
       await window.loadURL(url);
       window.show();
       window.focus();

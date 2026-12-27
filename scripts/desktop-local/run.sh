@@ -7,8 +7,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
-editor_url="http://localhost:3000"
-editor_account_url="$editor_url/desktop/auth/me"
+editor_port=3000
 editor_start_timeout=300
 log_dir="${TMPDIR:-/tmp}/grida-desktop-local"
 mkdir -p "$log_dir"
@@ -16,12 +15,24 @@ mkdir -p "$log_dir"
 step() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 fail() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
+home=0
 case "${1:-}" in
   '') renderer_hot=0 ;;
   agents) exec pnpm --dir desktop dev:acp ;;
+  home) renderer_hot=0; home=1 ;;
   hot) renderer_hot=1 ;;
-  *) fail 'Usage: just desktop [hot|agents]' ;;
+  *) fail 'Usage: just desktop [hot|agents|home]' ;;
 esac
+
+# A configured agent worktree gets its own Next server. Without a local
+# configuration the existing editor on the standard port can still be used.
+if [ "$home" = 1 ] && [ -f editor/.env.local ]; then
+  editor_port=3041
+  log_dir="$log_dir/home"
+  mkdir -p "$log_dir"
+fi
+editor_url="http://localhost:$editor_port"
+editor_account_url="$editor_url/desktop/auth/me"
 
 editor_account_ready() {
   curl --disable --silent --noproxy '*' --max-time "${1:-3}" \
@@ -39,17 +50,20 @@ editor_account_ready() {
     '
 }
 
-[ -f editor/.env.local ] ||
-  fail "editor/.env.local is missing. See CONTRIBUTING.md#authenticated-local-development."
-grep -Eq "^NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH=['\"]?1['\"]?\s*$" editor/.env.local ||
+# A sibling worktree can use the running editor without copying its secrets.
+if [ ! -f editor/.env.local ]; then
+  [ "$home" = 1 ] ||
+    fail "editor/.env.local is missing. See CONTRIBUTING.md#authenticated-local-development."
+elif ! grep -Eq "^NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH=['\"]?1['\"]?\s*$" editor/.env.local; then
   printf 'note: NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH=1 is not set in editor/.env.local; sign-in uses the configured project.\n'
+fi
 
 if [ ! -d node_modules ]; then
   step "Installing dependencies"
   pnpm install
 fi
 
-if grep -q '127.0.0.1:54321\|localhost:54321' editor/.env.local; then
+if [ -f editor/.env.local ] && grep -q '127.0.0.1:54321\|localhost:54321' editor/.env.local; then
   if curl -fsS -o /dev/null --max-time 2 http://127.0.0.1:54321/auth/v1/health; then
     step "Local Supabase is running"
   else
@@ -76,13 +90,15 @@ trap 'exit 143' TERM
 if editor_account_ready; then
   step "Editor dev server is already running at $editor_url"
 else
-  if lsof -nP -iTCP:3000 -sTCP:LISTEN >/dev/null 2>&1; then
+  if lsof -nP -iTCP:"$editor_port" -sTCP:LISTEN >/dev/null 2>&1; then
     step "Waiting for the existing editor dev server at $editor_url"
   else
+    [ -f editor/.env.local ] ||
+      fail "No local editor is running at $editor_url. Start one or configure editor/.env.local as described in CONTRIBUTING.md#authenticated-local-development."
     step "Starting the editor dev server (log: $log_dir/editor.log)"
     # Put pnpm and the Next server in their own group so cleanup reaches both.
     set -m
-    pnpm --filter editor dev </dev/null >"$log_dir/editor.log" 2>&1 &
+    PORT="$editor_port" pnpm --filter editor dev </dev/null >"$log_dir/editor.log" 2>&1 &
     editor_pid=$!
     set +m
   fi
@@ -102,6 +118,13 @@ else
     if editor_account_ready "$((remaining < 3 ? remaining : 3))"; then break; fi
     sleep 1
   done
+fi
+
+if [ "$home" = 1 ]; then
+  step "Preparing Claude and Codex for Desktop"
+  pnpm --dir desktop dev:acp --prepare-home
+  export GRIDA_DESKTOP_LOCAL_AGENTS=1
+  export GRIDA_DESKTOP_HOME_PORT="$editor_port"
 fi
 
 step "Building the Desktop renderer and native agent, then starting Grida Desktop"

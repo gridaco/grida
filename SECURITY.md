@@ -1097,6 +1097,18 @@ actions.
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-004 .` to enumerate.
 
+- The [Home development entry](desktop/scripts/home/main.ts) adds a
+  [preload](desktop/scripts/home/preload.ts) to the regular unpackaged app.
+  [Main](desktop/scripts/home/desktop-agents.ts) checks the active account,
+  admitted window, live frame, bundled route, registered folder and directory
+  identity. Home can stage one [validated request](desktop/scripts/home/chat-request.ts)
+  for its next matching workspace. The URL contains no prompt or settings.
+  The workspace rechecks live choices before sending. A reload cannot replay
+  that request. [Request tests](desktop/scripts/home/chat-request.test.ts)
+  cover untrusted destinations and elevated modes. Both development launches
+  use the same [project binding](desktop/scripts/acp-project.ts) and
+  [chat IPC](desktop/scripts/acp-project-ipc.ts). Only the originating window
+  can supply editor context. A detached local chat gets a narrow preload.
 - The standalone [development host](desktop/scripts/acp-native.ts) owns its
   file catalog separately. It may open during a new, supervised provider
   retry. The [supervisor](desktop/src/main/services-sidecar-supervisor.ts)
@@ -2890,7 +2902,13 @@ preserves binary attachments and leaves the source available if the copy is
 interrupted. Account cookies remain in the default session.
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-005 .` to enumerate.
-Today:
+
+- The [Home development binding](desktop/scripts/home/desktop-agents.ts)
+  reads the verified subject from Main and releases local sessions on sign-out
+  or loss of main-window admission. The [launch environment](desktop/src/env.ts)
+  permits the additional fixed localhost port 3041 only in unpackaged
+  development. Account exchange and the scheme for packaged builds are unchanged.
+  Today:
 
 - [Role admission tests](desktop/src/main/ipc-admission.test.ts) keep chat
   operations outside the sign-in and onboarding windows.

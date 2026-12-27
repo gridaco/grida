@@ -13,6 +13,10 @@ covered_by:
   - desktop/src/main/acp-workspace.test.ts
   - desktop/scripts/acp-chat-windows.test.ts
   - desktop/scripts/acp-navigation.test.ts
+  - desktop/scripts/home/chat-request.test.ts
+  - editor/scaffolds/desktop/workbench/chat-layout.browser.tsx
+  - editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx
+  - editor/scaffolds/desktop/workbench/native-chat-subscription.browser.tsx
   - desktop/renderer/acp-workbench.test.ts
   - editor/scaffolds/desktop/workbench/workspace-chat-workbench.test.ts
   - desktop/src/main/agent-notifications.test.ts
@@ -48,3 +52,22 @@ project's chats. A fresh composer has no saved conversation selected.
    local chat, open the saved Grida chat. Open another file while the saved
    reply is visible. Check that the file stays with Grida when switching back
    and forth. Try the same in a new Grida chat before connecting a model.
+
+## Home and new chats
+
+1. Start the Desktop development preview from Home. Use the picker beside
+   **+** in the composer. The heading has no extra row. Select each local agent
+   in turn. Confirm that the model loads without clicking it. Send a distinct
+   short message to the selected project. Check the agent, settings and one
+   reply, then reload. There must be no second send.
+2. From Home, send a Grida message to a workspace previously used with a
+   local agent. Check the Grida thread. Reopen the local conversation and
+   confirm it received no additional message.
+3. Open an empty workspace chat with no Grida model connected. With the
+   sidebar narrow and then wide, switch Grida → Claude → Codex → Grida.
+   Check the centered logo, composer picker, list button, pop-out, input and
+   Send. The logo and toolbar choices must agree until the first message.
+   They should stay in place, including during model discovery.
+4. Pop out the empty Grida draft while the model is loading. Type, return it,
+   edit the text, then pop it out again. The draft follows the window. No
+   conversation starts and no message is sent.

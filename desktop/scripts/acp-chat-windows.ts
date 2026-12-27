@@ -231,32 +231,11 @@ export class AcpChatWindows {
       const owner = this.popup ?? this.workspace;
       const paths = await this.directory.pickFiles(owner.window);
       check();
-      if (!paths.length) return [];
-      if (paths.length > NATIVE_CHAT_MAX_ATTACHMENTS)
-        throw new Error("Too many files");
       await this.directory.check();
       check();
-      const relative = await Promise.all(
-        paths.map(async (path) => {
-          const file = await NativeFileReference.resolve(
-            path,
-            this.directory.scope
-          );
-          if (
-            file.kind !== "file" ||
-            !file.workspacePath ||
-            /[\\\p{Cc}]/u.test(file.workspacePath) ||
-            file.workspacePath
-              .split("/")
-              .some((part) => !part || part === "." || part === "..")
-          )
-            throw new Error("Choose files in this project");
-          return file.workspacePath;
-        })
-      );
-      await this.directory.check();
+      const files = await projectFileReferences(this.directory.scope, paths);
       check();
-      return relative;
+      return files;
     } finally {
       if (this.picker === picker) this.picker = undefined;
     }
@@ -376,4 +355,29 @@ export class AcpChatWindows {
     this.lookup?.abort();
     if (this.popup) this.release(this.popup);
   }
+}
+
+export async function projectFileReferences(
+  scope: NativeFileReference.Scope,
+  paths: string[]
+) {
+  if (!paths.length) return [];
+  if (paths.length > NATIVE_CHAT_MAX_ATTACHMENTS)
+    throw new Error("Too many files");
+  const relative = await Promise.all(
+    paths.map(async (path) => {
+      const file = await NativeFileReference.resolve(path, scope);
+      if (
+        file.kind !== "file" ||
+        !file.workspacePath ||
+        /[\\\p{Cc}]/u.test(file.workspacePath) ||
+        file.workspacePath
+          .split("/")
+          .some((part) => !part || part === "." || part === "..")
+      )
+        throw new Error("Choose files in this project");
+      return file.workspacePath;
+    })
+  );
+  return relative;
 }

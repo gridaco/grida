@@ -143,42 +143,45 @@ describe("bundled Desktop renderer", () => {
     );
   });
 
-  it("allows public storage images from both local Supabase hostnames only in local Desktop", async () => {
-    const url = `${BUNDLED_RENDERER_BASE_URL}/desktop/welcome`;
-    const localHandler = createBundledRendererHandler(
-      bundle,
-      "http://localhost:3000"
-    );
-    const stableHandler = createBundledRendererHandler(bundle);
-    const local = (await localHandler(new Request(url))).headers.get(
-      "content-security-policy"
-    );
-    const stable = (await stableHandler(new Request(url))).headers.get(
-      "content-security-policy"
-    );
-    const localImages = local
-      ?.split("; ")
-      .find((d) => d.startsWith("img-src "));
-    const imageSources = localImages?.split(" ");
-    for (const origin of ["http://127.0.0.1:54321", "http://localhost:54321"]) {
-      expect(bundledSupabaseOrigin(`${origin}/`, true)).toBe(origin);
-      expect(imageSources).toContain(`${origin}/storage/v1/object/public/`);
-      expect(imageSources).not.toContain(origin);
-      expect(stable).not.toContain(origin);
+  it.each(["http://localhost:3000", "http://localhost:3041"])(
+    "allows public storage images from both local Supabase hostnames only in local Desktop (%s)",
+    async (origin) => {
+      const url = `${BUNDLED_RENDERER_BASE_URL}/desktop/welcome`;
+      const localHandler = createBundledRendererHandler(bundle, origin);
+      const stableHandler = createBundledRendererHandler(bundle);
+      const local = (await localHandler(new Request(url))).headers.get(
+        "content-security-policy"
+      );
+      const stable = (await stableHandler(new Request(url))).headers.get(
+        "content-security-policy"
+      );
+      const localImages = local
+        ?.split("; ")
+        .find((d) => d.startsWith("img-src "));
+      const imageSources = localImages?.split(" ");
+      for (const origin of [
+        "http://127.0.0.1:54321",
+        "http://localhost:54321",
+      ]) {
+        expect(bundledSupabaseOrigin(`${origin}/`, true)).toBe(origin);
+        expect(imageSources).toContain(`${origin}/storage/v1/object/public/`);
+        expect(imageSources).not.toContain(origin);
+        expect(stable).not.toContain(origin);
+      }
+      expect(local?.split("; ").find((d) => d.startsWith("connect-src "))).toBe(
+        "connect-src 'self' blob: data: grida-workspace://workspace"
+      );
+      expect(bundledSupabaseOrigin("http://localhost:8000", true)).toBe(
+        "http://127.0.0.1:54321"
+      );
+      expect(bundledSupabaseOrigin("http://localhost:54321", false)).toBe(
+        "https://mozagqllybnbytfcmvdh-all.supabase.co"
+      );
+      expect(stable).toContain(
+        "https://mozagqllybnbytfcmvdh-all.supabase.co/storage/v1/object/public/"
+      );
     }
-    expect(local?.split("; ").find((d) => d.startsWith("connect-src "))).toBe(
-      "connect-src 'self' blob: data: grida-workspace://workspace"
-    );
-    expect(bundledSupabaseOrigin("http://localhost:8000", true)).toBe(
-      "http://127.0.0.1:54321"
-    );
-    expect(bundledSupabaseOrigin("http://localhost:54321", false)).toBe(
-      "https://mozagqllybnbytfcmvdh-all.supabase.co"
-    );
-    expect(stable).toContain(
-      "https://mozagqllybnbytfcmvdh-all.supabase.co/storage/v1/object/public/"
-    );
-  });
+  );
 
   it.skipIf(process.platform === "win32")(
     "keeps the physical asset within the package directory",

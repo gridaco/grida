@@ -14,7 +14,6 @@ import { build } from "esbuild";
 
 const require = createRequire(import.meta.url);
 const desktop = resolve(import.meta.dirname, "..");
-const output = join(desktop, ".acp-dev", "adapters");
 
 function adapterDirectory(name) {
   const manifest = require.resolve(`${name}/package.json`);
@@ -46,7 +45,9 @@ async function notices(directory) {
   );
 }
 
-export async function buildAcpAdapters() {
+export async function buildAcpAdapters(
+  output = join(desktop, ".acp-dev", "adapters")
+) {
   const codex = adapterDirectory("@agentclientprotocol/codex-acp");
   const claude = adapterDirectory("@agentclientprotocol/claude-agent-acp");
   await mkdir(output, { recursive: true });

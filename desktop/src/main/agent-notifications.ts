@@ -67,6 +67,8 @@ type ChatWindowExtension = {
 const preparingChatWindows = new WeakMap<
   BrowserWindow,
   {
+    origin: BrowserWindow;
+    current: () => boolean;
     confirm: (draft?: "ready" | "refused") => void;
     extension?: ChatWindowExtension;
   }
@@ -94,6 +96,12 @@ const returnedDrafts = new WeakMap<
   BrowserWindow,
   NonNullable<NativeChatWindowState["draftReturned"]>
 >();
+
+/** A popup may request its project list before acknowledging presentation. */
+export function nativeChatOrigin(popup: BrowserWindow) {
+  const pair = byPopup.get(popup) ?? preparingChatWindows.get(popup);
+  return pair?.current() ? pair.origin : undefined;
+}
 
 export function hasNativeChatWindowHandoff(window: BrowserWindow): boolean {
   const { poppedOut, canReturn } = windowState(window);
@@ -481,6 +489,8 @@ export async function openNativeChatWindow(
         };
         // Keep the old window alive until the new renderer presents the chat.
         preparingChatWindows.set(popup, {
+          origin,
+          current,
           confirm,
           extension: extension && {
             id: extension.id,
