@@ -288,6 +288,40 @@ async function draftWindowFixture() {
   };
 }
 
+it.each(["before", "during", "after"] as const)(
+  "keeps one draft when a model connects %s pop-out preparation",
+  async (phase) => {
+    const { bridge, memory, make } = fixture();
+    const controller = make();
+    const drafts = new ComposerDrafts(memory, null);
+    controller.keepDrafts(drafts, "workspace", { sessionId: null });
+    const pending = Promise.withResolvers<void>();
+    const read = bridge.selection!;
+    bridge.selection = vi.fn<typeof read>(async (target) => {
+      await pending.promise;
+      return read(target);
+    });
+    try {
+      const text = draftDocument("Stay with this draft");
+      drafts.write(controller.composerDraft()!.key, text);
+      if (phase === "before") controller.connect(null);
+      const opening = controller.prepareWindowDraft();
+      if (phase === "during") controller.connect(null);
+      pending.resolve();
+      const id = await opening;
+      if (phase === "after") controller.connect(null);
+      await vi.waitFor(() => expect(controller.canSubmit).toBe(true));
+      expect(controller.windowDraftId).toBe(id);
+      expect(bridge.selection).toHaveBeenCalledExactlyOnceWith({ draftId: id });
+      expect(drafts.read(controller.composerDraft()!.key)).toEqual(text);
+      expect(bridge.createFromDraft).not.toHaveBeenCalled();
+      expect(bridge.submit).not.toHaveBeenCalled();
+    } finally {
+      controller.disconnect();
+    }
+  }
+);
+
 const draftDocument = (text: string) => ({
   type: "doc",
   content: [{ type: "paragraph", content: [{ type: "text", text }] }],

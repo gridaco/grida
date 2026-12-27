@@ -272,8 +272,10 @@ Open a saved chat and select **Pop out chat** in its header or in **Chat
 options**. The chat opens in a separate window. Once that window connects to
 the chat, the main workspace content fills the space freed by the sidebar.
 
-For a new chat, select **Pop out chat** in its header. You can continue
-editing the same draft or open another conversation from the chat list.
+For a new chat, select **Pop out chat** in its header. You can move an
+empty draft before choosing a model, including while the connection loads.
+Moving a draft does not start a conversation or send a message.
+You can continue editing the same draft or open another conversation from the chat list.
 If an attachment or an unfinished send prevents the draft from moving, the
 draft stays in the current window.
 
