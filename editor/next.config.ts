@@ -218,6 +218,19 @@ const nextConfig: NextConfig = {
       },
       // Grida FX — source: https://github.com/gridaco/fx (www/), a static
       // export built with basePath "/fx" and no trailing slashes.
+      //
+      // For requests with an `rsc` header, Vercel appends the name of a Next.js
+      // server output (`.rsc`, or `.segments/<segment>.segment.rsc`) to the path
+      // and passes it on to external rewrites. A static export has only the file
+      // that was asked for, so take the suffix off first.
+      {
+        source: "/fx/:path(.*)\\.segments/:segment(.*)\\.segment\\.rsc",
+        destination: `https://grida-fx.vercel.app/fx/:path`,
+      },
+      {
+        source: "/fx/:path(.*)\\.rsc",
+        destination: `https://grida-fx.vercel.app/fx/:path`,
+      },
       {
         source: "/fx",
         destination: `https://grida-fx.vercel.app/fx`,
