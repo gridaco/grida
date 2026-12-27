@@ -303,10 +303,13 @@ export function ChatListHeader({
   const chatListPanel = useRef<HTMLDivElement>(null);
   const chatListGutter = useRef<HTMLDivElement>(null);
   const selecting = useRef(false);
+  // The previous row can finish its exit animation after another row opens.
+  const rowMenu = useRef<string | null>(null);
   const afterDismiss = useRef<(() => void) | null>(null);
   const closeChatList = useCallback(() => {
     pickerOpen.current = false;
     pickerPreview.current = false;
+    rowMenu.current = null;
     setSearchOpen(false);
     setPresentation("closed");
   }, [pickerOpen]);
@@ -550,7 +553,12 @@ export function ChatListHeader({
                                 ) : (
                                   row
                                 )}
-                                <DropdownMenu modal={false}>
+                                <DropdownMenu
+                                  modal={false}
+                                  onOpenChange={(open) => {
+                                    if (open) rowMenu.current = id;
+                                  }}
+                                >
                                   <DropdownMenuTrigger asChild>
                                     <ChatListButton
                                       aria-label={`Options for ${chatTitle}`}
@@ -567,6 +575,11 @@ export function ChatListHeader({
                                     side="right"
                                     align="start"
                                     className="w-52"
+                                    onCloseAutoFocus={(event) => {
+                                      if (rowMenu.current !== id)
+                                        event.preventDefault();
+                                      else rowMenu.current = null;
+                                    }}
                                     onKeyDown={(event) =>
                                       event.stopPropagation()
                                     }

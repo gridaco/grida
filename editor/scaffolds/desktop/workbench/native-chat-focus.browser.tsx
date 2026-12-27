@@ -35,6 +35,9 @@ import {
 } from "@/lib/agent-chat/native-chat-controller";
 import type { Workspace } from "@/lib/desktop/bridge";
 import { BrowserOpen } from "@/lib/desktop/browser-open-context";
+import { TranscriptFind } from "@/lib/agent-chat/transcript-find";
+import { turn_activity } from "@/lib/agent-chat/turn-activity";
+import { TranscriptHighlights } from "./transcript-highlights";
 import type { Browser } from "@/lib/desktop/browser";
 import layout from "./native-chat-layout.module.css";
 import "@/app/ui.css";
@@ -4318,6 +4321,48 @@ describe("Find in chat", () => {
     await expect
       .element(page.getByRole("button", { name: "Show more" }))
       .not.toBeInTheDocument();
+  });
+
+  it("waits for a delayed disclosure before scrolling to the matching line", async () => {
+    const viewport = document.createElement("div");
+    viewport.style.cssText = "width:220px;height:160px;overflow:auto";
+    const panel = document.createElement("div");
+    const target = document.createElement("div");
+    const text = "A line of the request. ".repeat(60) + "Final phrase";
+    target.dataset.transcriptText = "request";
+    target.dataset.transcriptOverflow = "collapsed";
+    target.style.cssText = "max-height:60px;overflow:hidden";
+    target.textContent = text;
+    viewport.append(target);
+    document.body.append(panel, viewport);
+
+    const find = new TranscriptFind();
+    const message: NativeChatMessage = {
+      messageId: "request",
+      role: "user",
+      text,
+    };
+    find.update("Final phrase", turn_activity.group([message], [], null), []);
+    find.select(0);
+    const reveal = vi.fn<(id?: string) => void>();
+    const highlights = new TranscriptHighlights(viewport, panel, find, reveal);
+    try {
+      highlights.update(true);
+      await expect.poll(() => reveal.mock.lastCall?.[0]).toBe("request");
+      // The host acknowledges expansion later than the next paint.
+      await new Promise<void>((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done()))
+      );
+      expect(viewport.scrollTop).toBe(0);
+      target.style.maxHeight = "none";
+      target.dataset.transcriptOverflow = "expanded";
+      await expect.poll(() => viewport.scrollTop).toBeGreaterThan(0);
+      expect(highlighted()!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        viewport.getBoundingClientRect().bottom
+      );
+    } finally {
+      highlights.dispose();
+    }
   });
 
   it("reveals the clipped part of a long request and keeps the overlay clear on a narrow pane", async () => {

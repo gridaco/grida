@@ -862,7 +862,9 @@ function CollapsibleBubbleBody({
       <div
         ref={contentRef}
         data-transcript-text={messageId}
-        data-transcript-overflow={overflowing ? "" : undefined}
+        data-transcript-overflow={
+          overflowing ? (collapsed ? "collapsed" : "expanded") : undefined
+        }
         className={cn(
           "relative flex flex-col gap-2",
           collapsed && (preview ? "line-clamp-2" : "overflow-hidden"),

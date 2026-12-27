@@ -247,6 +247,9 @@ messages, replies, code and commentary, including text behind **Show more**
 and **Worked**. Drafts, tool details and attachment contents stay out of the
 results.
 
+Find expands a clipped message and scrolls the match into view. Closing
+Find restores the message’s previous expanded or collapsed state.
+
 The current match is orange. Other matches are yellow. Use **Enter** or
 the down arrow button for the next match and **Shift+Enter** or the up
 arrow button for the previous one. **Escape** closes Find and returns
