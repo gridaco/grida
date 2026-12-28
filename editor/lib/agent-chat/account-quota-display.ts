@@ -14,7 +14,18 @@ export namespace AccountQuotaDisplay {
     minute: "2-digit",
   });
 
-  function amount(value: number, unit?: string) {
+  function amount(value: number, unit?: string, limit?: number) {
+    if (unit?.toLowerCase() === "credits") {
+      // Keep a small positive balance distinct from an exhausted one.
+      const whole = Math.round(value);
+      const belowOne = value > 0 && value < 1;
+      const text = belowOne ? "<1" : number.format(whole);
+      if (limit !== undefined) {
+        // Rounding up must not make a partially used allowance look full.
+        return !belowOne && value < limit && whole >= limit ? "<" + text : text;
+      }
+      return text + (belowOne || whole === 1 ? " credit" : " credits");
+    }
     const money = unit && currencies.has(unit);
     const format = money
       ? new Intl.NumberFormat("en-US", {
@@ -27,9 +38,7 @@ export namespace AccountQuotaDisplay {
       value > 0 && value < 0.0001
         ? "<" + format.format(0.0001)
         : format.format(value);
-    if (!unit || money) return text;
-    if (unit.toLowerCase() === "credits" && value === 1)
-      return text + " credit";
+    if (limit !== undefined || !unit || money) return text;
     return text + " " + unit;
   }
 
@@ -81,8 +90,7 @@ export namespace AccountQuotaDisplay {
     let detail: string | undefined;
     if (left !== undefined) {
       if (limit !== undefined) {
-        const prefix = unit && currencies.has(unit) ? unit : undefined;
-        detail = amount(left, prefix) + " of " + amount(limit, unit);
+        detail = amount(left, unit, limit) + " of " + amount(limit, unit);
       } else detail = amount(left, unit) + (balance ? "" : " remaining");
     } else if (used !== undefined) detail = amount(used, unit) + " used";
     else if (limit !== undefined)

@@ -561,7 +561,7 @@ it("shows changing account limits before context is known and keeps one popover 
         poolId: "opaque-credits",
         label: "Credits",
         meters: [
-          { meterId: "opaque-balance", unit: "credits", remaining: 0 },
+          { meterId: "opaque-balance", unit: "credits", remaining: 19452.6745 },
           {
             meterId: "opaque-cap",
             label: "Monthly spend limit",
@@ -590,7 +590,7 @@ it("shows changing account limits before context is known and keeps one popover 
     "0% left",
     "Credits",
     "Balance",
-    "0 credits",
+    "19,453 credits",
     "Monthly spend limit",
     "75.2% left",
     "$37.60 of $50.00",
@@ -705,7 +705,7 @@ it("keeps model-specific weekly limits, plan and extra spending separate in a na
       "4% left",
       "Extra usage",
       "70% left",
-      "3.5 of 5 credits",
+      "4 of 5 credits",
     ]) {
       await expect
         .element(panel.getByText(text, { exact: true }))

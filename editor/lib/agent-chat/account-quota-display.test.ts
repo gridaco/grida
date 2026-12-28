@@ -17,8 +17,9 @@ it("keeps unknown usage distinct from an exhausted allowance", () => {
     value: "0 credits",
     share: undefined,
   });
-  expect(row({ remaining: 0.125, unit: "credits" }).value).toBe(
-    "0.125 credits"
+  expect(row({ remaining: 0.125, unit: "credits" }).value).toBe("<1 credit");
+  expect(row({ remaining: 19452.6745, unit: "credits" }).value).toBe(
+    "19,453 credits"
   );
   expect(row({ limit: 10, unit: "USD" })).toMatchObject({
     value: "$10.00",
@@ -45,7 +46,7 @@ it("uses reported values, deriving headroom only from known quantities", () => {
   });
   expect(
     row({ limit: 2, remaining: 1.5, usedPercent: 30, unit: "credits" })
-  ).toMatchObject({ value: "70% left", detail: "1.5 of 2 credits" });
+  ).toMatchObject({ value: "70% left", detail: "<2 of 2 credits" });
   expect(row({ usedPercent: 99.99 }).value).toBe("<0.1% left");
   expect(row({ usedPercent: 0.01 }).value).toBe(">99.9% left");
   expect(row({ usedPercent: 0 }).value).toBe("100% left");
