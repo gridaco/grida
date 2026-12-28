@@ -1,10 +1,8 @@
-/** Shared composer control for account allowances and conversation usage.
- * The ring always represents context, which may arrive after account data. */
+/** Shared composer control for account allowances and conversation usage. */
 
 "use client";
 
 import { useMemo } from "react";
-import { GaugeIcon } from "lucide-react";
 import type { AccountQuota } from "@/lib/agent-chat/account-quota";
 import { AccountQuotaDisplay } from "@/lib/agent-chat/account-quota-display";
 import { Button } from "@app/ui/components/button";
@@ -66,13 +64,23 @@ export function ContextMeter({
   if (!context && !groups.length) return null;
   const label = groups.length ? "Account usage" : "Context window";
   const pct = context && percent.format(context.percent);
+  // Mirror the first allowance bar until the chat reports context usage.
+  const allowance = context
+    ? undefined
+    : groups
+        .flatMap((group) => group.rows)
+        .find((row) => row.share !== undefined);
+  const ratio = context?.percent ?? (allowance?.share ?? 0) / 100;
+  const description = context
+    ? `Context: ${pct} used`
+    : allowance && `${allowance.label} · ${allowance.value}`;
   return (
     <Popover>
       <ComposerToolbarTooltip
         label={
           pct
             ? `${label} · ${pct} ${groups.length ? "context " : ""}used`
-            : label
+            : (description ?? label)
         }
       >
         <PopoverTrigger asChild>
@@ -84,16 +92,10 @@ export function ContextMeter({
               composerToolbarButtonClassName,
               "w-7 text-muted-foreground"
             )}
-            aria-label={groups.length ? label : `Context: ${pct} used`}
-            aria-description={
-              groups.length && pct ? `Context: ${pct} used` : undefined
-            }
+            aria-label={groups.length ? label : description}
+            aria-description={groups.length ? description : undefined}
           >
-            {context ? (
-              <Ring ratio={context.percent} />
-            ) : (
-              <GaugeIcon aria-hidden className="size-4" />
-            )}
+            <Ring ratio={ratio} />
           </Button>
         </PopoverTrigger>
       </ComposerToolbarTooltip>
@@ -273,7 +275,7 @@ function Ring({ ratio }: { ratio: number }) {
         strokeWidth="3"
         strokeDasharray={`${circumference} ${circumference}`}
         strokeDashoffset={circumference * (1 - clamped)}
-        strokeLinecap="round"
+        strokeLinecap={clamped > 0 ? "round" : "butt"}
         style={{ transformOrigin: "center", transform: "rotate(-90deg)" }}
       />
     </svg>

@@ -796,8 +796,11 @@ Only your chosen transcription provider receives the recording.
 
 Account usage loads automatically. Open the context meter in the composer
 to see remaining allowances, local reset times and any reported credit
-balance or monthly spending limit. The ring measures conversation context.
-A gauge appears when only account data is available. Codex can report usage
+balance or monthly spending limit. Before the chat reports context usage,
+the ring mirrors the first remaining percentage in the panel. If only a
+balance or reset time is available, the ring shows an empty outline. Once
+context usage arrives, the ring shows how much context the chat has used.
+Hover over the ring to see which reading it shows. Codex can report usage
 before the first message. Claude needs a live session with access to account
 usage. Grida hides unavailable readings and keeps them out of chat history.
 

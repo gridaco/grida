@@ -580,6 +580,23 @@ it("shows changing account limits before context is known and keeps one popover 
   });
   await expect.element(meter).toBeVisible();
   expect(meter.element().textContent).toBe("");
+  const ring = meter.element().querySelector("svg");
+  const filledShare = () => {
+    const arc = ring!.querySelector<SVGCircleElement>(
+      "circle[stroke-dasharray]"
+    )!;
+    return (
+      1 - Number(arc.getAttribute("stroke-dashoffset")) / arc.getTotalLength()
+    );
+  };
+  expect(meter.element().getAttribute("aria-description")).toBe(
+    "5h limit · 58% left"
+  );
+  expect(filledShare()).toBeCloseTo(0.58);
+  await meter.hover();
+  await expect
+    .element(page.getByRole("tooltip", { name: "5h limit · 58% left" }))
+    .toBeVisible();
   await meter.click();
   await expect.element(panel).toBeVisible();
   expect(panel.element().textContent).not.toMatch(/opaque-|Context|Estimated/);
@@ -619,6 +636,11 @@ it("shows changing account limits before context is known and keeps one popover 
   });
   await expect.element(panel.getByText("55.5% left")).toBeVisible();
   await expect.element(panel.getByText("Estimated breakdown")).toBeVisible();
+  expect(meter.element().querySelector("svg")).toBe(ring);
+  expect(meter.element().getAttribute("aria-description")).toBe(
+    "Context: 25% used"
+  );
+  expect(filledShare()).toBeCloseTo(0.25);
   expect(panel.element().textContent).not.toMatch(/Credits|Resets|58% left/);
   expect(meter.all()).toHaveLength(1);
   expect(container.scrollWidth).toBe(container.clientWidth);
@@ -742,6 +764,8 @@ it("omits empty pools and shows reset times without inventing an allowance", asy
   await expect.element(panel.getByText("Weekly limit")).toBeVisible();
   await expect.element(panel.getByText(/^Resets /)).toBeVisible();
   expect(panel.element().textContent).not.toMatch(/%|left|Estimated|Context/);
+  expect(meter.element().querySelector("circle")).not.toBeNull();
+  expect(meter.element().hasAttribute("aria-description")).toBe(false);
   update({ quota: undefined });
   await expect.element(meter).not.toBeInTheDocument();
   await expect.element(panel).not.toBeInTheDocument();
