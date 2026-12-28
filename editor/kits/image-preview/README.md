@@ -15,6 +15,10 @@ import { FullscreenImagePreview } from "@/kits/image-preview";
 Viewport behavior lives in the shared `ZoomableImage` component and immutable
 `ImageCamera` backend.
 
+To use a link instead of a thumbnail, pass `trigger` in place of `children`.
+It receives an open callback and returns a single element that forwards
+its ref and dialog attributes. Closing the viewer returns focus to that link.
+
 For retained images, pass `loadImage` in place of `src`. The loader runs
 when the preview opens and returns a Blob. The preview releases its display
 URL on close. Copy and Download use the loaded bytes directly.

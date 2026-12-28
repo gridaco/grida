@@ -40,14 +40,23 @@ messages.map((m, i) => (
   immediately. Inline links use the favicon from the shared page snapshot
   when available. A surface can omit the service to render ordinary links.
   Desktop supplies the workspace media resolver before choosing the chat
-  agent. Project raster links and embeds display inline and open fullscreen, including
-  in Videos and pop-outs. In-workspace file URLs require a known project root.
-  Unavailable files retain their alt text. Each image is a live reference to the
-  workspace, so reopening a chat loads the current file.
-  For local paths outside the project, a surface can supply `reply_media.Retained`.
-  An exact path fingerprint identifies a prior image in the same chat. The
-  preview reader receives only its content digest. Labelled links open the
-  retained viewer, including when Videos has no workspace file opener.
+  agent. Markdown image embeds display inline. Project images are live
+  references, and unavailable embeds keep their alt text. In-workspace file
+  URLs require a known project root.
+  Markdown image links preserve their labels and load pixels only on
+  activation. `reply_media.ImageLinkAction` names the routes covered by the
+  exhaustive fixtures in `reply-media.test.tsx` and interaction checks in
+  `chat-layout.browser.tsx` and `native-chat-focus.browser.tsx`.
+  - `host` sends a project path to `workspace_links.Opener`. The workbench
+    chooses the tab. A failed open stays with that host.
+  - `project-preview` opens the project image fullscreen when there is no
+    file opener, including in Videos.
+  - `retained-preview` opens a saved image fullscreen. An exact path
+    fingerprint must match an earlier result in this chat. The reader
+    receives only its content digest.
+  - `unavailable` keeps the label without an action when the host supplies
+    neither a valid file action nor a readable image.
+
   Project audio and video links keep their file action and add a player below
   the paragraph. Explicit media embeds render in place. Desktop provides
   waveform peaks for eligible project tracks and a native context menu
@@ -60,6 +69,7 @@ messages.map((m, i) => (
   an **Open image** link without loading the image in the transcript.
   Wide tables scroll horizontally. The floating **Copy** button copies the table
   as Markdown.
+
 - **Response cards** → the client supplies a footer for a finished answer.
   `ResponseCards` derives the display data from the retained answer. The
   containing surface supplies the opener for cards, Markdown web links, and

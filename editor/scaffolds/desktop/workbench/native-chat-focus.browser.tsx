@@ -634,6 +634,51 @@ it("keeps another chat's options open when the previous chat window opens", asyn
     .toHaveAttribute("data-state", "open");
 });
 
+it("opens an image link through Grida’s current workbench without a media reader", async () => {
+  const open = vi.fn<NonNullable<NativeChatEditorSurfaces["open"]>>(
+    async () => {}
+  );
+  await setup(
+    {
+      transcript: async () => [
+        { messageId: "request", role: "user", text: "First saved request" },
+        {
+          messageId: "reply",
+          role: "assistant",
+          phase: "answer",
+          text: "[Open the poster](./exports/My%20poster.png)",
+        },
+      ],
+    },
+    {
+      workspace: {
+        id: crypto.randomUUID(),
+        root: "/project",
+        name: "Project",
+        opened_at: 0,
+        pinned: false,
+      },
+      surfaceHost: {
+        open,
+        readEditorSurfaces: () => ({
+          active: null,
+          open: [],
+          truncated: false,
+        }),
+        subscribeToEditorSurfaces: () => () => {},
+      },
+    }
+  );
+  const link = page.getByRole("link", { name: "Open the poster" });
+  await act(async () => link.click());
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    "/exports/My poster.png",
+    expect.any(Function)
+  );
+  expect(open.mock.calls[0][1]()).toBe(true);
+  expect(page.getByRole("dialog").query()).toBeNull();
+});
+
 it("keeps selection and drafts separate between the Workbench and Chat window", async () => {
   const workspace = {
     id: crypto.randomUUID(),

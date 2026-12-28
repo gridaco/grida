@@ -60,10 +60,12 @@ build without retained-image reading support also keeps the file card.
 
 ## Preview an image from the project
 
-In Desktop, an agent can include a project image in a reply. For example,
-a relative link to a GIF in the project's exports folder can appear as an
-inline animation. Select the image to open it fullscreen. Relative image
-paths also work in a popped-out chat.
+An image embedded in a reply appears inline. Select it to open it fullscreen.
+Relative project images also work in a popped-out chat.
+
+An image link such as **Open the generated image** stays a text link. Select
+it to open the project file in a tab. In a view without project tabs, such as
+Videos, selecting the link opens the image fullscreen.
 
 Right-click the image inline or fullscreen to **Copy Image**. To locate the
 original file, choose **Reveal in Finder** on macOS or **Show in File Manager**
@@ -74,9 +76,10 @@ show **Image unavailable**. Restore it at the same path and reopen the chat.
 
 In the Desktop development preview, Claude or Codex can link back to an
 image already shown in the same chat. For example, Codex may save a generated
-image outside your project. If the link matches the original path, you can
-open the saved chat preview, copy it or download it. This copy won't reflect
-later edits to the file. An unrelated path outside the project won't load.
+image outside your project. If the link matches the original path, selecting
+it opens the chat's saved copy fullscreen. You can copy or download it.
+This copy won't reflect later edits to the file. An unrelated path outside
+the project won't load.
 
 ## Play audio or video from the project
 

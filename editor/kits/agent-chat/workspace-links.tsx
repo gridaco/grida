@@ -165,6 +165,8 @@ export namespace workspace_links {
     return <Link {...props} />;
   }
 
+  const style = "wrap-anywhere font-medium text-primary underline";
+
   /** The link renderer for agent replies. */
   export function Link({
     href,
@@ -181,7 +183,6 @@ export namespace workspace_links {
     const preview = usePagePreview(
       target === null && !isDownload ? href : undefined
     );
-    const style = "wrap-anywhere font-medium text-primary underline";
     if (target === null) {
       const icon = chatWebLinkIcon(href);
       const link = (
@@ -220,19 +221,34 @@ export namespace workspace_links {
     }
     if (!open) return <span>{children}</span>;
     return (
-      <a
+      <FileLink
         {...props}
         href={href}
         title={target}
-        className={className ?? style}
-        onClick={(event) => {
-          event.preventDefault();
-          const file = filePath(reference(href)!) ?? target;
-          open(file);
-        }}
+        className={className}
+        onOpen={() => open(filePath(reference(href)!) ?? target)}
       >
         {children}
-      </a>
+      </FileLink>
+    );
+  }
+
+  /** Local destinations are actions. The reserved href must never navigate. */
+  export function FileLink({
+    onOpen,
+    className,
+    ...props
+  }: ComponentProps<"a"> & { onOpen: () => void }) {
+    return (
+      <a
+        {...props}
+        className={className ?? style}
+        onAuxClick={(event) => event.preventDefault()}
+        onClick={(event) => {
+          event.preventDefault();
+          onOpen();
+        }}
+      />
     );
   }
 

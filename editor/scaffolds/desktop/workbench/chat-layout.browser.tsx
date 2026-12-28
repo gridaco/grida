@@ -262,6 +262,31 @@ function codexProject(initial: "grida" | "codex") {
   return { project, draft, bridge, opening, handoff };
 }
 
+it("hands project image links to the workspace without loading a preview", async () => {
+  const { project, draft, bridge } = codexProject("codex");
+  const dispatch = vi.fn<AcpBridge["dispatch"]>(async () => {});
+  const media = vi.fn<() => string>();
+  draft.messages = [
+    {
+      id: "reply",
+      role: "assistant",
+      tools: [],
+      text: "[Open **the poster**](file:///project/exports/My%20poster.png)",
+    },
+  ];
+  await renderProject(project, { ...bridge, dispatch }, 360, media);
+  const link = page.getByRole("link", { name: "Open the poster" });
+  await expect.element(link).toBeVisible();
+  await link.click();
+  expect(dispatch).toHaveBeenCalledWith({
+    type: "openFile",
+    chatId: draft.chatId,
+    path: "/exports/My poster.png",
+  });
+  expect(page.getByRole("dialog").query()).toBeNull();
+  expect(media).not.toHaveBeenCalled();
+});
+
 it("resolves local agent reply images through the Videos workspace", async () => {
   const { project, draft, bridge } = codexProject("codex");
   draft.film = { projectId: "video", channel: "test" };
@@ -270,7 +295,7 @@ it("resolves local agent reply images through the Videos workspace", async () =>
       id: "reply",
       role: "assistant",
       tools: [],
-      text: "![Preview](./exports/sample.gif)\n\n![Outside](../outside.gif)",
+      text: "[Inspect](./exports/sample.gif) · [Unavailable](../outside.gif)\n\n![Preview](./exports/sample.gif)\n\n![Outside](../outside.gif)",
     },
   ];
   const media = vi.fn<(id: string, path: string) => string>(
@@ -288,6 +313,17 @@ it("resolves local agent reply images through the Videos workspace", async () =>
     project.workspace.id,
     "exports/sample.gif"
   );
+  expect(page.getByRole("link", { name: "Unavailable" }).query()).toBeNull();
+  const link = page.getByRole("link", { name: "Inspect" });
+  await expect.element(link).toBeVisible();
+  expect(page.getByRole("img", { name: "sample.gif" }).query()).toBeNull();
+  link.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(page.getByRole("dialog", { name: "Preview sample.gif" }))
+    .toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(link).toHaveFocus();
 });
 
 it("reopens retained images from later links in Videos without reading an outside file", async () => {
@@ -336,18 +372,26 @@ it("reopens retained images from later links in Videos without reading an outsid
   ];
   const media = vi.fn<() => string>();
   await renderProject(project, { ...bridge, readImage }, 360, media);
-  const linked = page.getByRole("img", { name: "exec-frog.png" });
+  const linked = page.getByRole("link", { name: "Open the generated image" });
   await expect.element(linked).toBeVisible();
+  expect(page.getByRole("img", { name: "exec-frog.png" }).query()).toBeNull();
   await expect
     .element(page.getByRole("img", { name: "Frog", exact: true }))
     .toBeVisible();
   await expect
     .element(page.getByText("Image unavailable: Unrelated"))
     .toBeVisible();
-  await page.getByText("Open the generated image").click();
+  const reads = readImage.mock.calls.length;
+  await linked.click();
   await expect
     .element(page.getByRole("dialog", { name: "Preview exec-frog.png" }))
     .toBeVisible();
+  await expect
+    .element(
+      page.getByRole("dialog").getByRole("img", { name: "exec-frog.png" })
+    )
+    .toBeVisible();
+  expect(readImage.mock.calls).toHaveLength(reads + 1);
   await userEvent.keyboard("{Escape}");
   expect(media).not.toHaveBeenCalled();
   expect(readImage).toHaveBeenCalledWith(draft.chatId, digest);

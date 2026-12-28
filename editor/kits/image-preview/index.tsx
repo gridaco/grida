@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 import { CheckIcon, CopyIcon, DownloadIcon, XIcon } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { Button } from "@app/ui/components/button";
@@ -23,6 +23,7 @@ export function FullscreenImagePreview({
   referrerPolicy,
   className,
   disclosure,
+  trigger,
   children,
 }: (
   | { src: string; loadImage?: never }
@@ -37,8 +38,10 @@ export function FullscreenImagePreview({
   className?: string;
   /** Lets a nearby action open the same preview as its thumbnail. */
   disclosure?: { open: boolean; onOpenChange: (open: boolean) => void };
-  children: ReactNode;
-}) {
+} & (
+    | { children: ReactNode; trigger?: never }
+    | { children?: never; trigger: (open: () => void) => ReactElement }
+  )) {
   const [localOpen, setLocalOpen] = useState(false);
   const open = disclosure?.open ?? localOpen;
   const [copied, setCopied] = useState(false);
@@ -102,13 +105,17 @@ export function FullscreenImagePreview({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Trigger asChild>
-        <button
-          type="button"
-          className={`inline-block max-w-full cursor-zoom-in rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${className ?? ""}`}
-          title={title}
-        >
-          {children}
-        </button>
+        {trigger ? (
+          trigger(() => onOpenChange(true))
+        ) : (
+          <button
+            type="button"
+            className={`inline-block max-w-full cursor-zoom-in rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${className ?? ""}`}
+            title={title}
+          >
+            {children}
+          </button>
+        )}
       </DialogPrimitive.Trigger>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm data-[state=closed]:animate-out data-[state=open]:animate-in data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 duration-200" />

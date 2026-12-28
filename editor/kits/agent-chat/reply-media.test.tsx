@@ -54,7 +54,7 @@ describe("workspace reply images", () => {
     `${encodeURI(ROOT)}/${REFERENCE}`,
     `file://${encodeURI(ROOT)}/${REFERENCE}`,
   ])("renders %s with current workspace media", (reference) => {
-    const mediaUrl = vi.fn<Resolve>(() => MEDIA_URL);
+    const mediaUrl = vi.fn<(path: string) => string>(() => MEDIA_URL);
     const html = render(
       `![Event posters](${reference})`,
       reply_media.workspaceResolver(ROOT, mediaUrl)
@@ -77,7 +77,7 @@ describe("workspace reply images", () => {
     `file://elsewhere${encodeURI(ROOT)}/poster.png`,
     "poster.svg",
   ])("keeps the caption for refused paths without reading %s", (reference) => {
-    const mediaUrl = vi.fn<Resolve>();
+    const mediaUrl = vi.fn<(path: string) => string>();
     const html = render(
       `![Poster](${reference})`,
       reply_media.workspaceResolver(ROOT, mediaUrl)
@@ -89,7 +89,7 @@ describe("workspace reply images", () => {
   });
 
   it("blocks raw privileged media URLs", () => {
-    const mediaUrl = vi.fn<Resolve>();
+    const mediaUrl = vi.fn<(path: string) => string>();
     const html = render(
       `![Other workspace](grida-workspace://workspace/other/cover.png)`,
       reply_media.workspaceResolver(ROOT, mediaUrl)
@@ -117,11 +117,48 @@ describe("workspace reply images", () => {
     expect(html).not.toContain('aria-haspopup="dialog"');
   });
 
-  it("previews ordinary project image links and keeps a linked thumbnail single", () => {
+  // Every destination needs an explicit host, fallback or unsupported case.
+  // Keep this exhaustive so a new action requires a development fixture.
+  const project = reply_media.workspaceResolver(
+    ROOT,
+    () => MEDIA_URL
+  )(REFERENCE);
+  const outside = "file:///outside/cover.png";
+  const open = vi.fn<(path: string) => void>();
+  const readImage = vi.fn<(digest: string) => Promise<Uint8Array>>();
+  const routes = {
+    host: { reference: REFERENCE, project, open },
+    "project-preview": { reference: REFERENCE, project, open: null },
+    "retained-preview": {
+      reference: outside,
+      project: undefined,
+      open,
+      retained: {
+        name: "cover.png",
+        digest: "a".repeat(64),
+        mime: "image/png",
+        readImage,
+      },
+    },
+    unavailable: { reference: outside, project: undefined, open },
+  } satisfies Record<
+    reply_media.ImageLinkAction["kind"],
+    Parameters<typeof reply_media.imageLinkAction>[0]
+  >;
+
+  it.each(Object.entries(routes))("routes image links to %s", (kind, input) => {
+    expect(reply_media.imageLinkAction(input).kind).toBe(kind);
+    expect(open).not.toHaveBeenCalled();
+    expect(readImage).not.toHaveBeenCalled();
+  });
+
+  it("keeps image links inline as text and renders only explicit embeds", () => {
     const resolve = reply_media.workspaceResolver(ROOT, () => MEDIA_URL);
     const html = render(`[Open poster](${REFERENCE})`, resolve);
-    expect(html).toContain("Open poster");
-    expect(html).toContain(`<img src="${MEDIA_URL}"`);
+    expect(html).toMatch(/<a [^>]*>Open poster<\/a>/);
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain(MEDIA_URL);
+    expect(html).toContain('aria-haspopup="dialog"');
     const thumbnail = render(
       `[![Poster](${REFERENCE})](${REFERENCE})`,
       resolve

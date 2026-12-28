@@ -19,6 +19,7 @@ covered_by:
   - editor/scaffolds/desktop/workbench/acp-tool-activity.browser.tsx
   - editor/scaffolds/desktop/workbench/acp-chat-pane.browser.tsx
   - editor/scaffolds/desktop/workbench/chat-layout.browser.tsx
+  - editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx
   - editor/kits/agent-chat/reply-media.test.tsx
   - editor/kits/audio-player/audio-player.test.tsx
   - editor/scaffolds/desktop/workbench/native-tool-media.browser.tsx
@@ -44,14 +45,18 @@ turn's details are collapsed. Reopening never runs the commands a second time.
 3. If the agent supports image generation, request an inline image. Collapse
    the turn and open the preview. Confirm that closing it restores the chat.
    In Videos, ask Codex for a link to the generated PNG in its output
-   folder. Open the later link and check that it shows the same image.
-   Try a Markdown image embed too. A different path with the same filename
+   folder. The later reply should show the link label without another
+   thumbnail. Open the link and check that the saved image opens fullscreen.
+   Close it with Escape. Focus should return to the link. An explicit Markdown
+   embed should still display inline. A different path with the same filename
    must not show the image. Switch to a different chat and back.
 4. Quit the app and reopen the same folder. Check the earlier turn again,
    including any preview. No task should be sent again. Repeat with the
    other agent. Record unavailable capabilities separately.
-5. In Videos, have each agent include an existing project GIF in its reply
-   using a relative Markdown image path. Check the inline image and open
+5. In a project chat and in Videos, ask each agent for an existing project GIF
+   using both a Markdown link and an embed for the same relative image path.
+   The link opens the project tab when available, or the fullscreen viewer
+   in Videos. Only the embed adds an inline image. Select the image to open
    it fullscreen. In both views, right-click the image. Use **Copy Image**
    and paste into an image editor. Reveal the file and check that the OS
    selects the original GIF. Repeat after reloading, popping out and returning

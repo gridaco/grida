@@ -108,17 +108,8 @@ export namespace AttachmentImagePreview {
           return this.loader(this.previewId);
         })
         .then(async (blob) => {
-          if (
-            !(blob instanceof Blob) ||
-            blob.size < 12 ||
-            blob.size > this.maxBytes
-          )
-            throw new Error("attachment_preview_unavailable");
-          const header = new Uint8Array(await blob.slice(0, 24).arrayBuffer());
-          if (
-            !isPreviewHeader(this.media, blob.type, header) ||
-            this.connection !== connection
-          )
+          await verify(blob, this.media, this.maxBytes);
+          if (this.connection !== connection)
             throw new Error("attachment_preview_unavailable");
           const source = this.display.create(blob);
           this.blob = blob;
@@ -151,6 +142,23 @@ export namespace AttachmentImagePreview {
     }
   }
 
+  async function verify(blob: Blob, media: Media, maxBytes: number) {
+    if (
+      !(blob instanceof Blob) ||
+      blob.size < 12 ||
+      blob.size > maxBytes ||
+      !isPreviewHeader(
+        media,
+        blob.type,
+        new Uint8Array(await blob.slice(0, 24).arrayBuffer())
+      )
+    )
+      throw new Error("attachment_preview_unavailable");
+    return blob;
+  }
+
+  const retainedLimit = 6 * 1024 * 1024;
+
   /** A chat's retained image has the same reader in a tool result and a reply. */
   export function Retained({
     digest,
@@ -158,14 +166,14 @@ export namespace AttachmentImagePreview {
     name,
     readImage,
     linked = false,
-    caption,
+    trigger,
   }: {
     digest: string;
     mime: string;
     name: string;
     readImage?: ReadImage;
     linked?: boolean;
-    caption?: ReactNode;
+    trigger?: ComponentProps<typeof FullscreenImagePreview>["trigger"];
   }) {
     const load = useCallback(
       async (id: string) => {
@@ -174,6 +182,20 @@ export namespace AttachmentImagePreview {
       },
       [mime, readImage]
     );
+    const loadOriginal = useCallback(
+      async () => verify(await load(digest), "image", retainedLimit),
+      [load, digest]
+    );
+    if (trigger)
+      return (
+        <FullscreenImagePreview
+          loadImage={loadOriginal}
+          alt={name}
+          title={`Preview ${name}`}
+          downloadName={name}
+          trigger={trigger}
+        />
+      );
     return linked ? (
       <Inline
         previewId={digest}
@@ -186,8 +208,7 @@ export namespace AttachmentImagePreview {
         previewId={digest}
         loader={load}
         name={name}
-        maxBytes={6291456}
-        caption={caption}
+        maxBytes={retainedLimit}
       />
     );
   }
@@ -198,14 +219,12 @@ export namespace AttachmentImagePreview {
     name,
     maxBytes,
     disclosure,
-    caption,
   }: {
     previewId: string;
     loader: Loader;
     name: string;
     maxBytes?: number;
     disclosure?: ComponentProps<typeof FullscreenImagePreview>["disclosure"];
-    caption?: ReactNode;
   }) {
     const { preview, state, target } = usePreview<HTMLSpanElement>(
       previewId,
@@ -221,9 +240,6 @@ export namespace AttachmentImagePreview {
           downloadName={name}
           disclosure={disclosure}
         >
-          {caption && (
-            <span className="mb-1 block font-medium underline">{caption}</span>
-          )}
           {state.source ? (
             <Thumbnail
               source={state.source}

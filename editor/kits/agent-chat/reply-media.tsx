@@ -34,7 +34,7 @@ export namespace reply_media {
   type Resolve = (
     reference: string,
     kind?: "image" | "playable"
-  ) => string | undefined;
+  ) => { path: string; url: () => string | undefined } | undefined;
   const MEDIA_MARKER = "https://reply-image.invalid/";
   const RASTER = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico)$/i;
   const FILE_URL = /^file:\/\/(?:localhost)?(\/[^/].*)$/i;
@@ -98,7 +98,7 @@ export namespace reply_media {
           ? PlaybackFile.kind(relative)
           : RASTER.test(relative))
       ) {
-        return mediaUrl(relative);
+        return { path: relative, url: () => mediaUrl(relative) };
       }
     };
   }
@@ -123,7 +123,7 @@ export namespace reply_media {
     const src = resolve(
       "./" + path.split("/").map(encodeURIComponent).join("/"),
       "playable"
-    );
+    )?.url();
     if (src) return { src, path, kind };
   }
 
@@ -185,8 +185,8 @@ export namespace reply_media {
     if (node.tagName === "a" && typeof node.properties?.href === "string") {
       const path = workspace_links.reference(node.properties.href);
       if (path && PlaybackFile.kind(path)) players.add(path);
-      // Leave linked thumbnails intact. The enclosing link owns their action.
-      if (path && RASTER.test(path) && !node.children.some(containsImage)) {
+      // Preserve the authored link contents, including explicit thumbnails.
+      if (path && RASTER.test(path)) {
         node.tagName = "grida-reply-image-link";
         node.properties = { href: node.properties.href };
       }
@@ -203,58 +203,103 @@ export namespace reply_media {
       }
   }
 
-  function containsImage(node: Node): boolean {
-    return (
-      node.tagName === "grida-reply-image" ||
-      node.tagName === "img" ||
-      !!node.children?.some(containsImage)
-    );
-  }
+  type RetainedSource = {
+    digest: string;
+    mime: string;
+    name: string;
+    readImage: AttachmentImagePreview.ReadImage;
+  };
 
-  // A match resolves only to bytes already held for this chat. No path from
-  // the Markdown ever crosses the retained-image reader boundary.
-  function RetainedImage({
-    path,
-    alt,
-    linked,
-    caption,
-    fallback,
-  }: {
-    path: string;
-    alt?: string;
-    linked?: boolean;
-    caption?: ReactNode;
-    fallback: ReactNode;
-  }) {
+  // Hash only a candidate name. A match authorizes displaying the saved
+  // result for this reply, never reading the path from the Markdown.
+  function useRetainedImage(reference: string | undefined) {
     const retained = useContext(Retained);
-    const [key, setKey] = useState<string>();
+    const path =
+      retained && TranscriptActivity.imageReference(reference, "url");
+    const [match, setMatch] = useState<{ path: string; key: string }>();
     useEffect(() => {
+      if (!path) return;
       let current = true;
       void crypto.subtle
         .digest("SHA-256", new TextEncoder().encode(path))
         .then((bytes) => {
-          if (current) setKey(new Uint8Array(bytes).toHex());
+          if (current) setMatch({ path, key: new Uint8Array(bytes).toHex() });
         })
         .catch(() => {
-          if (current) setKey("");
+          if (current) setMatch({ path, key: "" });
         });
       return () => {
         current = false;
       };
     }, [path]);
-    if (key === undefined) return caption ?? null;
-    const image = key && retained?.lookup(key);
-    if (!image || !retained) return fallback;
+    if (!retained || !path) return;
+    // Don't offer a different action until the lookup for this path settles.
+    if (match?.path !== path) return "pending";
+    const image = match.key && retained.lookup(match.key);
+    if (image)
+      return {
+        ...image,
+        name: path.split("/").at(-1)!,
+        readImage: retained.readImage,
+      };
+  }
+
+  function RetainedImage({
+    reference,
+    alt,
+    linked,
+  }: {
+    reference: string;
+    alt: string;
+    linked: boolean;
+  }) {
+    const image = useRetainedImage(reference);
+    if (image === "pending") return null;
+    if (!image) return <Unavailable alt={alt} />;
     return (
       <AttachmentImagePreview.Retained
-        digest={image.digest}
-        mime={image.mime}
-        readImage={retained.readImage}
-        name={alt || path.split("/").at(-1)!}
-        caption={caption}
+        {...image}
+        name={alt || image.name}
         linked={linked}
       />
     );
+  }
+
+  // The action describes the host's capability, not whether a particular
+  // file opens. A refused tab request must never retry through the viewer.
+  export type ImageLinkAction =
+    | { kind: "host"; path: string; open: () => void }
+    | { kind: "project-preview"; src: string; name: string }
+    | { kind: "retained-preview"; image: RetainedSource }
+    | { kind: "unavailable" };
+
+  export function imageLinkAction({
+    project,
+    open,
+    retained,
+    reference,
+  }: {
+    project: ReturnType<Resolve>;
+    open: ((path: string) => void) | null;
+    retained?: RetainedSource;
+    reference: string;
+  }): ImageLinkAction {
+    if (retained) return { kind: "retained-preview", image: retained };
+    // An unqualified /path can still be a virtual workspace path. The host
+    // checks admission. Never reinterpret a rejected file URL this way.
+    const path =
+      project?.path ??
+      (reference.startsWith("/") ? workspace_links.filePath(reference) : null);
+    if (open && path && workspace_links.workspacePath(path))
+      return { kind: "host", path, open: () => open(path) };
+    const src = project?.url();
+    if (project && src)
+      return {
+        kind: "project-preview",
+        src,
+        name: project.path.split("/").at(-1)!,
+      };
+    return { kind: "unavailable" };
   }
 
   function LinkedImage({
@@ -262,37 +307,61 @@ export namespace reply_media {
     children,
   }: Record<string, unknown> & { children?: ReactNode }) {
     const resolve = useContext(Workspace);
-    const retained = useContext(Retained);
-    if (typeof href !== "string") return children;
-    const link = (
-      <workspace_links.Link href={href}>{children}</workspace_links.Link>
+    const open = useContext(workspace_links.Opener);
+    const reference = workspace_links.reference(
+      typeof href === "string" ? href : undefined
     );
-    const reference = workspace_links.reference(href);
-    if (!reference) return link;
-    const src = resolve?.(reference);
-    if (src) {
-      const name = workspace_links.filePath(reference)?.split("/").at(-1) ?? "";
+    const project = reference ? resolve?.(reference) : undefined;
+    const retained = useRetainedImage(
+      project ? undefined : (reference ?? undefined)
+    );
+    if (!reference || typeof href !== "string" || retained === "pending")
+      return children;
+    if (!resolve && !retained)
       return (
-        <>
-          {link}
-          <span className="block">
-            <Preview key={src} src={src} alt={name} linked={false} />
-          </span>
-        </>
+        <workspace_links.Link href={href}>{children}</workspace_links.Link>
       );
-    }
-    const path =
-      retained && TranscriptActivity.imageReference(reference, "url");
-    return path ? (
-      <RetainedImage
-        key={path}
-        path={path}
-        caption={children}
-        fallback={link}
-      />
-    ) : (
-      link
+    const action = imageLinkAction({ reference, project, open, retained });
+    const trigger = (show: () => void) => (
+      <workspace_links.FileLink href={href} onOpen={show}>
+        {children}
+      </workspace_links.FileLink>
     );
+    switch (action.kind) {
+      case "host":
+        return (
+          <workspace_links.FileLink
+            href={href}
+            title={action.path}
+            onOpen={action.open}
+          >
+            {children}
+          </workspace_links.FileLink>
+        );
+      case "project-preview":
+        return (
+          <FullscreenImagePreview
+            key={action.src}
+            src={action.src}
+            alt={action.name}
+            title={`Preview ${action.name}`}
+            allowTransfer={false}
+            referrerPolicy="no-referrer"
+            trigger={trigger}
+          />
+        );
+      case "retained-preview":
+        return (
+          <AttachmentImagePreview.Retained
+            key={action.image.digest}
+            {...action.image}
+            trigger={trigger}
+          />
+        );
+      case "unavailable":
+        return <span>{children}</span>;
+    }
+    action satisfies never;
   }
 
   export function Player({
@@ -342,7 +411,7 @@ export namespace reply_media {
     const resolve = useContext(Workspace);
     if (typeof reference !== "string") return null;
     const kind = PlaybackFile.kind(reference);
-    const src = kind && resolve?.(reference, "playable");
+    const src = kind && resolve?.(reference, "playable")?.url();
     if (!kind || !src) {
       if (alt === undefined) return null;
       const status =
@@ -436,7 +505,6 @@ export namespace reply_media {
 
   function Image({ reference, alt, linked }: Record<string, unknown>) {
     const resolve = useContext(Workspace);
-    const retained = useContext(Retained);
     const sources = useContext(WebSources);
     const label = typeof alt === "string" ? alt : "";
     const inLink = linked === true;
@@ -456,23 +524,11 @@ export namespace reply_media {
     ) {
       return <Unavailable alt={label} web={web} blocked linked={inLink} />;
     }
-    const src = web?.href ?? resolve?.(reference);
-    const path =
-      !src && retained && TranscriptActivity.imageReference(reference, "url");
-    if (path)
-      return (
-        <RetainedImage
-          key={path}
-          path={path}
-          alt={label}
-          linked={inLink}
-          fallback={<Unavailable alt={label} />}
-        />
-      );
+    const src = web?.href ?? resolve?.(reference)?.url();
     return src ? (
       <Preview key={src} src={src} alt={label} linked={inLink} web={web} />
     ) : (
-      <Unavailable alt={label} />
+      <RetainedImage reference={reference} alt={label} linked={inLink} />
     );
   }
 
