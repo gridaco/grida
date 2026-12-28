@@ -1,16 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useRef, type RefObject } from "react";
-import { NATIVE_CHAT_MAX_ATTACHMENTS } from "@grida/desktop-bridge";
-import { toast } from "sonner";
 import { SquareIcon } from "lucide-react";
 import type { ComposerCatalog } from "@/kits/composer";
 import { WorkspaceMention } from "@/kits/composer/workspace-mention";
 import type { AcpView } from "@/lib/agent-chat/acp-contract";
 import { computeContextUsage } from "@/lib/agent-chat/context-usage";
-import { AgentComposerLayout } from "../shared/agent-composer";
+import {
+  LocalAgentComposer,
+  type AgentComposer,
+} from "../shared/agent-composer";
 import type { AgentComposerDraft } from "../shared/agent-composer-input";
-import { ContextMeter } from "../shared/context-meter";
 import { AcpChatController } from "./acp-chat-controller";
 import { AcpComposerQueue } from "./acp-composer-queue";
 import { planAction, planMode, useAcpAccess } from "./acp-access";
@@ -71,11 +71,13 @@ export function AcpComposer({
   state,
   view,
   editing,
+  onAttachmentTransfer,
 }: {
   controller: AcpChatController;
   state: AcpChatController.Snapshot;
   view: AcpView;
   editing: RefObject<AgentComposerDraft | null>;
+  onAttachmentTransfer: AgentComposer.Props["onAttachmentTransfer"];
 }) {
   const { agent, chatId, status, messages, queue, turnId } = view;
   const edit = queue?.editing;
@@ -147,22 +149,11 @@ export function AcpComposer({
       );
     };
     try {
-      const paths = await pickFiles(chatId);
-      if (!current()) return;
-      if (!paths.length) {
-        editing.current?.focus();
-        return;
-      }
-      const references = paths.map((path) => ({ kind: "file" as const, path }));
-      if (!editing.current?.appendWorkspaceMentions?.(references))
-        toast.error("Couldn’t add the selected files to this draft.");
-    } catch {
-      if (current()) {
-        toast.error(
-          `Choose up to ${NATIVE_CHAT_MAX_ATTACHMENTS} available files in this project.`
-        );
-        editing.current?.focus();
-      }
+      await LocalAgentComposer.pickFiles(
+        editing,
+        () => pickFiles(chatId),
+        current
+      );
     } finally {
       if (picking.current === request) picking.current = null;
     }
@@ -311,8 +302,9 @@ export function AcpComposer({
         controller={controller}
         pending={!!state.pending}
       />
-      <AgentComposerLayout
+      <LocalAgentComposer
         key={edit?.id}
+        onAttachmentTransfer={onAttachmentTransfer}
         catalog={catalog}
         draftRef={editing}
         autofocus
@@ -440,7 +432,7 @@ export function AcpComposer({
                 disabled: readOnly || AcpChatController.tooLong(draft),
                 onSelect: () => void addFiles(),
               }
-            : undefined,
+            : null,
           plan: planAvailable
             ? {
                 active: plan === "plan",
@@ -451,9 +443,9 @@ export function AcpComposer({
                   editing.current?.focus();
                 },
               }
-            : undefined,
+            : null,
         }}
-        modelLeading={<ContextMeter usage={usage} quota={view.quota} />}
+        meter={{ usage, quota: view.quota }}
         modelPicker={
           <AcpModelPicker
             key={chatId + agent}

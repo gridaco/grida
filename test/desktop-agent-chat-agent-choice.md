@@ -130,6 +130,12 @@ project's chats. A fresh composer has no saved conversation selected.
    workspace. Check that no prompt is sent automatically. Sign out or forget
    a test workspace and check that its live turns cannot be reattached.
 
+7. Stop a local chat just as its answer arrives, with another message queued.
+   Check that the queue stays paused and a completed reply is still readable.
+   Compare a confirmed refusal with a disconnect before confirmation. Only
+   the latter needs review. Reopen each chat and check that the outcome
+   remains clear without another send.
+
 ## Background notifications and read state
 
 1. With system notifications enabled, start work in Claude and Codex and

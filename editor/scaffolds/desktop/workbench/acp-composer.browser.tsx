@@ -1,6 +1,7 @@
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { ComposerReferenceDrop } from "@/kits/composer/composer-reference-drop";
 import type { AcpBridge, AcpView } from "@/lib/agent-chat/acp-contract";
 import { demoVoiceHost } from "@/app/(dev)/ui/components/composer/demo-voice";
 import { TranscriptGallery } from "@/app/(dev)/ui/components/transcript/gallery";
@@ -235,6 +236,26 @@ async function chooseFiles() {
   await page.getByRole("button", { name: "Add to message" }).click();
   await page.getByRole("option", { name: "Files", exact: true }).click();
 }
+
+it("drops a project path on the transcript into the active draft once", async () => {
+  const { dispatch } = await setup({ messages });
+  const drag = new ComposerReferenceDrop();
+  expect(drag.update(page.getByText("Done", { exact: true }).element())).toBe(
+    true
+  );
+  expect(drag.drop([{ kind: "file", path: "src/main.ts" }])).toBe(true);
+  await expect
+    .poll(() => dispatch.mock.calls)
+    .toEqual([
+      [
+        {
+          type: "draft",
+          chatId: "current",
+          text: '[main.ts](<./src/main.ts> "Workspace file")',
+        },
+      ],
+    ]);
+});
 
 it.each(["workspace", "chat"] as const)(
   "adds files to a Claude draft via + in the %s window, with undo and no send",

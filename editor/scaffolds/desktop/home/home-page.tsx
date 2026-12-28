@@ -56,14 +56,13 @@ import { welcome_message } from "@/lib/desktop/welcome-message";
 import { imagesMessageContext } from "@/lib/desktop/images-message-context";
 import { workflowMessageContext } from "@/lib/desktop/workflow-message-context";
 import { TitleBar } from "@/scaffolds/desktop/chrome/title-bar";
-import { AgentComposer } from "@/scaffolds/desktop/shared/agent-composer";
+import {
+  AgentComposer,
+  LocalAgentComposer,
+} from "@/scaffolds/desktop/shared/agent-composer";
 import { AgentPermissionConfirmation } from "@/scaffolds/desktop/shared/agent-permission-confirmation";
 import { HomeComposer } from "./home-composer";
-import {
-  HomeLocalComposer,
-  explainLocalFiles,
-  useHomeAgents,
-} from "./home-local-composer";
+import { HomeLocalComposer, useHomeAgents } from "./home-local-composer";
 import type { AgentComposerDraft } from "../shared/agent-composer-input";
 import { NativeAttachmentCard } from "@/scaffolds/desktop/workbench/native-attachment-card";
 import { useSkillMentions } from "@/scaffolds/desktop/shared/use-skill-mentions";
@@ -884,7 +883,9 @@ function WelcomeSurface({
     [busy, composer, supportsAttachmentBatches]
   );
   useLayoutEffect(() => {
-    dropHandler.current = local ? explainLocalFiles : transferAttachment;
+    dropHandler.current = local
+      ? LocalAgentComposer.explainFiles
+      : transferAttachment;
     return () => {
       dropHandler.current = null;
     };
@@ -1090,6 +1091,7 @@ function WelcomeSurface({
                     />
                   ) : (
                     <AgentComposer
+                      meter={null}
                       noticePlacement={
                         home.bridge && preset === ApplicationPreset.DEFAULT
                           ? "below"
@@ -1207,7 +1209,7 @@ function WelcomeSurface({
                                 });
                               },
                             }
-                          : undefined,
+                          : null,
                         plan: {
                           offered: !!bridge?.nativeChat?.submitInRegime,
                           active: staged.plan,

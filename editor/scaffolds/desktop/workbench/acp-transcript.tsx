@@ -377,11 +377,13 @@ function TranscriptMessage({
     role === "assistant" &&
     !active &&
     (stopped ||
+      !!message.failure ||
       uncertain ||
       (hasWork && (end !== undefined || lastText === -1)));
   const canCollapse =
     showHeader &&
     !stopped &&
+    !message.failure &&
     !uncertain &&
     hasWork &&
     rows.at(-1)?.kind === "message";
@@ -400,7 +402,13 @@ function TranscriptMessage({
       ? end - start
       : null;
   const label = turn_activity.header(
-    stopped ? "cancelled" : uncertain ? "uncertain" : "succeeded",
+    stopped
+      ? "cancelled"
+      : uncertain
+        ? "uncertain"
+        : message.failure
+          ? "failed"
+          : "succeeded",
     duration
   );
 
@@ -444,6 +452,11 @@ function TranscriptMessage({
             </MessageAction>
           )}
         </div>
+      )}
+      {message.failure && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {message.failure}
+        </p>
       )}
       {rows.map((row, index) => {
         if (

@@ -794,6 +794,10 @@ Use **File → Open Folder** to select a trusted project. Choose **+ → Files**
 to append up to eight project file references to a draft, or type `@` and
 part of a filename. Picking files leaves the draft unsent. The agent can
 read the referenced paths in the project when you send the message.
+You can also drop a project file or folder anywhere in the docked chat.
+In a local pop-out, use **+ → Files** or `@`. If a bundled command or
+the Grida tool connection is unavailable, the chat says what is missing.
+You can keep chatting with the tools that are available.
 
 Use the access button next to **+** to change permissions for the current
 session. Each agent supplies its own choices. For example, **Ask for approval**
@@ -861,6 +865,41 @@ The launcher keeps its browser profile and plaintext chat history under
 `~/Library/Application Support/Grida ACP Dev`. Local agents can also retain
 their own history. Use the standard launches above for a signed-in Grida
 account and the full desktop settings.
+
+### Adding a chat backend or control
+
+[Workspace events](../docs/wg/ai/agent/events.md#the-seam-under-a-foreign-backend)
+are the contract between a running chat and Desktop. Use these boundaries
+when adding a feature.
+
+- **Execution.** Each adapter owns the wire protocol, accepted turn,
+  persistence and recovery. Report [lifecycle events](src/main/chat-lifecycle.ts)
+  from that owner, including confirmed cancellation. Keep a stable session,
+  turn and wait identity through view changes. Reopening a view reads state.
+  Only a live transition can trigger attention.
+- **Desktop Main.** Both launchers bind [navigation](src/main/desktop-chat-navigation.ts)
+  for pop-outs, saved chats and references. Both backends call the same
+  [notification policy](src/main/agent-notifications-policy.ts) through
+  [delivery](src/main/agent-notifications.ts). Supply current ownership,
+  visibility, authorization and click routing. Keep previews lazy and
+  recheck ownership after asynchronous reads.
+- **Presentation.** Put app controls in the [shared composer](../editor/scaffolds/desktop/shared/agent-composer.tsx).
+  Each adapter supplies the action or explicitly declines it. Share
+  [file intake](../editor/scaffolds/desktop/workbench/use-chat-drops.ts)
+  and keep the original draft identity through asynchronous lookups.
+  The [preload](scripts/acp-bridge-preload.ts) must supply each service
+  admitted for its own window role.
+- **Negotiated features.** Add choices to the [shared settings](../editor/lib/agent-chat/acp-contract.ts)
+  and map each adapter to its exact [option](src/main/acp-client.ts) or
+  `null`. Apply the model first. Revalidate choices and elevated access
+  against the live offer before sending. A dropped tool connection leaves
+  text chat usable. A missing requested capture must leave the draft unsent.
+
+Typecheck the real launchers. Exercise each changed boundary with one
+representative scenario across agents. For lifecycle changes, include
+a background turn, a lost view, and a stale or revoked target. Test new
+protocol cases at the adapter. Keep the account, directory and frame
+checks in Main even when all panes render the same controls.
 
 ## Testing
 

@@ -50,15 +50,10 @@ import {
   type NativeChatInitialComposer,
   type NativeChatFirstInput,
 } from "@/lib/agent-chat/native-chat-controller";
-import {
-  getDesktopBridge,
-  useDesktopBridge,
-  workspaces as bridgeWorkspaces,
-} from "@/lib/desktop/bridge";
+import { useDesktopBridge } from "@/lib/desktop/bridge";
 import { BrowserOpen } from "@/lib/desktop/browser-open-context";
 import { PanelIsPresented } from "./workbench-panel-content";
 import { subscribeToNativeNotificationFocus } from "@/lib/desktop/agent-focus-session";
-import type { ComposerTransfer } from "@/kits/composer/composer-transfer";
 import type {
   ConnectionRecovery,
   LibraryRequestSource,
@@ -101,7 +96,7 @@ import { ChatActivityIndicators } from "./chat-activity-indicators";
 import layout from "./native-chat-layout.module.css";
 import { ChatControllerDemand } from "./chat-controller-demand";
 import { useNativeChatWindowState } from "./use-native-chat-window-state";
-import { WorkspaceComposerDrop } from "./workspace-composer-drop";
+import { useChatDrops } from "./use-chat-drops";
 import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
 import { toast } from "sonner";
 
@@ -1036,26 +1031,30 @@ function NativeChatPane({
       : undefined;
   const activityOpen = !!SubagentOverlay && !!subagentActivity?.open;
   const panelPresented = useContext(PanelIsPresented);
-  const dropAvailable =
-    panelPresented && !activityOpen && !homeInput && !windowHandoff;
-  const dropOwner = useRef<object | null>(null);
   const queuedInput = state.queueDraft?.inputId;
   const queueCheckout = state.queueDraft?.checkoutId;
-  useLayoutEffect(() => {
-    dropOwner.current = dropAvailable ? {} : null;
-    return () => {
-      dropOwner.current = null;
-    };
-  }, [
+  const drops = useChatDrops({
+    draft,
     controller,
-    dropAvailable,
-    state.scope,
+    available: panelPresented && !activityOpen && !homeInput && !windowHandoff,
+    scope: state.scope,
     queuedInput,
     queueCheckout,
     workspaceId,
     workingDirectory,
     readWorkspaceDirectory,
-  ]);
+    isCurrent: () => {
+      const current = controller.read();
+      return (
+        !controller.composerHandoffBlocked &&
+        current.scope === state.scope &&
+        current.queueDraft?.inputId === queuedInput &&
+        current.queueDraft?.checkoutId === queueCheckout
+      );
+    },
+    attach: (resources) =>
+      controller.pickTransferredAttachment(state.scope, resources),
+  });
   const conversationPane = useRef<HTMLDivElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
   const earlierAnchor = useRef<number | null>(null);
@@ -1351,38 +1350,6 @@ function NativeChatPane({
     );
   };
 
-  // A drop anywhere in the pane takes the same intake as one on the composer
-  // editor; the composer consumes its own drops first, so each is handled once.
-  // (see test/desktop-agent-chat-pane-drop.md)
-  const transferAttachment = (event: ComposerTransfer.Event) => {
-    const owner = dropOwner.current;
-    if (!owner) return;
-    const pathForFile = getDesktopBridge()?.shell.get_path_for_file;
-    const readDirectory =
-      readWorkspaceDirectory ??
-      (workspaceId &&
-        ((path: string) => bridgeWorkspaces.readdir(workspaceId, path)));
-    void WorkspaceComposerDrop.deliver(event, {
-      workspace:
-        workingDirectory && pathForFile && readDirectory
-          ? { root: workingDirectory, pathForFile, readDirectory }
-          : undefined,
-      isCurrent: () => {
-        const current = controller.read();
-        return (
-          dropOwner.current === owner &&
-          !controller.composerHandoffBlocked &&
-          current.scope === state.scope &&
-          current.queueDraft?.inputId === queuedInput &&
-          current.queueDraft?.checkoutId === queueCheckout
-        );
-      },
-      appendReferences: draft.current?.appendWorkspaceMentions,
-      attach: (resources) =>
-        controller.pickTransferredAttachment(state.scope, resources),
-    });
-  };
-
   const host = useChatAgents();
   const empty =
     !!host &&
@@ -1472,7 +1439,7 @@ function NativeChatPane({
               turn={turn}
               running={running}
               pausing={pausing}
-              onAttachmentTransfer={transferAttachment}
+              onAttachmentTransfer={drops.onTransfer}
               libraryRequest={libraryRequest}
               onDismissLibraryRequest={() => setLibraryRequest(null)}
               renderOutgoingStatus={renderOutgoingStatus}
@@ -1993,19 +1960,7 @@ function NativeChatPane({
   );
 
   return (
-    <ChatSurface
-      inert={windowHandoff}
-      data-testid={testId}
-      onTransfer={transferAttachment}
-      onReferenceDrop={{
-        accepts: () =>
-          !!dropOwner.current &&
-          !controller.composerHandoffBlocked &&
-          !!draft.current?.appendWorkspaceMentions,
-        receive: (references) =>
-          draft.current?.appendWorkspaceMentions?.(references) ?? false,
-      }}
-    >
+    <ChatSurface inert={windowHandoff} data-testid={testId} drops={drops}>
       <AgentPermissionConfirmation
         review={
           state.permissionModeReview && {

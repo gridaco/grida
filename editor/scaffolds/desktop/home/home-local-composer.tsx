@@ -1,8 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useState, type RefObject } from "react";
-import { NATIVE_CHAT_MAX_ATTACHMENTS } from "@grida/desktop-bridge";
-import { toast } from "sonner";
 import type { ComposerCatalog } from "@/kits/composer";
 import type {
   AcpAgent,
@@ -11,9 +9,8 @@ import type {
 } from "@/lib/agent-chat/acp-contract";
 import type { ComposerDrafts } from "@/lib/agent-chat/composer-drafts";
 import type { Workspace } from "@/lib/desktop/bridge";
-import { AgentComposerLayout } from "../shared/agent-composer";
+import { LocalAgentComposer } from "../shared/agent-composer";
 import type { AgentComposerDraft } from "../shared/agent-composer-input";
-import { ContextMeter } from "../shared/context-meter";
 import {
   planAction,
   planMode,
@@ -42,10 +39,6 @@ export function useHomeAgents() {
     agents,
     bridge,
   };
-}
-
-export function explainLocalFiles() {
-  toast.info("Use + → Files or @ to add files from this project.");
 }
 
 type Options = {
@@ -177,21 +170,11 @@ export function HomeLocalComposer({
       JSON.stringify(editing.current?.readDraftDocument(draft)) === document;
     setPicking(true);
     try {
-      const paths = await bridge.pickFiles(workspaceId);
-      if (!current()) return;
-      const references = paths.map((path) => ({ kind: "file" as const, path }));
-      if (
-        paths.length &&
-        !editing.current?.appendWorkspaceMentions?.(references)
-      )
-        toast.error("Couldn’t add the selected files to this draft.");
-    } catch {
-      if (current())
-        toast.error(
-          "Choose up to " +
-            NATIVE_CHAT_MAX_ATTACHMENTS +
-            " available files in this project."
-        );
+      await LocalAgentComposer.pickFiles(
+        editing,
+        () => bridge.pickFiles(workspaceId),
+        current
+      );
     } finally {
       setPicking(false);
       if (editing.current?.readDraftDocument(draft) !== undefined)
@@ -202,7 +185,7 @@ export function HomeLocalComposer({
   return (
     <>
       {confirmation}
-      <AgentComposerLayout
+      <LocalAgentComposer
         autofocus
         draft={draft}
         draftRef={editing}
@@ -211,7 +194,7 @@ export function HomeLocalComposer({
         history={{ previous: () => [], retainSent: true, disabled: busy }}
         isStreaming={false}
         onStop={() => {}}
-        onAttachmentTransfer={explainLocalFiles}
+        onAttachmentTransfer={LocalAgentComposer.explainFiles}
         allowEmptySubmit
         emptySubmitLabel="Open workspace"
         awaitSubmission
@@ -247,7 +230,7 @@ export function HomeLocalComposer({
           },
           plan: plan
             ? { active: plan === "plan", disabled: busy, onChange: choosePlan }
-            : undefined,
+            : null,
         }}
         commandActions={
           plan
@@ -267,7 +250,7 @@ export function HomeLocalComposer({
           choosePlan(true);
           return true;
         }}
-        modelLeading={<ContextMeter usage={undefined} quota={view.quota} />}
+        meter={{ quota: view.quota }}
         modelPicker={
           <AcpModelPicker controller={controller} state={state} view={view} />
         }

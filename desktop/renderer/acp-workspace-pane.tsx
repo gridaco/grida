@@ -28,7 +28,19 @@ export function WorkspaceAgentPane(props: AgentPaneProps) {
     // Ordinary Desktop can still open native conversations in a project
     // where the local adapter or a second history writer is unavailable.
     if ("gridaLocalAgents" in window)
-      return <GridaAgentPane {...props} nativeOnly />;
+      return (
+        <div className="flex h-full min-h-0 flex-col">
+          {showMainChat && (
+            <p
+              role="status"
+              className="px-3 py-1 text-xs text-muted-foreground"
+            >
+              Only Grida is available. Retrying local chats…
+            </p>
+          )}
+          <GridaAgentPane {...props} className="min-h-0 flex-1" nativeOnly />
+        </div>
+      );
     return (
       <p role="alert" className="p-4 text-sm text-muted-foreground">
         Couldn’t open chat. Reopen the project if the folder has moved.
@@ -39,7 +51,11 @@ export function WorkspaceAgentPane(props: AgentPaneProps) {
     <ChatAgents value={host}>
       {local ? (
         showMainChat && (
-          <AcpChatPane bridge={bridge} bindController={bindController} />
+          <AcpChatPane
+            bridge={bridge}
+            workspace={props.workspace}
+            bindController={bindController}
+          />
         )
       ) : (
         <GridaAgentPane

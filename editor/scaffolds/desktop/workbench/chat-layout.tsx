@@ -7,18 +7,25 @@ import {
   ConversationScrollButton,
 } from "@app/ui/ai-elements/conversation";
 import { ComposerDropArea } from "@/kits/composer/composer-drop-area";
+import type { useChatDrops } from "./use-chat-drops";
 import layout from "./native-chat-layout.module.css";
 
-/** The swipe viewport owns the full pane. A runtime can opt in to chat-wide drops. */
+/** The swipe viewport and composer drop target both span the full pane. */
 export function ChatSurface({
   children,
+  drops,
   ...props
-}: Omit<ComponentProps<typeof ComposerDropArea>, "children" | "className"> & {
+}: Omit<
+  ComponentProps<typeof ComposerDropArea>,
+  "children" | "className" | "onTransfer" | "onReferenceDrop"
+> & {
+  drops: ReturnType<typeof useChatDrops>;
   children: ReactNode;
 }) {
   return (
     <ComposerDropArea
       {...props}
+      {...drops}
       data-chat-list-swipe-surface=""
       className={`flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground ${layout.chatListSwipeSurface}`}
     >

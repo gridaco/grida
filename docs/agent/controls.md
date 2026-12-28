@@ -297,6 +297,12 @@ is open. You can also reopen a closed project this way while Grida is still
 running. Approval requests can notify you when the project is out of focus.
 They show a generic message. Open the chat to review the request.
 
+If you choose **Stop**, queued messages stay on hold. A confirmed stop is
+quiet. If the reply finished first, it still appears as a completed turn.
+Claude and Codex show a reason when they decline a request or reach a limit.
+If the connection drops before the result arrives, check the project before
+trying again. Grida won’t automatically resend the message.
+
 The chat list updates while you work in another conversation. A reply
 stays unread while the window is in the background or the reply is off
 screen. View it in the focused chat to clear the indicator.

@@ -49,6 +49,12 @@ Stop, approvals and queued follow-ups belong to their original chat.
 Window-specific editor and browser access expires with the view. Quitting,
 signing out or forgetting the workspace ends the live session.
 
+For **Task input**, the Desktop development preview accepts project files
+and folders dropped on a docked chat with any agent. Claude and Codex use
+project paths. Grida also supports raw attachments. Local chats identify
+unavailable bundled commands or Grida tools and keep text input available.
+[Project files with local agents](./getting-started.md#use-project-files-with-claude-or-codex)
+
 **Background notifications** in the Desktop development preview cover
 Grida, Claude and Codex. Clicking a notification can switch agents or
 reopen the original workspace. A pop-out can return to its workspace

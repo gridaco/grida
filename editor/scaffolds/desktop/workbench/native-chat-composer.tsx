@@ -38,7 +38,6 @@ import type { WorkspaceArtifact } from "@/lib/desktop/workspace-artifact";
 import { AgentComposer } from "../shared/agent-composer";
 import type { AgentComposerDraft } from "../shared/agent-composer-input";
 import { AgentLibraryAttachmentPicker } from "../shared/agent-library-attachment-picker";
-import { ContextMeter } from "../shared/context-meter";
 import { useSkillMentions } from "../shared/use-skill-mentions";
 import { useWorkspaceFileMentions } from "../shared/use-workspace-file-mentions";
 import { NativeAttachmentCard } from "./native-attachment-card";
@@ -632,7 +631,7 @@ export function NativeChatComposerPane({
                       ),
                   onSelect: () => filePicker.current?.click(),
                 }
-              : undefined,
+              : null,
           image: state.imageInput
             ? {
                 disabled: queueEdit
@@ -642,13 +641,13 @@ export function NativeChatComposerPane({
                     !controller.canAttach("png"),
                 onSelect: () => pngPicker.current?.click(),
               }
-            : undefined,
+            : null,
           library: canPickLibrary
             ? {
                 disabled: !!homeInput || state.acting || state.goalIntent,
                 onSelect: () => setLibraryScope(state.scope),
               }
-            : undefined,
+            : null,
           goal: {
             active: !queueEdit && state.goalIntent,
             offered: !!bridge.startGoal && controller.offers("goals"),
@@ -664,7 +663,7 @@ export function NativeChatComposerPane({
               controller.selectOperatingRegime(active ? "plan" : "act"),
           },
         }}
-        modelLeading={<ContextMeter usage={contextUsage} />}
+        meter={{ usage: contextUsage }}
         model={{
           ...(!controller.fixedSession && {
             subscription: {

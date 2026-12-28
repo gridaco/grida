@@ -6,12 +6,6 @@ import { expect, it, vi } from "vitest";
 import { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
 import { NativeChatComposerPane } from "./native-chat-composer";
 
-vi.mock("../shared/agent-composer", () => ({
-  AgentComposer: ({ modelLeading }: { modelLeading?: ReactNode }) => (
-    <>{modelLeading}</>
-  ),
-}));
-
 vi.mock("@app/ui/components/popover", () => {
   const Container = ({ children }: { children?: ReactNode }) => <>{children}</>;
   return {

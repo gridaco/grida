@@ -1754,6 +1754,23 @@ it("orders interleaved work and copies just the settled Markdown answer", async 
   expect(dispatch).not.toHaveBeenCalled();
 });
 
+it("keeps a confirmed failure visible after tools recover", async () => {
+  const failure = "The agent declined this request.";
+  const integrationNotice = "This chat can’t use Grida tools.";
+  const { update } = setup({
+    messages: [request, { ...response, tools: [], text: "", failure }],
+    integrationNotice,
+  });
+  await expect.element(page.getByText(integrationNotice)).toBeVisible();
+  update({ integrationNotice: undefined });
+  await expect
+    .element(page.getByText(integrationNotice))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByText(failure)).toBeVisible();
+  await expect.element(page.getByText(/Failed after/)).toBeVisible();
+  await expect.element(input).toBeEnabled();
+});
+
 it("shows partial work on Stop, preserves old messages and separates a later request", async () => {
   const { container } = setup({
     messages: [

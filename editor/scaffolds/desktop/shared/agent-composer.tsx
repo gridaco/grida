@@ -1,6 +1,7 @@
 "use client";
 
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps, ReactNode, RefObject } from "react";
+import { NATIVE_CHAT_MAX_ATTACHMENTS } from "@grida/desktop-bridge";
 import {
   GoalIcon,
   ImageIcon,
@@ -10,11 +11,13 @@ import {
 } from "lucide-react";
 import {
   AgentComposerInput,
+  type AgentComposerDraft,
   type AgentComposerInputProps,
   type ComposerCommandAction,
 } from "./agent-composer-input";
 import { AgentComposerTools } from "./agent-composer-tools";
 import { ComposerVoice } from "./composer-voice";
+import { ContextMeter } from "./context-meter";
 import { NativeModelPicker } from "../workbench/native-chat-controls";
 import { ChatGptRecoveryNotice } from "./chatgpt-recovery-notice";
 import type { ComposerMenuAction } from "@/kits/composer";
@@ -22,14 +25,13 @@ import { getDesktopBridge } from "@/lib/desktop/bridge";
 import * as chatgptSubscription from "@/lib/desktop/chatgpt-subscription";
 import { toast } from "sonner";
 
-/** The Desktop composer; surfaces provide capabilities and submission, not UI variants. */
+/** Grida's commands, model selection and account recovery. */
 export function AgentComposer({
   actions,
-  commands = [],
+  commands,
   noticePlacement = "above",
   model,
   access,
-  modelLeading,
   intents = [],
   ...input
 }: AgentComposer.Props) {
@@ -81,7 +83,6 @@ export function AgentComposer({
         actions={actions}
         access={access}
         intents={intents}
-        modelLeading={modelLeading}
         modelPicker={
           <NativeModelPicker {...model} subscription={subscriptionFeedback} />
         }
@@ -91,23 +92,70 @@ export function AgentComposer({
   );
 }
 
-export function AgentComposerLayout({
+/** Local agents receive project paths. Raw attachments, library imports and
+ * Grida's goal loop have no equivalent in the local prompt contract. */
+export function LocalAgentComposer({
   actions,
-  access,
-  intents,
-  modelLeading,
-  modelPicker,
-  ...input
-}: Omit<
+  ...props
+}: Omit<LayoutProps, "actions"> & {
+  actions: Pick<AgentComposer.Actions, "files" | "plan">;
+}) {
+  return (
+    <AgentComposerLayout
+      {...props}
+      actions={{ ...actions, image: null, library: null, goal: null }}
+    />
+  );
+}
+
+export namespace LocalAgentComposer {
+  export function explainFiles() {
+    toast.info("Use + → Files or @ to add files from this project.");
+  }
+
+  /** The host checks ownership again after the system picker returns. */
+  export async function pickFiles(
+    draft: RefObject<AgentComposerDraft | null>,
+    pick: () => Promise<string[]>,
+    isCurrent: () => boolean
+  ) {
+    try {
+      const paths = await pick();
+      if (!isCurrent()) return;
+      const references = paths.map((path) => ({ kind: "file" as const, path }));
+      if (!paths.length) draft.current?.focus();
+      else if (!draft.current?.appendWorkspaceMentions?.(references))
+        toast.error("Couldn’t add the selected files to this draft.");
+    } catch {
+      if (!isCurrent()) return;
+      toast.error(
+        `Choose up to ${NATIVE_CHAT_MAX_ATTACHMENTS} available files in this project.`
+      );
+      draft.current?.focus();
+    }
+  }
+}
+
+type LayoutProps = Omit<
   AgentComposerInputProps,
   "toolbarStart" | "toolbarEnd" | "voiceDictation"
 > &
   Pick<
     AgentComposer.Props,
-    "actions" | "access" | "intents" | "modelLeading"
+    "actions" | "access" | "intents" | "meter" | "onAttachmentTransfer"
   > & {
     modelPicker: ReactNode;
-  }) {
+  };
+
+/** All Desktop surfaces enter here through their agent adapter. */
+function AgentComposerLayout({
+  actions,
+  access,
+  intents,
+  meter,
+  modelPicker,
+  ...input
+}: LayoutProps) {
   return (
     <AgentComposerInput
       {...input}
@@ -121,7 +169,7 @@ export function AgentComposerLayout({
       }
       toolbarEnd={
         <>
-          {modelLeading}
+          {meter && <ContextMeter {...meter} />}
           {modelPicker}
         </>
       }
@@ -134,48 +182,51 @@ function AgentComposerActions({
   access,
   intents = [],
 }: Pick<AgentComposer.Props, "actions" | "access" | "intents">) {
-  const menu: ComposerMenuAction[] = [];
-  if (actions.files)
-    menu.push({
-      id: "files",
+  const slots = {
+    files: actions.files && {
       title: "Files",
       icon: <PaperclipIcon />,
       ...actions.files,
-    });
-  if (actions.image)
-    menu.push({
-      id: "image",
+    },
+    image: actions.image && {
       title: "Image",
       icon: <ImageIcon />,
       ...actions.image,
-    });
-  if (actions.library)
-    menu.push({
-      id: "library",
+    },
+    library: actions.library && {
       title: "Library",
       icon: <LibraryIcon />,
       ...actions.library,
-    });
-  if (actions.goal && actions.goal.offered !== false)
-    menu.push({
-      id: "goal",
-      title: "Goal",
-      description: "Set a goal to keep pursuing",
-      icon: <GoalIcon />,
-      disabled: actions.goal.disabled || actions.goal.active,
-      onSelect: () => actions.goal?.onChange(true),
-    });
-  if (actions.plan && actions.plan.offered !== false)
-    menu.push({
-      id: "plan",
-      title: "Plan mode",
-      description: actions.plan.active
-        ? "Turn plan mode off"
-        : "Turn plan mode on",
-      icon: <ListChecksIcon />,
-      disabled: actions.plan.disabled,
-      onSelect: () => actions.plan?.onChange(!actions.plan.active),
-    });
+    },
+    goal:
+      actions.goal && actions.goal.offered !== false
+        ? {
+            title: "Goal",
+            description: "Set a goal to keep pursuing",
+            icon: <GoalIcon />,
+            disabled: actions.goal.disabled || actions.goal.active,
+            onSelect: () => actions.goal?.onChange(true),
+          }
+        : null,
+    plan:
+      actions.plan && actions.plan.offered !== false
+        ? {
+            title: "Plan mode",
+            description: actions.plan.active
+              ? "Turn plan mode off"
+              : "Turn plan mode on",
+            icon: <ListChecksIcon />,
+            disabled: actions.plan.disabled,
+            onSelect: () => actions.plan?.onChange(!actions.plan.active),
+          }
+        : null,
+  } satisfies Record<
+    keyof AgentComposer.Actions,
+    Omit<ComposerMenuAction, "id"> | null
+  >;
+  const menu = Object.entries(slots).flatMap(([id, action]) =>
+    action ? [{ id, ...action }] : []
+  );
 
   const chips: AgentComposerTools.Intent[] = [];
   if (actions.plan?.active)
@@ -232,12 +283,13 @@ export namespace AgentComposer {
     removeDisabled?: boolean;
     onChange(active: boolean): void;
   }>;
+  /** Every agent must supply each action or explicitly mark it unavailable. */
   export type Actions = Readonly<{
-    files?: Action;
-    image?: Action;
-    library?: Action;
-    plan?: Mode;
-    goal?: Mode;
+    files: Action | null;
+    image: Action | null;
+    library: Action | null;
+    plan: Mode | null;
+    goal: Mode | null;
   }>;
   export type Props = Omit<
     AgentComposerInputProps,
@@ -248,12 +300,15 @@ export namespace AgentComposer {
     | "voiceDictation"
   > & {
     actions: Actions;
-    commands?: readonly Command[];
+    commands: readonly Command[];
+    onAttachmentTransfer: NonNullable<
+      AgentComposerInputProps["onAttachmentTransfer"]
+    >;
     /** Keep the input anchored when a connection notice appears. */
     noticePlacement?: "above" | "below";
     model: ComponentProps<typeof NativeModelPicker>;
-    access?: AgentComposerTools.Props["access"];
-    modelLeading?: ReactNode;
+    access: AgentComposerTools.Props["access"];
+    meter: ComponentProps<typeof ContextMeter> | null;
     intents?: readonly AgentComposerTools.Intent[];
   };
 }

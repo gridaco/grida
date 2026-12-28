@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type RefObject,
 } from "react";
 import { CircleAlertIcon, ShieldQuestionIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -28,7 +29,13 @@ import type {
 import { AcpChatController } from "./acp-chat-controller";
 import { DisplayedReply, useDisplayedReplyTarget } from "./displayed-reply";
 import { PanelIsPresented } from "./workbench-panel-content";
+import type { Workspace } from "@/lib/desktop/bridge";
+import {
+  LocalAgentComposer,
+  type AgentComposer,
+} from "../shared/agent-composer";
 import type { AgentComposerDraft } from "../shared/agent-composer-input";
+import { useChatDrops } from "./use-chat-drops";
 import { EmptyChatAgent } from "./empty-chat-agent";
 import { AcpComposer } from "./acp-composer";
 import { ChatWindowTitle } from "./chat-window";
@@ -43,9 +50,12 @@ import {
 
 export function AcpChatPane({
   bridge,
+  workspace: project,
   bindController,
 }: {
   bridge: AcpBridge;
+  /** Only the workspace window has a filesystem bridge. */
+  workspace?: Pick<Workspace, "id" | "root">;
   bindController?: (chat: AcpChatController) => () => void;
 }) {
   const controller = useMemo(() => new AcpChatController(bridge), [bridge]);
@@ -108,6 +118,34 @@ export function AcpChatPane({
       ? index
       : undefined;
   const current = state.view ?? openingDraft;
+  const editing = useRef<AgentComposerDraft>(null);
+  const panelPresented = useContext(PanelIsPresented);
+  const inert = moving || !!host?.changing;
+  const { view } = state;
+  const drops = useChatDrops({
+    draft: editing,
+    controller,
+    scope: view ? view.agent + ":" + view.chatId : "",
+    queuedInput: view?.queue?.editing?.id,
+    available:
+      panelPresented &&
+      !inert &&
+      !!view &&
+      !AcpChatController.locksDraft(state),
+    workspaceId: project?.id,
+    workingDirectory: project?.root,
+    isCurrent: () => {
+      const latest = controller.read();
+      return (
+        !!view &&
+        latest.view?.chatId === view.chatId &&
+        latest.view.agent === view.agent &&
+        latest.view.queue?.editing?.id === view.queue?.editing?.id &&
+        !AcpChatController.locksDraft(latest)
+      );
+    },
+    attach: LocalAgentComposer.explainFiles,
+  });
   return (
     <TooltipProvider>
       {placement?.role === "chat" && (
@@ -118,7 +156,8 @@ export function AcpChatPane({
         />
       )}
       <ChatSurface
-        inert={moving || !!host?.changing}
+        inert={inert}
+        drops={drops}
         data-testid="acp-chat-pane"
         role="region"
         aria-label="Local agent chat"
@@ -128,6 +167,9 @@ export function AcpChatPane({
             controller={controller}
             state={state}
             current={current}
+            editing={editing}
+            panelPresented={panelPresented}
+            onAttachmentTransfer={drops.onTransfer}
             popOut={popOut}
           />
         ) : (
@@ -153,17 +195,27 @@ type ChatProps = {
   controller: AcpChatController;
   state: AcpChatController.Snapshot;
   current: AcpView | AcpIndex;
+  editing: RefObject<AgentComposerDraft | null>;
+  panelPresented: boolean;
+  onAttachmentTransfer: AgentComposer.Props["onAttachmentTransfer"];
   popOut?: ChatPopOut;
 };
 
-function Chat({ controller, state, current, popOut }: ChatProps) {
+function Chat({
+  controller,
+  state,
+  current,
+  popOut,
+  editing,
+  panelPresented,
+  onAttachmentTransfer,
+}: ChatProps) {
   const { dispatch } = controller;
   const host = useChatAgents();
   const { agent, chatId, agents } = current;
   const { view } = state;
   const status = view?.status;
   const active = agents.find((entry) => entry.agent === agent);
-  const editing = useRef<AgentComposerDraft>(null);
   const canNavigate = AcpChatController.canNavigate(state);
   const locked = !canNavigate || !view || AcpChatController.busy(view);
   const needsNewChat = status === "uncertain" && !state.error;
@@ -201,7 +253,6 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
 
   const transcript = useRef<AcpTranscriptHandle>(null);
   const pane = useRef<HTMLDivElement>(null);
-  const panelPresented = useContext(PanelIsPresented);
   const replyId = view?.readState?.replyId;
   const replyTarget = useDisplayedReplyTarget(chatId, replyId);
   const tracked = replyId
@@ -252,6 +303,7 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
       composer={
         view ? (
           <AcpComposer
+            onAttachmentTransfer={onAttachmentTransfer}
             key={chatId}
             editing={editing}
             controller={controller}
@@ -323,6 +375,11 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
                 </Button>
               )}
             </div>
+          )}
+          {!error && view.integrationNotice && (
+            <p role="status" className="px-2 text-xs text-muted-foreground">
+              {view.integrationNotice}
+            </p>
           )}
           {permission && (
             <AgentPromptCard
