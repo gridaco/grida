@@ -4013,6 +4013,13 @@ describe.skipIf(process.platform === "win32")("Native agent process", () => {
         update:{sessionUpdate:'user_message_chunk',messageId:'ask',content:{type:'resource_link',
           name:'clip.mov',uri:'file:///Users/someone/clip.mov',mimeType:'video/quicktime',size:9,
           _meta:{'co.grida/file-reference':{preview:{poster:'data:image/jpeg;base64,/9j/4AAQ',durationMs:12500,width:1920,height:1080}}}}}}});
+      for (const [name, mimeType] of [['clip #1.mp4','video/mp4'],['voice.webm','audio/webm'],['unknown.wav',undefined]]) {
+        const workspacePath = 'shots/' + name;
+        const uri = require('node:url').pathToFileURL(request.params.cwd + '/' + workspacePath).href;
+        send({method:'session/update',params:{sessionId:'chat',_meta:meta({}),
+          update:{sessionUpdate:'user_message_chunk',messageId:'ask',content:{type:'resource_link',
+            name,uri,mimeType,_meta:{'co.grida/file-reference':{workspacePath}}}}}});
+      }
       send({method:'session/update',params:{sessionId:'chat',_meta:meta({phase:'progress'}),
         update:{sessionUpdate:'agent_message_chunk',messageId:'work',content:{type:'text',text:'Reading.'}}}});
       send({method:'session/update',params:{sessionId:'chat',
@@ -4093,6 +4100,17 @@ describe.skipIf(process.platform === "win32")("Native agent process", () => {
                     height: 1080,
                   },
                 },
+                {
+                  name: "clip #1.mp4",
+                  mimeType: "video/mp4",
+                  workspacePath: "shots/clip #1.mp4",
+                },
+                {
+                  name: "voice.webm",
+                  mimeType: "audio/webm",
+                  workspacePath: "shots/voice.webm",
+                },
+                { name: "unknown.wav" },
               ],
             },
             {

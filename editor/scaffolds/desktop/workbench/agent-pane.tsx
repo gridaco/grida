@@ -13,7 +13,7 @@ import {
   workspaces,
   type Workspace,
 } from "@/lib/desktop/bridge";
-import { reply_images } from "@/kits/agent-chat/reply-images";
+import { reply_media } from "@/kits/agent-chat/reply-media";
 import type { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
 import type { SideChatPlacement } from "./side-chat-placement";
 import {
@@ -68,21 +68,21 @@ export type AgentPaneProps = {
 export function AgentPane(props: AgentPaneProps) {
   const host = useContext(WorkspaceChatHost);
   const { id, root } = props.workspace;
-  const resolveImage = useMemo(
+  const resolveMedia = useMemo(
     () =>
-      reply_images.workspaceResolver(root, (path) =>
+      reply_media.workspaceResolver(root, (path) =>
         workspaces.mediaUrl(id, path)
       ),
     [id, root]
   );
   return (
-    <reply_images.Workspace value={resolveImage}>
+    <reply_media.Workspace value={resolveMedia}>
       {!props.nativeOnly && host ? (
         <host.Pane key={id} {...props} />
       ) : (
         <GridaAgentPane {...props} />
       )}
-    </reply_images.Workspace>
+    </reply_media.Workspace>
   );
 }
 

@@ -10,7 +10,7 @@ import { ChatAgents } from "@/scaffolds/desktop/workbench/chat-agents";
 import { useDetachedAgents } from "@/scaffolds/desktop/workbench/use-workspace-agents";
 import type { AcpBridge, ChatNavigation } from "../src/acp-contract";
 import { AcpVideoInput } from "./acp-video-input";
-import { reply_images } from "@/kits/agent-chat/reply-images";
+import { reply_media } from "@/kits/agent-chat/reply-media";
 import { workspaceMediaUrl } from "../src/bridge/workspace-media";
 import { DesktopReplyImages } from "./reply-images";
 
@@ -33,8 +33,8 @@ export function renderLocalChatWindow() {
   // The dedicated preload admits a single workspace ID. Resolve relative
   // images without giving the pop-out the project root or a filesystem bridge.
   const id = new URL(location.href).searchParams.get("id");
-  const resolveImage = id
-    ? reply_images.workspaceResolver("", (path) => workspaceMediaUrl(id, path))
+  const resolveMedia = id
+    ? reply_media.workspaceResolver("", (path) => workspaceMediaUrl(id, path))
     : undefined;
   createRoot(root).render(
     <ThemeProvider disableTransitionOnChange={false}>
@@ -44,12 +44,12 @@ export function renderLocalChatWindow() {
         >
           <DetachedAgents>
             <DesktopReplyImages>
-              <reply_images.Workspace value={resolveImage}>
+              <reply_media.Workspace value={resolveMedia}>
                 <AcpChatPane
                   bridge={bridge}
                   bindController={AcpVideoInput.popup(bridge)}
                 />
-              </reply_images.Workspace>
+              </reply_media.Workspace>
             </DesktopReplyImages>
           </DetachedAgents>
         </ComposerVoiceHostContext>

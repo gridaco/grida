@@ -1,10 +1,19 @@
 # `@/kits/audio-player`
 
 For Grida feature authors who need single-track playback, this kit is a
-drop-in player for one audio source. It owns playback, seeking, volume,
-metadata loading, object URL cleanup, and either a neutral artwork placeholder
-or an audio-derived waveform. It has no model, storage, route, or desktop
+drop-in player for one audio source. It owns playback, speed, seeking, volume,
+metadata loading and object URL cleanup. Its compact, artwork and waveform
+layouts share the same controls. It has no model, storage, route, or desktop
 dependency.
+
+Use `visualization="compact"` in paragraphs, narrow panes and chat replies.
+It uses a seek slider, requests media metadata and skips waveform decoding.
+The controls and title are siblings, so the player can sit next to a link.
+When a host needs the title to carry a file URL for a native context menu,
+pass a trusted `titleHref` and optionally `onTitleClick` to open the file.
+The player suppresses browser navigation and dragging on that title.
+Try the three layouts at viewer and sidebar widths in
+[the gallery](/ui/components/audio-player).
 
 The source may be a browser-loadable URL or a `Blob`/`File`. Product-specific
 metadata and side effects stay with the consumer:
@@ -32,7 +41,8 @@ import { AudioPlayer } from "@/kits/audio-player";
 Pass `artwork={{ src, alt }}` when real artwork is available. Without it, the
 kit renders a deliberate, platform-neutral music placeholder.
 `active={false}` pauses audio and disables the play control without discarding
-the current position.
+the current position. A file inspector can use `onDurationChange` to show the
+loaded duration in seconds or clear it on error.
 
 For short voice or sound-effect clips, select the waveform visualization:
 

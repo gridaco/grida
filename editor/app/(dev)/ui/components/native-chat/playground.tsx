@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { reply_images } from "@/kits/agent-chat/reply-images";
+import { reply_media } from "@/kits/agent-chat/reply-media";
 import { DesktopComposerDemo } from "../composer/desktop-demo";
 import { DesktopConversationFixtures } from "../composer/desktop-conversation-fixtures";
 import { ComposerDemoVoice } from "../composer/demo-voice";
@@ -19,6 +19,16 @@ const scenarios = [
   { id: "queue", label: "Message queue", example: "text", queued: true },
   { id: "attachments", label: "Attachments", example: "attachments" },
   { id: "file-mentions", label: "File mentions", example: "file-mentions" },
+  {
+    id: "inline-workspace-audio",
+    label: "Inline audio",
+    example: "inline-workspace-audio",
+  },
+  {
+    id: "inline-workspace-video",
+    label: "Inline video",
+    example: "inline-workspace-video",
+  },
   {
     id: "inline-workspace-images",
     label: "Inline images",
@@ -59,12 +69,18 @@ const scenarios = [
   { id: "reconnect", label: "Reconnection", example: "reconnect" },
 ] satisfies Scenario[];
 
-const demoWorkspaceImages = reply_images.workspaceResolver(
+const demoWorkspaceMedia = reply_media.workspaceResolver(
   "/Gallery project",
-  (path) =>
-    path === DesktopConversationFixtures.workspaceImagePath
-      ? "/www/2026-10/wind-garden-repaint/preview.webp"
-      : undefined
+  (path) => {
+    switch (path) {
+      case DesktopConversationFixtures.workspaceImagePath:
+        return "/www/2026-10/wind-garden-repaint/preview.webp";
+      case DesktopConversationFixtures.workspaceVideoPath:
+        return "/dummy/video/mp4/mp4-30s-5mb.mp4";
+      case DesktopConversationFixtures.workspaceAudioPath:
+        return "/dummy/audio/mp3/mp3-40s-700kb.mp3";
+    }
+  }
 );
 
 export function NativeChatPlayground({
@@ -100,14 +116,14 @@ export function NativeChatPlayground({
         </select>
       </label>
       <ComposerDemoVoice>
-        <reply_images.Workspace value={demoWorkspaceImages}>
+        <reply_media.Workspace value={demoWorkspaceMedia}>
           <DesktopComposerDemo
             key={scenario.id}
             scenario={scenario.example}
             queued={scenario.queued}
             showcase
           />
-        </reply_images.Workspace>
+        </reply_media.Workspace>
       </ComposerDemoVoice>
     </div>
   );

@@ -2,13 +2,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ChatMessageView } from "./message";
 import { DesktopImagePolicy } from "@/lib/desktop/image-policy";
-import { reply_images, ReplyImageSourceProvider } from "./reply-images";
+import { native_message_parts } from "@/lib/agent-chat/native-message-parts";
+import { reply_media, ReplyImageSourceProvider } from "./reply-media";
 
 const ROOT = "/Users/me/Grida Projects";
 const CONTACT_SHEET = "Event Poster Kit.canvas/previews/contact-sheet.png";
 const REFERENCE = encodeURI(CONTACT_SHEET);
 const MEDIA_URL = `grida-workspace://workspace/current/${REFERENCE}`;
-type Resolve = ReturnType<typeof reply_images.workspaceResolver>;
+type Resolve = ReturnType<typeof reply_media.workspaceResolver>;
 
 function render(
   text: string,
@@ -17,11 +18,11 @@ function render(
   sources?: readonly string[]
 ) {
   const message = (
-    <reply_images.Workspace value={resolve}>
+    <reply_media.Workspace value={resolve}>
       <ChatMessageView
         message={{ id: "reply", role, parts: [{ type: "text", text }] }}
       />
-    </reply_images.Workspace>
+    </reply_media.Workspace>
   );
   return renderToStaticMarkup(
     sources ? (
@@ -38,7 +39,7 @@ describe("workspace reply images", () => {
   it("preserves the transcript table scroller and Copy with image resolution enabled", () => {
     const html = render(
       "| Slide | Status |\n| --- | --- |\n| Intro | Ready |",
-      reply_images.workspaceResolver(ROOT, () => MEDIA_URL)
+      reply_media.workspaceResolver(ROOT, () => MEDIA_URL)
     );
 
     expect(html).toContain('data-transcript-table-viewport=""');
@@ -56,7 +57,7 @@ describe("workspace reply images", () => {
     const mediaUrl = vi.fn<Resolve>(() => MEDIA_URL);
     const html = render(
       `![Event posters](${reference})`,
-      reply_images.workspaceResolver(ROOT, mediaUrl)
+      reply_media.workspaceResolver(ROOT, mediaUrl)
     );
 
     expect(mediaUrl).toHaveBeenCalledWith(CONTACT_SHEET);
@@ -79,7 +80,7 @@ describe("workspace reply images", () => {
     const mediaUrl = vi.fn<Resolve>();
     const html = render(
       `![Poster](${reference})`,
-      reply_images.workspaceResolver(ROOT, mediaUrl)
+      reply_media.workspaceResolver(ROOT, mediaUrl)
     );
 
     expect(mediaUrl).not.toHaveBeenCalled();
@@ -91,7 +92,7 @@ describe("workspace reply images", () => {
     const mediaUrl = vi.fn<Resolve>();
     const html = render(
       `![Other workspace](grida-workspace://workspace/other/cover.png)`,
-      reply_images.workspaceResolver(ROOT, mediaUrl)
+      reply_media.workspaceResolver(ROOT, mediaUrl)
     );
 
     expect(mediaUrl).not.toHaveBeenCalled();
@@ -101,7 +102,7 @@ describe("workspace reply images", () => {
   it("keeps rendering the reply when raw image markup contains malformed Unicode", () => {
     const html = render(
       '<img src="poster\uD800.png" alt="Poster">',
-      reply_images.workspaceResolver(ROOT, () => undefined)
+      reply_media.workspaceResolver(ROOT, () => undefined)
     );
     expect(html).toContain("Image unavailable: Poster");
   });
@@ -109,7 +110,7 @@ describe("workspace reply images", () => {
   it("keeps the enclosing link as the action for a linked image", () => {
     const html = render(
       `[![Poster](${REFERENCE})](https://example.com/)`,
-      reply_images.workspaceResolver(ROOT, () => MEDIA_URL)
+      reply_media.workspaceResolver(ROOT, () => MEDIA_URL)
     );
     expect(html).toMatch(/<a [^>]*href="https:\/\/example\.com\/"/);
     expect(html).toContain(`<img src="${MEDIA_URL}" alt="Poster"`);
@@ -124,6 +125,95 @@ describe("workspace reply images", () => {
     resolve.mockClear();
     render(markdown, resolve, "user");
     expect(resolve).not.toHaveBeenCalled();
+  });
+});
+
+describe("playable workspace media", () => {
+  const url = (path: string) =>
+    "grida-workspace://workspace/current/" + encodeURI(path);
+  const resolve = reply_media.workspaceResolver(ROOT, url);
+
+  it("keeps prose and renders a clip once below its paragraph, even without a file opener", () => {
+    const html = render(
+      "[First](./A%20clip.mp4) and [second](./A%20clip.mp4) are the same clip.",
+      reply_media.workspaceResolver("", url)
+    );
+    expect(html.match(/<video\b/g)).toHaveLength(1);
+    expect(html).toContain(
+      'src="grida-workspace://workspace/current/A%20clip.mp4"'
+    );
+    expect(html.indexOf("same clip.")).toBeLessThan(html.indexOf("<video"));
+    expect(html).toContain('aria-label="Fullscreen"');
+  });
+
+  it("plays image-style embeds and audio links with shared controls", () => {
+    const html = render(
+      "![Draft](./film.WebM)\n\n[Mix](./audio/take.wav)",
+      resolve
+    );
+    expect(html).toContain('aria-label="Draft"');
+    expect(html).toContain("<video");
+    expect(html).toContain("<audio");
+    expect(html).toContain('aria-label="Track position"');
+    expect(html).toContain(
+      'href="grida-workspace://workspace/current/audio/take.wav"'
+    );
+  });
+
+  it("keeps web links, code, arbitrary user links and outside paths out of players", () => {
+    const mediaUrl = vi.fn<typeof url>(url);
+    const local = reply_media.workspaceResolver(ROOT, mediaUrl);
+    const html = render(
+      [
+        "[Web](https://example.org/song.mp3)",
+        "`[Example](./film.mp4)`",
+        "[Blocked](%2e%2e/a.mov)",
+        `[Foreign](file://elsewhere${encodeURI(ROOT)}/mix.mp3)`,
+        `[Traversal](file://${encodeURI(ROOT)}/bad/%2e%2e/film.mp4)`,
+        "![Gone](file:///outside.mp4)",
+      ].join("\n\n"),
+      local
+    );
+    expect(html).not.toMatch(/<(video|audio)\b/);
+    expect(html).toContain("Video unavailable: Gone");
+    expect(render("[User](./clip.mp4)", local, "user")).not.toContain("<video");
+    expect(mediaUrl).not.toHaveBeenCalled();
+  });
+
+  it("previews file mentions and verified references, preserving literal escapes and unknown files", () => {
+    const mediaUrl = vi.fn<typeof url>(url);
+    const html = renderToStaticMarkup(
+      <reply_media.Workspace
+        value={reply_media.workspaceResolver(ROOT, mediaUrl)}
+      >
+        <ChatMessageView
+          message={{
+            id: "sent",
+            role: "user",
+            parts: native_message_parts.of({
+              messageId: "sent",
+              role: "user",
+              text: '[clip.mp4](<./exports/clip.mp4> "Workspace file")',
+              attachments: [
+                {
+                  name: "%20.webm",
+                  mimeType: "audio/webm",
+                  workspacePath: "mix/%20.webm",
+                },
+                { name: "outside.mov", mimeType: "video/quicktime" },
+              ],
+            }),
+          }}
+        />
+      </reply_media.Workspace>
+    );
+    expect(mediaUrl.mock.calls).toEqual([
+      ["mix/%20.webm"],
+      ["exports/clip.mp4"],
+    ]);
+    expect(html).toContain("<audio");
+    expect(html).toContain("<video");
+    expect(html).toContain("outside.mov");
   });
 });
 

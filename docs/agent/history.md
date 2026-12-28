@@ -82,8 +82,8 @@ they load above as you go, without moving what you are reading. Reading
 earlier messages leaves ongoing work running, and new replies arrive at the
 bottom. Attachments appear outside the message's text bubble. A supported
 image shows just the image, without a card frame or caption; other files keep
-individual cards. Supported images and retained video poster frames offer a
-preview after you reopen the chat. An older Desktop build without retained
+individual cards. When you reopen the chat, project audio and video players
+read the current file. Retained images and video posters show the saved preview. An older Desktop build without retained
 image support keeps the file card. An unavailable retained image shows an
 unavailable notice.
 [Inspect attachments](./results.md#inspect-an-attachment)

@@ -40,6 +40,6 @@ export namespace FilmChatContext {
 
   export function firstRequestGuidance(entry?: string): string | undefined {
     if (!entry) return;
-    return `The active Nothing project entry is ${JSON.stringify(entry)} relative to the workspace root.`;
+    return `The active Nothing project entry is ${JSON.stringify(entry)} relative to the workspace root. When sharing a video or audio export, include a Markdown link using its workspace-relative path.`;
   }
 }

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ReplyImageSourceProvider } from "@/kits/agent-chat/reply-images";
+import { ReplyImageSourceProvider } from "@/kits/agent-chat/reply-media";
 import { DesktopImagePolicy } from "@/lib/desktop/image-policy";
 
 const sources = DesktopImagePolicy.sources([

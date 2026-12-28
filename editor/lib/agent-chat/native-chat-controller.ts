@@ -4247,7 +4247,7 @@ export class NativeChatController {
       const mimeType =
         resource.kind === "directory"
           ? DIRECTORY_MIME_TYPE
-          : file.type || undefined;
+          : video_attachment.mediaType(file);
       const preview =
         resource.kind === "file"
           ? video_attachment.isVideo(file)

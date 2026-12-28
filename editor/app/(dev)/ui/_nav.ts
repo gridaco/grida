@@ -15,6 +15,8 @@ export const uiNavGroups: NavGroup[] = [
       { name: "Composer", href: "/ui/components/composer" },
       { name: "Transcript gallery", href: "/ui/components/transcript" },
       { name: "Native Chat", href: "/ui/components/native-chat" },
+      { name: "Video Player", href: "/ui/components/video-player" },
+      { name: "Audio Player", href: "/ui/components/audio-player" },
       { name: "Workspace Tabs", href: "/ui/components/workspace-tabs" },
       { name: "Rich Text Editor", href: "/ui/components/rich-text-editor" },
       { name: "Code Editor (CodeMirror)", href: "/ui/components/codemirror" },

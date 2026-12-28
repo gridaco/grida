@@ -1224,8 +1224,10 @@ actions.
   The [development app](desktop/scripts/acp-electron.ts) keeps Voice settings
   in its own profile. It binds each window to its exact top-level document.
   The [microphone policy](desktop/src/main/voice-microphone.ts) permits
-  audio capture only for a configured composer. Other permission requests
-  remain denied. The detached [composer bridge](desktop/src/bridge/composer-voice.ts)
+  audio capture only for a configured composer. The development session
+  permits fullscreen only for an admitted workspace main frame. Automatic
+  fullscreen and other permission requests remain denied.
+  The detached [composer bridge](desktop/src/bridge/composer-voice.ts)
   can read and subscribe to secret-free settings, request transcription and
   cancel its own upload. It can also open Voice settings. Only the separate
   settings window can change the key or preferences. The local agent receives
@@ -1574,7 +1576,11 @@ actions.
   The renderer passes only the person's dropped, pasted or picked `File`; the
   [preload request owner](desktop/src/bridge/file-reference-request.ts)
   resolves its path with `webUtils.getPathForFile` and refuses a page-built
-  File or a page-supplied path, so the path never crosses into the renderer.
+  File or a page-supplied path. Absolute source paths and reference URIs stay
+  on the host. For a recorded project audio or video reference, Main can
+  project a bounded workspace-relative path when the file name and URI
+  match that path under the chat's working directory. The window's workspace
+  media protocol independently checks registration and containment on read.
   [Main](desktop/src/main/native-file-reference.ts) resolves it again to a
   canonical regular file or directory, derives its type and reads only its
   metadata. It refuses special files and any overlap with Grida's
@@ -2743,7 +2749,7 @@ Today:
 - [Library byte locations](editor/lib/library/storage.ts) and [their tests](editor/lib/library/storage.test.ts) — explicit provider selection and validated first-party image origin used by the CSP's Library `img-src` carve-out. They add no connection or provider authority.
 - [editor/lib/desktop/bridge.ts](editor/lib/desktop/bridge.ts) — typed client of `window.grida` + SSR-safe presence detector (`useDesktopBridge`).
 - [desktop/src/main/host-apps.ts](desktop/src/main/host-apps.ts) — private desktop UX registry for “Open in…” app detection/opening.
-- [Workspace image menu](desktop/src/main/window-context-menu.ts) — Main copies the displayed image at the click position. Reveal requires a canonical media URL for the active workspace and rechecks it through the window's media protocol before calling the file manager. No renderer-supplied absolute path or new bridge capability.
+- [Workspace media menu](desktop/src/main/window-context-menu.ts) — Main copies the displayed image at the click position. Revealing an image, video or audio file requires a canonical media URL for the active workspace, optionally with the viewer’s numeric revision. The custom audio player’s track link must also have a supported audio extension. Main rechecks the file through the window’s media protocol before calling the file manager. No renderer-supplied absolute path or new bridge capability.
 - [desktop/src/main/workspace-files.ts](desktop/src/main/workspace-files.ts) — move-to-trash for a workspace entry (file or folder); re-validates that `relPath` resolves inside the workspace root, and isn't the root itself, before `shell.trashItem`.
 - [desktop/src/main/terminal-host.ts](desktop/src/main/terminal-host.ts) — human-terminal PTY host: workspace-id-resolved cwd, per-WebContents terminal ownership, per-window PTY cap, kill-on-close; the unsandboxed-by-design surface described under "Human terminal" above.
 - [editor/scaffolds/desktop/workbench/terminal-pane.tsx](editor/scaffolds/desktop/workbench/terminal-pane.tsx) — xterm.js view over the `terminal` bridge namespace; renderer side of the human terminal.

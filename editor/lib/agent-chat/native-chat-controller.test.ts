@@ -10633,7 +10633,7 @@ it("shows a dropped .mov as a video card with its poster frame and duration", as
   }
 });
 
-it("keeps the video card when the chat is reopened", async () => {
+it("keeps video posters and offers audio or video playback for project references after reopening", async () => {
   const { controller, transcripts } = referenceFixture();
   try {
     const preview = {
@@ -10649,6 +10649,18 @@ it("keeps the video card when the chat is reopened", async () => {
         text: "Cut the first two seconds.",
         attachments: [
           { name: "clip.mov", mimeType: "video/quicktime", size: 9, preview },
+          {
+            name: "clip.mov",
+            mimeType: "video/quicktime",
+            size: 9,
+            preview,
+            workspacePath: "cuts/clip.mov",
+          },
+          {
+            name: "voice.webm",
+            mimeType: "audio/webm",
+            workspacePath: "audio/voice.webm",
+          },
         ],
       },
     ]);
@@ -10659,6 +10671,18 @@ it("keeps the video card when the chat is reopened", async () => {
       data: {
         files: [
           { name: "clip.mov", poster: POSTER, caption: "0:13 · 1920×1080" },
+          {
+            name: "clip.mov",
+            poster: POSTER,
+            caption: "0:13 · 1920×1080",
+            mimeType: "video/quicktime",
+            workspacePath: "cuts/clip.mov",
+          },
+          {
+            name: "voice.webm",
+            mimeType: "audio/webm",
+            workspacePath: "audio/voice.webm",
+          },
         ],
       },
     });

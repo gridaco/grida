@@ -3839,6 +3839,7 @@ export class NativeAgentChat {
         ) {
           orderedCapture = capture;
           captureTranscriptUpdate(capture, update, metadata, attribution, {
+            cwd: this.cwd,
             order: this.process.acceptsActivityOrder,
             displayParts: this.process.acceptsMessageContext,
             previews: this.previewProjection(sessionId),
@@ -4297,6 +4298,7 @@ export class TranscriptOutline {
 /** Decode a bounded display page from the providerless, request-correlated replay. */
 export class RetainedTranscriptReplay {
   readonly requestId = randomUUID();
+  private cwd?: string;
   private readonly capture: TranscriptCapture = {
     messages: new Map(),
     bytes: 0,
@@ -4325,11 +4327,12 @@ export class RetainedTranscriptReplay {
       object(notification.update),
       metadata,
       object(metadata[TRANSCRIPT_WINDOW]),
-      { order: false, displayParts: false }
+      { order: false, displayParts: false, cwd: this.cwd }
     );
   }
 
   request(cwd: string, before?: string) {
+    this.cwd = cwd;
     return {
       cwd,
       sessionId: this.sessionId,
@@ -4388,6 +4391,7 @@ function captureTranscriptUpdate(
   metadata: Record<string, unknown> | undefined,
   attribution: Record<string, unknown> | undefined,
   options: {
+    cwd?: string;
     order: boolean;
     displayParts: boolean;
     previews?: PreviewProjection;
@@ -4440,7 +4444,7 @@ function captureTranscriptUpdate(
   }
   if (content.type === "resource_link" && role === "user") {
     const messageId = identity(update.messageId);
-    const entry = attachment(content);
+    const entry = attachment(content, options.cwd);
     const order = NativeActivityOrder.notification(
       metadata,
       attribution,
@@ -4657,8 +4661,10 @@ function captureAttachment(
   delete kept.activityOrder;
   delete kept.activityOrderIncomplete;
   const recorded = previous?.attachments ?? [];
-  // A reference's poster frame counts toward the transcript like text.
-  capture.bytes += entry.preview?.poster?.length ?? 0;
+  // A reference's display metadata counts toward the transcript like text.
+  capture.bytes +=
+    (entry.preview?.poster?.length ?? 0) +
+    Buffer.byteLength(entry.workspacePath ?? "");
   if (
     capture.bytes > MAX_TRANSCRIPT_BYTES ||
     recorded.length >= MAX_MESSAGE_ATTACHMENTS ||
@@ -4682,7 +4688,8 @@ function captureAttachment(
 
 /** Validate one attachment link. Its URI names a host-held asset and is not kept. */
 function attachment(
-  content: Record<string, unknown>
+  content: Record<string, unknown>,
+  cwd?: string
 ): NativeChatMessageAttachment {
   const { name, mimeType, size, _meta } = content;
   if (
@@ -4698,8 +4705,13 @@ function attachment(
   // A reference's preview is shown again after reopening; a malformed one is
   // dropped rather than failing the transcript.
   const preview = NativeFileReference.replayedPreview(_meta);
+  const workspacePath =
+    cwd && typeof mimeType === "string" && /^(?:audio|video)\//.test(mimeType)
+      ? NativeFileReference.replayedMediaPath(cwd, name, content.uri, _meta)
+      : undefined;
   return Object.freeze({
     name,
+    ...(workspacePath && { workspacePath }),
     ...(typeof mimeType === "string" && { mimeType }),
     ...(size !== undefined && size !== null && { size: revision(size) }),
     ...(preview && { preview }),

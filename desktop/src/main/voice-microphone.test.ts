@@ -28,7 +28,11 @@ function policy(allowOtherPermissions?: boolean) {
     } as unknown as WebContents;
     const details = { requestingUrl: url, isMainFrame: true };
     function ask(
-      permission: "media" | "notifications",
+      permission:
+        | "media"
+        | "notifications"
+        | "fullscreen"
+        | "automatic-fullscreen",
       extra: Partial<Electron.MediaAccessPermissionRequest>
     ) {
       const reply = vi.fn<(allow: boolean) => void>();
@@ -52,6 +56,14 @@ function policy(allowOtherPermissions?: boolean) {
       canCheckNotifications: () =>
         check(sender, "notifications", origin, details),
       canRequestNotifications: () => ask("notifications", {}),
+      fullscreen: (
+        extra: Partial<Electron.PermissionRequest> = {},
+        source = origin
+      ) => ({
+        check: check(sender, "fullscreen", source, { ...details, ...extra }),
+        request: ask("fullscreen", extra),
+      }),
+      canRequestAutomaticFullscreen: () => ask("automatic-fullscreen", {}),
     };
   }
   return {
@@ -125,5 +137,30 @@ describe("Desktop microphone policy", () => {
     const ordinary = policy().frame("/desktop/workspace");
     expect(ordinary.canCheckNotifications()).toBe(true);
     expect(ordinary.canRequestNotifications()).toBe(true);
+    expect(ordinary.fullscreen()).toEqual({ check: true, request: true });
+  });
+
+  it("allows fullscreen in the restricted session only for an admitted workspace main frame", () => {
+    const { frame, admitted } = policy(false);
+    const main = frame("/desktop/workspace?id=0123456789abcdef");
+    const settings = frame("/desktop/settings");
+    const denied = { check: false, request: false };
+    expect(main.fullscreen()).toEqual(denied);
+    admitted.add(main.sender);
+    admitted.add(settings.sender);
+    expect(main.fullscreen()).toEqual({ check: true, request: true });
+    expect(main.canRequestAutomaticFullscreen()).toBe(false);
+    expect(main.canRecord()).toBe(false);
+    expect(settings.fullscreen()).toEqual(denied);
+    expect(main.fullscreen({ isMainFrame: false })).toEqual(denied);
+    expect(
+      main.fullscreen({ requestingUrl: origin + "/desktop/settings" })
+    ).toEqual(denied);
+    expect(
+      main.fullscreen({
+        requestingUrl: "https://example.org/desktop/workspace",
+      })
+    ).toEqual(denied);
+    expect(main.fullscreen({}, "grida-app://other").check).toBe(false);
   });
 });

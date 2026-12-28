@@ -39,11 +39,16 @@ messages.map((m, i) => (
   description, and product label. The domain and **Open** action are available
   immediately. Inline links use the favicon from the shared page snapshot
   when available. A surface can omit the service to render ordinary links.
-  Desktop supplies the workspace image resolver before choosing the chat
+  Desktop supplies the workspace media resolver before choosing the chat
   agent. Relative raster paths display inline and open fullscreen, including
   in Videos and pop-outs. In-workspace file URLs require a known project root.
   Unavailable files retain their alt text. Each image is a live reference to the
   workspace, so reopening a chat loads the current file.
+  Project audio and video links keep their file action and add a player below
+  the paragraph. Explicit media embeds render in place. The same players
+  handle project file mentions and verified attachment paths. Remote links,
+  shell output and ordinary user text don't cause media loads. Retained tool
+  videos use the video kit with their existing preview handle and URL lifetime.
   Desktop also supplies the web sources from its image policy. Images from
   those sources can display inline. Other web images show their alt text and
   an **Open image** link without loading the image in the transcript.
@@ -58,8 +63,9 @@ messages.map((m, i) => (
   it leaves view.
 - **User attachments** → a separate row outside the text bubble. Raster images
   show only a natural-aspect, bounded thumbnail that opens fullscreen; their
-  filename stays in accessible and download metadata. Videos, ordinary files
-  and folders keep individual named cards. A folder carries no access grant or
+  filename stays in accessible and download metadata. Project clips and tracks
+  can play inline. A video with no verified project path keeps its saved poster.
+  Other files and folders keep named cards. A folder carries no access grant or
   invented content size. Missing image previews keep a named fallback.
 - **Workflow references** → numbered links to the selected public showcases,
   presented above the user bubble with their thumbnails when available.

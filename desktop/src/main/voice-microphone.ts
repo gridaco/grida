@@ -1,4 +1,4 @@
-// GRIDA-SEC-004 — app microphone permission stays inside the admitted renderer.
+// GRIDA-SEC-004 — Main mediates microphone and workspace fullscreen access.
 import type { Session, WebContents } from "electron";
 import { ipc_admission } from "./ipc-admission";
 import { ipc_sender } from "./ipc-sender";
@@ -14,7 +14,7 @@ export function installVoiceMicrophonePolicy({
   editorOrigin: string;
   admitted(sender: WebContents): boolean;
   ready(): boolean;
-  /** A dedicated renderer can keep its existing deny policy for non-media requests. */
+  /** A dedicated renderer can deny other permissions except workspace fullscreen. */
   allowOtherPermissions?: boolean;
 }) {
   function admittedPath(
@@ -36,8 +36,27 @@ export function installVoiceMicrophonePolicy({
     return pathname;
   }
 
+  function allowNonMedia(
+    sender: WebContents | null,
+    permission: string,
+    details: { isMainFrame: boolean; requestingUrl?: string },
+    origin?: string
+  ) {
+    // Explicit player fullscreen is independent of microphone configuration.
+    // The restricted session still denies automatic-fullscreen.
+    return (
+      allowOtherPermissions ||
+      (permission === "fullscreen" &&
+        (origin === undefined ||
+          ipc_sender.isSameOrigin(origin, editorOrigin)) &&
+        admittedPath(sender, details.isMainFrame, details.requestingUrl) ===
+          "/desktop/workspace")
+    );
+  }
+
   session.setPermissionCheckHandler((sender, permission, origin, details) => {
-    if (permission !== "media") return allowOtherPermissions;
+    if (permission !== "media")
+      return allowNonMedia(sender, permission, details, origin);
     if (
       details.mediaType !== "audio" ||
       !ipc_sender.isSameOrigin(origin, editorOrigin)
@@ -55,7 +74,8 @@ export function installVoiceMicrophonePolicy({
   });
 
   session.setPermissionRequestHandler((sender, permission, reply, details) => {
-    if (permission !== "media") return reply(allowOtherPermissions);
+    if (permission !== "media")
+      return reply(allowNonMedia(sender, permission, details));
     const pathname = admittedPath(
       sender,
       details.isMainFrame,

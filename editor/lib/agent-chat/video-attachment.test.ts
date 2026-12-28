@@ -92,6 +92,12 @@ describe("video_attachment.isVideo", () => {
     expect(
       video_attachment.isVideo({ name: "image.png", type: "image/png" })
     ).toBe(false);
+    expect(video_attachment.mediaType({ name: "mix.WAV", type: "" })).toBe(
+      "audio/wav"
+    );
+    expect(
+      video_attachment.mediaType({ name: "mix.webm", type: "audio/webm" })
+    ).toBe("audio/webm");
     expect(video_attachment.mediaType({ name: "clip.MOV", type: "" })).toBe(
       "video/quicktime"
     );

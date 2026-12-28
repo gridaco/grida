@@ -35,6 +35,7 @@ import type { DesktopFxViewer } from "@grida/desktop-bridge";
 import { type BundledLanguage, codeToHtml } from "shiki";
 import { cn } from "@app/ui/lib/utils";
 import { ZoomableImage } from "@/components/zoomable-image";
+import { VideoPlayer } from "@/kits/video-player";
 import { workspaces as workspacesNs } from "@/lib/desktop/bridge";
 import { useWorkspaceFileRevision } from "./workspace-changes";
 import { WorkspaceFileRevision } from "./workspace-file-revision";
@@ -324,7 +325,13 @@ function StreamedVideo({ src, active }: { src: string; active: boolean }) {
   if (errored) return <ErrorState message="Couldn't load this file." />;
   return (
     <MediaContainer>
-      <VideoElement src={src} active={active} onError={onError} />
+      <VideoPlayer
+        src={src}
+        label="Workspace video"
+        active={active}
+        onError={onError}
+        className="h-full"
+      />
     </MediaContainer>
   );
 }
@@ -355,34 +362,14 @@ function Base64VideoViewer({
     );
   return (
     <MediaContainer>
-      <VideoElement src={src} active={active} onError={onError} />
+      <VideoPlayer
+        src={src}
+        label="Workspace video"
+        active={active}
+        onError={onError}
+        className="h-full"
+      />
     </MediaContainer>
-  );
-}
-
-function VideoElement({
-  src,
-  active,
-  onError,
-}: {
-  src: string;
-  active: boolean;
-  onError: () => void;
-}) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  useEffect(() => {
-    if (!active) videoRef.current?.pause();
-  }, [active]);
-  return (
-    <video
-      ref={videoRef}
-      src={src}
-      controls
-      playsInline
-      preload="metadata"
-      className="max-h-full max-w-full object-contain"
-      onError={onError}
-    />
   );
 }
 

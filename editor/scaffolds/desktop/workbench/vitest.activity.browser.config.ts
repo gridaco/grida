@@ -74,6 +74,7 @@ export default defineConfig(async () => {
         "scaffolds/desktop/workbench/native-chat-recovery.browser.tsx",
         "scaffolds/desktop/workbench/native-chat-subscription.browser.tsx",
         "scaffolds/desktop/workbench/native-tool-media.browser.tsx",
+        "scaffolds/desktop/tools/media-playback.browser.tsx",
         "scaffolds/desktop/workbench/native-message-revision.browser.tsx",
         "scaffolds/desktop/workbench/native-permission-mode.browser.tsx",
         "scaffolds/desktop/workbench/native-agent-activity.browser.tsx",

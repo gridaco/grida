@@ -1,0 +1,146 @@
+.player {
+  container-type: inline-size;
+  color-scheme: dark;
+  line-height: 1;
+  user-select: none;
+}
+.player .frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-height: inherit;
+  min-height: 6rem;
+  margin: 0;
+  cursor: pointer;
+  object-fit: contain;
+}
+.player:fullscreen {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  max-width: none;
+  border-radius: 0;
+}
+.controls {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  flex-direction: column;
+  padding: 2rem 0.5rem 0.375rem;
+  background: linear-gradient(
+    transparent,
+    rgb(0 0 0 / 0.58) 55%,
+    rgb(0 0 0 / 0.73)
+  );
+  transition: opacity 150ms;
+  pointer-events: none;
+}
+.controls > * {
+  pointer-events: auto;
+}
+.player[data-idle]:not(:has(:focus-visible)) .controls:not(:hover) {
+  opacity: 0;
+}
+.player[data-idle] .frame {
+  cursor: none;
+}
+.action {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 0.45rem;
+  color: inherit;
+  cursor: pointer;
+}
+.action svg {
+  width: 1rem;
+  height: 1rem;
+  stroke-width: 2;
+}
+.action:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.action:hover,
+.action:has(:focus-visible) {
+  background: rgb(255 255 255 / 0.17);
+}
+.action:focus-visible,
+.action:has(:focus-visible),
+.track:focus-visible {
+  outline: 2px solid white;
+  outline-offset: -1px;
+}
+.rate,
+.time {
+  font-size: 0.75rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.time {
+  margin-inline-start: 0.25rem;
+}
+.rate {
+  width: 2.625rem;
+}
+.track {
+  appearance: none;
+  min-width: 0;
+  margin: 0 0.5rem;
+  height: 1.25rem;
+  background:
+    linear-gradient(white, white) no-repeat left center,
+    linear-gradient(rgb(255 255 255 / 0.35), rgb(255 255 255 / 0.35)) no-repeat
+      left center;
+  background-size:
+    0% 3px,
+    100% 3px;
+  cursor: pointer;
+}
+.track::-webkit-slider-thumb {
+  appearance: none;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 100%;
+  background: white;
+  box-shadow: 0 1px 3px #0004;
+}
+.volume {
+  width: 4rem;
+  margin: 0 0.4rem 0 0.2rem;
+}
+@container (width < 25rem) {
+  .volume {
+    display: none;
+  }
+}
+@container (width < 19rem) {
+  .pip {
+    display: none;
+  }
+}
+@container (width < 16rem) {
+  .rate {
+    display: none;
+  }
+  .action {
+    width: 1.75rem;
+  }
+  .time {
+    font-size: 0.6875rem;
+  }
+}
+@container (width < 12rem) {
+  .time span {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .controls {
+    transition: none;
+  }
+}

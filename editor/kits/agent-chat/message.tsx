@@ -107,7 +107,7 @@ import {
 import { groupMessageParts } from "./group-parts";
 import { AnsweredQuestionSummary, isQuestionEntry } from "./question-card";
 import { workspace_links } from "./workspace-links";
-import { reply_images } from "./reply-images";
+import { reply_media } from "./reply-media";
 import { FullscreenImagePreview } from "@/kits/image-preview";
 import { AttachmentImagePreview } from "./retained-media-preview";
 import { EditorSelectionIndicator } from "./editor-selection-indicator";
@@ -372,6 +372,7 @@ export function ChatMessageView({
           />
         )}
         <UserMessageAttachments
+          text={text}
           contexts={contexts}
           images={images}
           loadAttachmentPreview={loadAttachmentPreview}
@@ -548,10 +549,10 @@ export function ChatMessageView({
 }
 
 function AssistantMessageText({ text }: { text: string }) {
-  const resolve = useContext(reply_images.Workspace);
-  const sources = useContext(reply_images.WebSources);
+  const resolve = useContext(reply_media.Workspace);
+  const sources = useContext(reply_media.WebSources);
   const threadReference = useContext(workspace_links.ThreadReference);
-  const options = resolve || sources ? reply_images.markdown : markdown;
+  const options = resolve || sources ? reply_media.markdown : markdown;
   return (
     <MessageResponse
       {...markdown}
@@ -576,16 +577,19 @@ function AssistantMessageText({ text }: { text: string }) {
   );
 }
 
-/** Display supplied previews or an exact host-minted read capability, never a path. */
+/** Local clips use the same scoped media resolver as replies. */
 function UserMessageAttachments({
+  text,
   contexts,
   images,
   loadAttachmentPreview,
 }: {
+  text: string;
   contexts: ChatMessage["parts"];
   images: FileUIPart[];
   loadAttachmentPreview?: AttachmentImagePreview.Loader;
 }) {
+  const resolve = useContext(reply_media.Workspace);
   const otherContexts = contexts.flatMap((part, contextIndex) => {
     const type = (part as { type: string }).type;
     const label = chat_vocabulary.CONTEXT_MARKERS[type];
@@ -630,6 +634,13 @@ function UserMessageAttachments({
             image,
             poster,
             previewId,
+            media: directory
+              ? undefined
+              : reply_media.playableFile(
+                  resolve,
+                  file.workspacePath,
+                  file.mimeType
+                ),
             caption: directory
               ? "Folder"
               : typeof file.caption === "string"
@@ -642,10 +653,22 @@ function UserMessageAttachments({
       }
     );
   });
+  // Project files picked in local agent chats are encoded as file mentions.
+  // Prefer the attachment card if the same clip also arrived as a reference.
+  const seen = new Set(files.map((file) => file.media?.src));
+  const mentions = resolve
+    ? WorkspaceMention.inline(text).flatMap(({ kind, path }) => {
+        const file = kind === "file" && reply_media.playableFile(resolve, path);
+        if (!file || seen.has(file.src)) return [];
+        seen.add(file.src);
+        return [file];
+      })
+    : [];
   const items = [...files, ...otherContexts].sort(
     (first, second) => first.contextIndex - second.contextIndex
   );
-  if (items.length === 0 && images.length === 0) return null;
+  if (items.length === 0 && images.length === 0 && mentions.length === 0)
+    return null;
   return (
     <ul
       aria-label="Message attachments"
@@ -671,6 +694,14 @@ function UserMessageAttachments({
                 loader={loadAttachmentPreview}
                 name={file.name}
               />
+            ) : file.media?.kind === "audio" ? (
+              <span className="block w-80 max-w-full">
+                <reply_media.Player
+                  key={file.media.src}
+                  file={file.media}
+                  label={file.name}
+                />
+              </span>
             ) : file.image && file.poster ? (
               <AttachmentImagePreview.Image
                 source={file.poster}
@@ -678,8 +709,28 @@ function UserMessageAttachments({
                 downloadName={`${file.name}.preview.${file.poster.startsWith("data:image/png") ? "png" : "jpg"}`}
               />
             ) : (
-              <figure className="m-0 w-52 max-w-full overflow-hidden rounded-lg border bg-background">
-                {file.poster ? (
+              <figure
+                className={cn(
+                  "m-0 max-w-full overflow-hidden rounded-lg border bg-background",
+                  file.media ? "w-80" : "w-52"
+                )}
+              >
+                {file.media ? (
+                  <reply_media.Player
+                    key={file.media.src}
+                    file={file.media}
+                    label={file.name}
+                    poster={file.poster}
+                    fallback={
+                      file.poster ? (
+                        <AttachmentImagePreview.Image
+                          source={file.poster}
+                          name={file.name}
+                        />
+                      ) : undefined
+                    }
+                  />
+                ) : file.poster ? (
                   <FullscreenImagePreview
                     src={file.poster}
                     alt={file.name}
@@ -699,6 +750,7 @@ function UserMessageAttachments({
                 ) : null}
                 <figcaption className="flex min-w-0 items-center gap-2 p-2 text-xs">
                   {!file.poster &&
+                    !file.media &&
                     (file.directory ? (
                       <FolderIcon className="size-5 shrink-0 text-muted-foreground" />
                     ) : file.image ? (
@@ -722,6 +774,14 @@ function UserMessageAttachments({
           </li>
         );
       })}
+      {mentions.map((file) => (
+        <li key={file.src} className="w-80 max-w-full min-w-0">
+          <reply_media.Player
+            file={file}
+            label={WorkspaceMention.name(file.path)}
+          />
+        </li>
+      ))}
       {images.map((image, index) => {
         const source = attachmentImageSource(image.url);
         return (

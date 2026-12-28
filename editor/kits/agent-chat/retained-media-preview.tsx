@@ -12,6 +12,7 @@ import {
 import { ImageIcon } from "lucide-react";
 import { NATIVE_CHAT_GENERATED_VIDEO_MAX_BYTES } from "@grida/desktop-bridge";
 import { FullscreenImagePreview } from "@/kits/image-preview";
+import { VideoPlayer } from "@/kits/video-player";
 
 type Media = "image" | "video";
 
@@ -303,7 +304,7 @@ export namespace AttachmentImagePreview {
   }
 }
 
-/** A retained video with the browser's playback controls. */
+/** Play only the verified media returned for this retained result. */
 export function GeneratedVideoPreview({
   previewId,
   loader,
@@ -320,12 +321,9 @@ export function GeneratedVideoPreview({
   return (
     <div ref={target}>
       {state.source ? (
-        <video
-          aria-label="Generated video"
-          className="max-h-96 max-w-full rounded-md bg-black"
-          controls
-          playsInline
-          preload="metadata"
+        <VideoPlayer
+          label="Generated video"
+          className="max-h-96 max-w-xl"
           src={state.source}
           onError={() => preview.failed(state.source!)}
         />

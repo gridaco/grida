@@ -18,7 +18,9 @@ covered_by:
   - editor/scaffolds/desktop/workbench/acp-tool-activity.browser.tsx
   - editor/scaffolds/desktop/workbench/acp-chat-pane.browser.tsx
   - editor/scaffolds/desktop/workbench/chat-layout.browser.tsx
-  - editor/kits/agent-chat/reply-images.test.tsx
+  - editor/kits/agent-chat/reply-media.test.tsx
+  - editor/kits/audio-player/audio-player.test.tsx
+  - editor/scaffolds/desktop/workbench/native-tool-media.browser.tsx
   - desktop/src/main/workspace-media-protocol.test.ts
   - desktop/src/main/window-context-menu.test.ts
 ---
@@ -49,6 +51,14 @@ turn's details are collapsed. Reopening never runs the commands a second time.
    and paste into an image editor. Reveal the file and check that the OS
    selects the original GIF. Repeat after reloading, popping out and returning
    the chat. A path outside the project should remain unavailable.
+
+6. In Videos, ask for relative links to a project MP4 and MP3. Keep the
+   activity collapsed. Check that neither plays until you press Play. Seek,
+   change speed, pause and resume each file. Enter and leave fullscreen for
+   the video. Right-click the video and the track title and reveal each
+   original in the file manager. Repeat after reload, pop-out and return.
+   Moving a file away and reopening the chat should leave the reply readable
+   and show a playback fallback. Web and outside paths must not auto-load.
 
 ## Notes
 

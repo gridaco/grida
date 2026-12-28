@@ -101,6 +101,76 @@ it("offers only copy for non-file previews", () => {
   }
 });
 
+it("reveals only the current workspace video from a detached chat", async () => {
+  const { open, mainFrame, fetch } = preview();
+  mainFrame.url += "&chat-window=1";
+  const video = { mediaType: "video", hasImageContents: false };
+  const clip = "exports/My #1.mp4";
+  open({ ...video, srcURL: "blob:retained-clip" });
+  open({ ...video, srcURL: workspaceMediaUrl("aaaaaaaaaaaaaaaa", clip) });
+  expect(native.popup).not.toHaveBeenCalled();
+
+  const url = workspaceMediaUrl(id, clip);
+  const items = open({ ...video, srcURL: url });
+  expect(items).toHaveLength(1);
+  await items[0].click();
+  expect(fetch).toHaveBeenCalledWith(url, expect.anything());
+  expect(native.reveal).toHaveBeenCalledExactlyOnceWith(
+    path.join("/project", clip)
+  );
+});
+
+it("revalidates the audio file behind custom artwork and native controls", async () => {
+  const { open, fetch } = preview();
+  const song = "exports/Take #1.MP3";
+  const track = workspaceMediaUrl(id, song);
+  const artwork = { mediaType: "none", srcURL: "", hasImageContents: false };
+  for (const linkURL of [
+    workspaceMediaUrl(id, "notes.txt"),
+    workspaceMediaUrl("aaaaaaaaaaaaaaaa", song),
+    track + "?other=2",
+    "file:///outside.mp3",
+  ]) {
+    open({ ...artwork, linkURL });
+  }
+  expect(native.popup).not.toHaveBeenCalled();
+  await open({
+    ...artwork,
+    linkURL: track + "?revision=3",
+    selectionText: "Take #1.MP3",
+    editFlags: { canCopy: true },
+  })[0].click();
+  expect(fetch).toHaveBeenCalledWith(track, expect.anything());
+  expect(native.reveal).toHaveBeenCalledExactlyOnceWith(
+    path.join("/project", song)
+  );
+  await open({
+    mediaType: "audio",
+    srcURL: track,
+    hasImageContents: false,
+  })[0].click();
+  expect(native.reveal).toHaveBeenCalledTimes(2);
+});
+
+it("accepts only the workspace viewer's revision query on media", async () => {
+  const { open, fetch } = preview();
+  const video = { mediaType: "video", hasImageContents: false };
+  const clip = workspaceMediaUrl(id, "exports/clip.mp4");
+  for (const query of [
+    "?other=1",
+    "?revision=01",
+    "?revision=2&revision=3",
+    "?revision=4#fragment",
+  ]) {
+    open({ ...video, srcURL: clip + query });
+  }
+  expect(native.popup).not.toHaveBeenCalled();
+  await open({ ...video, srcURL: clip + "?revision=23" })[0].click();
+  expect(fetch).toHaveBeenLastCalledWith(clip, expect.anything());
+  await open({ srcURL: srcURL + "?revision=0" })[1].click();
+  expect(fetch).toHaveBeenLastCalledWith(srcURL, expect.anything());
+});
+
 it("ignores other frames, untrusted pages, unavailable images and foreign paths", () => {
   const { open, mainFrame } = preview();
   open({ frame: { url: page } });

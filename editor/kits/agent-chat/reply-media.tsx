@@ -3,6 +3,9 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import type { StreamdownProps } from "streamdown";
 import { FullscreenImagePreview } from "@/kits/image-preview";
+import { AudioPlayer } from "@/kits/audio-player";
+import { VideoPlayer } from "@/kits/video-player";
+import { PlaybackFile } from "@/lib/file/playback";
 import {
   BrowserOpen,
   handleBrowserLinkClick,
@@ -18,9 +21,12 @@ type Node = {
   children?: Node[];
 };
 
-/** Desktop assistant Markdown images and their loading fallbacks. */
-export namespace reply_images {
-  type Resolve = (reference: string) => string | undefined;
+/** Media in assistant Markdown and project files attached to a chat. */
+export namespace reply_media {
+  type Resolve = (
+    reference: string,
+    kind?: "image" | "playable"
+  ) => string | undefined;
   const MEDIA_MARKER = "https://reply-image.invalid/";
   const RASTER = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico)$/i;
   const FILE_URL = /^file:\/\/(?:localhost)?(\/[^/].*)$/i;
@@ -41,10 +47,13 @@ export namespace reply_images {
   }
 
   /** The host still checks canonical containment before reading the file. */
-  export function workspaceResolver(root: string, mediaUrl: Resolve): Resolve {
+  export function workspaceResolver(
+    root: string,
+    mediaUrl: (path: string) => string | undefined
+  ): Resolve {
     const directory = root.replaceAll("\\", "/").replace(/\/+$/, "");
     const prefix = `${directory}/`;
-    return (reference) => {
+    return (reference, kind = "image") => {
       if (!isWorkspaceReference(reference) || /[?#]/.test(reference)) return;
       const file = FILE_URL.exec(reference);
       if (!file && /^file:/i.test(reference)) return;
@@ -68,8 +77,39 @@ export namespace reply_images {
       }
 
       const relative = WorkspaceArtifact.normalizeRelativePath(path);
-      if (relative && RASTER.test(relative)) return mediaUrl(relative);
+      if (
+        relative &&
+        (kind === "playable"
+          ? PlaybackFile.kind(relative)
+          : RASTER.test(relative))
+      ) {
+        return mediaUrl(relative);
+      }
     };
+  }
+
+  type Playable = { src: string; path: string; kind: "audio" | "video" };
+
+  /** An attachment path is already decoded, unlike a Markdown destination. */
+  export function playableFile(
+    resolve: Resolve | undefined,
+    path: unknown,
+    mimeType?: string
+  ): Playable | undefined {
+    if (
+      !resolve ||
+      typeof path !== "string" ||
+      !path.isWellFormed() ||
+      !WorkspaceArtifact.normalizeRelativePath(path)
+    )
+      return;
+    const kind = PlaybackFile.kind(path, mimeType);
+    if (!kind) return;
+    const src = resolve(
+      "./" + path.split("/").map(encodeURIComponent).join("/"),
+      "playable"
+    );
+    if (src) return { src, path, kind };
   }
 
   function visitImages(
@@ -100,8 +140,8 @@ export namespace reply_images {
       });
   }
 
-  function renderReplyImages() {
-    return (tree: Node) =>
+  function renderReplyMedia() {
+    return (tree: Node) => {
       visitImages(tree, (node, src, linked) => {
         if (!src.startsWith(MEDIA_MARKER)) return;
         let reference = "";
@@ -115,6 +155,96 @@ export namespace reply_images {
         node.tagName = "grida-reply-image";
         node.properties = { reference, alt: node.properties?.alt, linked };
       });
+      appendPlayers(tree);
+    };
+  }
+
+  // Put linked clips below the paragraph. Keep its prose, file action and
+  // thread references intact, without nesting playback controls in a link.
+  function appendPlayers(node: Node, clips = new Set<string>()) {
+    if (!node.children) return;
+    const block =
+      node.type === "root" ||
+      ["p", "li", "td", "th", "blockquote"].includes(node.tagName ?? "");
+    const players = block ? new Set<string>() : clips;
+    if (node.tagName === "a" && typeof node.properties?.href === "string") {
+      const path = workspace_links.reference(node.properties.href);
+      if (path && PlaybackFile.kind(path)) players.add(path);
+    }
+    for (const child of node.children) appendPlayers(child, players);
+    if (block)
+      for (const reference of players) {
+        node.children.push({
+          type: "element",
+          tagName: "grida-reply-player",
+          properties: { reference },
+          children: [],
+        });
+      }
+  }
+
+  export function Player({
+    file,
+    label,
+    poster,
+    fallback,
+  }: {
+    file: Playable;
+    label: string;
+    poster?: string;
+    fallback?: ReactNode;
+  }) {
+    const [failed, setFailed] = useState(false);
+    const open = useContext(workspace_links.Opener);
+    if (file.kind === "audio")
+      return (
+        <AudioPlayer
+          visualization="compact"
+          source={file.src}
+          title={label}
+          titleHref={file.src}
+          onTitleClick={open ? () => open(file.path) : undefined}
+          className="my-1.5 max-w-xl"
+        />
+      );
+    if (failed)
+      return (
+        fallback ?? (
+          <span className="block text-xs text-muted-foreground">
+            Video unavailable
+          </span>
+        )
+      );
+    return (
+      <VideoPlayer
+        src={file.src}
+        label={label}
+        className="my-1.5 max-h-96 max-w-xl"
+        poster={poster}
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+
+  function LinkedPlayer({ reference, alt }: Record<string, unknown>) {
+    const resolve = useContext(Workspace);
+    if (typeof reference !== "string") return null;
+    const kind = PlaybackFile.kind(reference);
+    const src = kind && resolve?.(reference, "playable");
+    if (!kind || !src) {
+      if (alt === undefined) return null;
+      const status =
+        kind === "audio" ? "Audio unavailable" : "Video unavailable";
+      return (
+        <span className="text-muted-foreground">
+          {alt ? `${status}: ${alt}` : status}
+        </span>
+      );
+    }
+    // Successful workspace resolution checked percent escapes and containment.
+    const path = workspace_links.filePath(reference) ?? reference;
+    const label = typeof alt === "string" && alt ? alt : path.split("/").pop()!;
+    return <Player key={src} file={{ kind, src, path }} label={label} />;
   }
 
   function Unavailable({
@@ -198,6 +328,13 @@ export namespace reply_images {
     const label = typeof alt === "string" ? alt : "";
     const inLink = linked === true;
     if (typeof reference !== "string") return <Unavailable alt={label} />;
+    if (isWorkspaceReference(reference) && PlaybackFile.kind(reference)) {
+      return inLink ? (
+        <span>{label}</span>
+      ) : (
+        <LinkedPlayer reference={reference} alt={label} />
+      );
+    }
     const web = DesktopImagePolicy.webUrl(reference);
     if (
       web &&
@@ -221,11 +358,12 @@ export namespace reply_images {
       ...workspace_links.rehypePlugins.slice(0, 1),
       markReplyImages,
       ...workspace_links.rehypePlugins.slice(1),
-      renderReplyImages,
+      renderReplyMedia,
     ],
     components: {
       ...workspace_links.components,
       "grida-reply-image": Image,
+      "grida-reply-player": LinkedPlayer,
     },
   } satisfies Pick<StreamdownProps, "rehypePlugins" | "components">;
 }
@@ -239,8 +377,6 @@ export function ReplyImageSourceProvider({
   children: ReactNode;
 }) {
   return (
-    <reply_images.WebSources value={sources}>
-      {children}
-    </reply_images.WebSources>
+    <reply_media.WebSources value={sources}>{children}</reply_media.WebSources>
   );
 }

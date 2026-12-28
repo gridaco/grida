@@ -30,6 +30,12 @@ draft can be checked after detaching. The fixture lives for the page session.
   turns. **Subagent activity** includes recorded child conversations.
 - **Inline images** shows a workspace image, an unavailable workspace file,
   an allowed remote image, and an **Open image** link for another host.
+- [**Inline video**](http://localhost:3000/ui/components/native-chat?scenario=inline-workspace-video)
+  opens a reply with a playable project link. The [Video Player gallery](http://localhost:3000/ui/components/video-player)
+  also shows the controls at sidebar and viewer widths.
+- [**Inline audio**](http://localhost:3000/ui/components/native-chat?scenario=inline-workspace-audio)
+  uses the compact player. Compare it with the other layouts in the
+  [Audio Player gallery](http://localhost:3000/ui/components/audio-player).
 - **File mentions** shares the Composer playground's workspace sample. Type
   `@handout` to distinguish duplicate filenames by their parent paths.
 - **Model and access loading** and **Reconnection** let you decide when the
