@@ -1,3 +1,4 @@
+import { AcpOutgoing } from "@/lib/agent-chat/acp-outgoing";
 import {
   ACP_QUEUE_LIMIT,
   AcpSettings,
@@ -15,7 +16,8 @@ export class AcpChatController {
   private request = 0;
   private checkingAgents = false;
   private queuedEffort?: { type: "effort"; id: string; chatId: string };
-  private edit?: { chatId: string; text: string };
+  private submitting?: AcpView;
+  private edit?: Extract<AcpAction, { type: "draft" }>;
   private queueWrite?: { chatId: string; id: string; text: string };
 
   readonly pickFiles: AcpBridge["pickFiles"];
@@ -75,6 +77,7 @@ export class AcpChatController {
     void this.reload();
     return () => {
       this.lifetime = undefined;
+      this.submitting = undefined;
       this.queuedEffort = undefined;
       unsubscribe();
     };
@@ -87,8 +90,23 @@ export class AcpChatController {
 
   private receive(view: AcpView) {
     this.observation++;
+    // An earlier draft or model refresh can cross Send on its way to Main.
+    if (
+      this.submitting?.chatId === view.chatId &&
+      this.submitting.agent === view.agent &&
+      this.snapshot.pending === "send" &&
+      view.status === "idle" &&
+      !view.error &&
+      view.messages.length === this.submitting.messages.length
+    )
+      return;
+    this.submitting = undefined;
     // A streamed update can have been produced just before the last keystroke.
-    if (this.edit?.chatId !== view.chatId) this.edit = undefined;
+    if (
+      this.edit?.chatId !== view.chatId ||
+      (view.restoredDraftId && !this.edit.text && !this.edit.restoredDraftId)
+    )
+      this.edit = undefined;
     const write = this.queueWrite;
     if (
       write &&
@@ -101,7 +119,9 @@ export class AcpChatController {
       };
     } else this.queueWrite = undefined;
     this.update({
-      view: this.edit ? { ...view, draft: this.edit.text } : view,
+      view: this.edit
+        ? { ...view, ...AcpOutgoing.write(view, this.edit) }
+        : view,
       // A publication can restore the window after its first read failed.
       // Keep errors from unconfirmed actions only on the chat they belong to.
       ...(this.snapshot.view?.chatId !== view.chatId && { error: undefined }),
@@ -189,11 +209,13 @@ export class AcpChatController {
         AcpChatController.locksDraft(this.snapshot)
       )
         return;
-      const edit = (this.edit = { chatId: view.chatId, text: action.text });
+      const edit = (this.edit = view.restoredDraftId
+        ? { ...action, restoredDraftId: view.restoredDraftId }
+        : action);
       this.update({ view: { ...view, draft: action.text } });
       if (AcpChatController.tooLong(action.text)) return;
       try {
-        await this.bridge.dispatch(action);
+        await this.bridge.dispatch(edit);
       } catch {
         if (this.lifetime === lifetime && this.edit === edit)
           this.update({
@@ -347,6 +369,19 @@ export class AcpChatController {
         )
           return;
       }
+    } else if (action.type === "outgoing") {
+      if (
+        view.chatId !== action.chatId ||
+        busy ||
+        view.status !== "idle" ||
+        AcpChatController.archived(view) ||
+        !view.outgoing?.some(
+          (row) => row.id === action.id && row.status === "failed"
+        ) ||
+        (action.change === "edit" && view.draft)
+      )
+        return;
+      if (action.change === "edit") this.edit = undefined;
     } else if (action.type === "clearSelection") {
       if (
         view.chatId !== action.chatId ||
@@ -367,13 +402,24 @@ export class AcpChatController {
         action.text !== view.draft
       )
         return;
-      // The host now keeps the original draft until the prompt is handed off.
       this.edit = undefined;
+      this.submitting = view;
     }
     // Stop can overtake a fork or follow-up. Its late receipt must not unlock
     // a newer operation, even when the same chat is still selected.
     const request = ++this.request;
-    this.update({ pending: action.type, error: undefined });
+    this.update({
+      pending: action.type,
+      error: undefined,
+      ...(action.type === "send" && {
+        view: {
+          ...view,
+          ...AcpOutgoing.stage(view, "optimistic"),
+          status: "connecting",
+          error: undefined,
+        },
+      }),
+    });
     try {
       await this.bridge.dispatch(action);
       while (
@@ -402,7 +448,11 @@ export class AcpChatController {
         this.request === request &&
         this.snapshot.view?.chatId === view.chatId
       ) {
+        // A published host state wins even if the IPC receipt was lost.
+        if (action.type === "send" && this.submitting !== view) return;
+        this.submitting = undefined;
         this.update({
+          ...(action.type === "send" && { view }),
           error:
             "Couldn’t confirm this action. Check the chat before trying again.",
         });
@@ -458,8 +508,9 @@ export namespace AcpChatController {
 
   export function locksDraft({ view, pending }: Snapshot) {
     return (
-      view?.status === "connecting" ||
+      (view?.status === "connecting" && !AcpOutgoing.sending(view)) ||
       pending === "send" ||
+      pending === "outgoing" ||
       pending === "enqueue" ||
       (pending === "queue" && !!view?.queue?.editing) ||
       pending === "fork" ||

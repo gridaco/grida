@@ -29,6 +29,7 @@ import {
   validTool,
   type AcpClientEvent,
 } from "./acp-client";
+import { AcpOutgoing } from "../../../editor/lib/agent-chat/acp-outgoing";
 import { AcpFollowUps } from "../../../editor/lib/agent-chat/acp-follow-ups";
 import { AcpQuota } from "./acp-quota";
 import { AcpProcess, type AcpInstall } from "./acp-process";
@@ -42,6 +43,7 @@ type Chat = {
   id: string;
   agent: AcpAgent;
   draft: string;
+  outgoing?: AcpView["outgoing"];
   messages: AcpMessage[];
   queue?: AcpView["queue"];
   peer?: string;
@@ -98,7 +100,9 @@ function chatTitle(chat: Chat) {
     first?.text ||
     (first?.messageContext
       ? String(first.messageContext.displayParts[0].data.label)
-      : chat.draft)
+      : (AcpOutgoing.sending(chat)?.text ??
+        chat.outgoing?.[0]?.text ??
+        chat.draft))
   )
     .trim()
     .replace(/\s+/g, " ");
@@ -114,6 +118,7 @@ function reusable(chat: Chat) {
     !chat.archived &&
     !chat.title &&
     !chat.draft &&
+    !chat.outgoing?.length &&
     !chat.outstanding &&
     !chat.queue &&
     !chat.messages.length
@@ -212,6 +217,7 @@ function load(file: string): { chats: Chat[]; grida?: boolean } {
         agentName(c.agent) &&
         typeof c.id === "string" &&
         typeof c.draft === "string" &&
+        AcpOutgoing.valid(c.outgoing) &&
         (c.title === undefined ||
           (typeof c.title === "string" && Array.from(c.title).length <= 256)) &&
         validTime(c.updatedAtMs) &&
@@ -238,6 +244,7 @@ function load(file: string): { chats: Chat[]; grida?: boolean } {
     throw new Error("Cannot read local chats");
   // Never automatically replay a persisted prompt or an unconfirmed steer.
   for (const chat of data.chats as Chat[]) {
+    AcpOutgoing.recover(chat);
     if (chat.queue?.steeringId) finishSteer(chat, "uncertain");
     if (chat.queue) chat.queue.held = true;
   }
@@ -417,7 +424,7 @@ export class AcpWorkspace {
         id: c.id,
         agent: c.agent,
         updatedAtMs: c.updatedAtMs,
-        draftOnly: !c.title && !c.messages.length,
+        draftOnly: !c.title && !c.messages.length && !c.outgoing?.length,
         archived: c.archived,
         unread: c.unread,
         title: chatTitle(c),
@@ -655,7 +662,11 @@ export class AcpWorkspace {
       case "select":
         if (!this.session.canSwitch || this.session.running)
           throw new Error("Agent busy");
-        if (!agentName(action.agent) || chat.messages.length)
+        if (
+          !agentName(action.agent) ||
+          chat.messages.length ||
+          chat.outgoing?.length
+        )
           throw new Error("Start a new chat");
         await this.activate({ ...chat, agent: action.agent, peer: undefined });
         return;
@@ -787,6 +798,7 @@ class ChatSession {
   private closed = false;
   private configuring = false;
   private steering?: Promise<void>;
+  private restoredDraftId?: string;
   private queueNotice?: string;
   private completedTurn?: string;
   private followUpSettings?: string;
@@ -1156,6 +1168,8 @@ class ChatSession {
       },
       agent,
       draft,
+      outgoing: this.chat.outgoing,
+      restoredDraftId: this.restoredDraftId,
       messages,
       chats: this.control.rows(),
       agents: this.availableAgents,
@@ -1595,6 +1609,30 @@ class ChatSession {
       });
       return receipt.promise;
     }
+    if (action.type === "outgoing") {
+      const { outgoing, draft } = chat;
+      const row = outgoing?.find((item) => item.id === action.id);
+      if (
+        action.chatId !== chat.id ||
+        this.status !== "idle" ||
+        this.configuring ||
+        this.preparing ||
+        chat.archived ||
+        row?.status !== "failed" ||
+        (action.change !== "dismiss" && (action.change !== "edit" || draft))
+      )
+        throw new Error("Cannot change this message");
+      if (action.change === "edit") chat.draft = row.text;
+      AcpOutgoing.remove(chat, row.id);
+      if (!this.save()) {
+        chat.draft = draft;
+        chat.outgoing = outgoing;
+        this.publish();
+        throw new ClientError(saveFailure);
+      }
+      this.publish();
+      return;
+    }
     if (action.type === "draft" || action.type === "send") {
       if (
         action.chatId !== chat.id ||
@@ -1603,9 +1641,21 @@ class ChatSession {
       )
         throw new Error("Invalid draft");
       if (action.type === "draft") {
-        if (this.status === "connecting") throw new Error("Already sending");
-        if (chat.draft === action.text) return;
-        chat.draft = action.text;
+        if (this.status === "connecting" && !AcpOutgoing.sending(chat))
+          throw new Error("Already sending");
+        const next = AcpOutgoing.write(
+          {
+            draft: chat.draft,
+            outgoing: chat.outgoing,
+            restoredDraftId: this.restoredDraftId,
+          },
+          action
+        );
+        if (chat.draft === next.draft && chat.outgoing === next.outgoing)
+          return;
+        chat.draft = next.draft;
+        chat.outgoing = next.outgoing;
+        this.restoredDraftId = undefined;
         if (chat.draft.trim()) chat.updatedAtMs = Date.now();
         this.control.draftChanged();
         return;
@@ -1625,7 +1675,6 @@ class ChatSession {
       this.status = "connecting";
       this.error = undefined;
       this.queueNotice = undefined;
-      this.publish();
       void this.start(chat, this.generation, action.text);
       return;
     }
@@ -1645,6 +1694,10 @@ class ChatSession {
         this.forking = false;
         this.preparing = false;
         this.disconnect();
+        if (AcpOutgoing.sending(chat)) {
+          this.restoredDraftId = AcpOutgoing.recover(chat);
+          this.save();
+        }
         this.status = "idle";
         this.publish();
       } else if (this.status === "running") {
@@ -2029,6 +2082,18 @@ class ChatSession {
         !queuedId &&
         text !== undefined &&
         this.view().selectionLabel;
+      // Take ownership before the first await. Reconnecting views see the
+      // same pending send, while the peer still sees only its prior history.
+      const outgoingId =
+        text !== undefined && !comment && !queuedId ? randomUUID() : undefined;
+      if (outgoingId) {
+        const staged = AcpOutgoing.stage(chat, outgoingId);
+        chat.draft = staged.draft;
+        chat.outgoing = staged.outgoing;
+        this.restoredDraftId = undefined;
+        this.control.draftChanged();
+        this.publish();
+      }
       if (
         this.workbench &&
         !(await this.workbench.ready(chat.id)) &&
@@ -2087,8 +2152,10 @@ class ChatSession {
         chat.queue = AcpFollowUps.take(waiting, queuedId);
         this.followUpSettings = this.settingsKey();
       }
-      if (!comment && !queuedId) chat.draft = "";
-      const userId = comment?.requestId ?? queuedId ?? randomUUID();
+      const outgoing = chat.outgoing;
+      if (outgoingId) AcpOutgoing.remove(chat, outgoingId);
+      const userId =
+        comment?.requestId ?? queuedId ?? outgoingId ?? randomUUID();
       const guidance = chat.messages.length
         ? undefined
         : AcpEditorInput.guidance(this.host.film);
@@ -2124,7 +2191,7 @@ class ChatSession {
         chat.peer = previousSession;
         chat.updatedAtMs = updatedAtMs;
         chat.queue = waiting;
-        if (!comment && !queuedId) chat.draft = text;
+        chat.outgoing = outgoing;
         chat.outstanding = false;
         return;
       }
@@ -2179,6 +2246,7 @@ class ChatSession {
         chat.outstanding = false;
         if (chat.draft || comment) reply.text = this.error;
         else {
+          this.restoredDraftId = chat.messages.at(-2)?.id;
           chat.messages.splice(-2);
           chat.draft = text;
         }
@@ -2192,6 +2260,8 @@ class ChatSession {
         )
       );
       if (current()) {
+        if (AcpOutgoing.sending(chat))
+          this.restoredDraftId = AcpOutgoing.recover(chat);
         this.endTurn();
         this.permissions = [];
         this.questions = [];

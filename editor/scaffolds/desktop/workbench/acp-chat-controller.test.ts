@@ -144,7 +144,7 @@ it("preserves typing over a delayed stream update, then restores the opened chat
   expect(controller.read().view?.draft).toBe("Second");
 });
 
-it("requires a current draft and only clears it when the host reports acceptance", async () => {
+it("shows one outgoing message immediately and reconciles the host’s receipt", async () => {
   const { controller, chat, publish, dispatch } = setup();
   publish(chat);
   const input = {
@@ -155,10 +155,27 @@ it("requires a current draft and only clears it when the host reports acceptance
   await controller.dispatch({ ...input, text: "Earlier" });
   await controller.dispatch({ ...input, chatId: "other" });
   const sending = controller.dispatch(input);
+  expect(controller.read().view).toMatchObject({
+    status: "connecting",
+    draft: "",
+    messages: [],
+    outgoing: [{ text: chat.draft, status: "sending" }],
+  });
+  publish(chat);
+  expect(controller.read().view?.draft).toBe("");
   await controller.dispatch(input);
   await sending;
   expect(dispatch).toHaveBeenCalledTimes(1);
-  publish({ ...chat, status: "connecting" });
+  publish({
+    ...chat,
+    status: "connecting",
+    draft: "",
+    outgoing: [{ id: "host", text: chat.draft, status: "sending" }],
+  });
+  expect(controller.read().view?.outgoing?.map((row) => row.id)).toEqual([
+    "host",
+  ]);
+  expect(AcpChatController.locksDraft(controller.read())).toBe(false);
   publish({ ...chat, error: "Sign in first." });
   expect(controller.read().view?.draft).toBe(chat.draft);
   await controller.dispatch(input);
@@ -167,6 +184,46 @@ it("requires a current draft and only clears it when the host reports acceptance
   publish({ ...chat, status: "uncertain" });
   await controller.dispatch(input);
   expect(dispatch).toHaveBeenCalledTimes(2);
+});
+
+it("shows a recovered prompt after the next draft was cleared and edits it in place", async () => {
+  const { controller, chat, publish, dispatch } = setup();
+  publish({ ...chat, status: "running", draft: "" });
+  const input = { type: "draft", chatId: chat.chatId } as const;
+  await controller.dispatch({ ...input, text: "next" });
+  await controller.dispatch({ ...input, text: "" });
+  publish({ ...chat, restoredDraftId: "original" });
+  expect(controller.read().view?.draft).toBe(chat.draft);
+  await controller.dispatch({ ...input, text: "corrected" });
+  expect(dispatch).toHaveBeenLastCalledWith({
+    ...input,
+    text: "corrected",
+    restoredDraftId: "original",
+  });
+});
+
+it("rolls back a lost Send only before a host publication", async () => {
+  const { controller, chat, publish, dispatch } = setup();
+  publish(chat);
+  const input = {
+    type: "send",
+    chatId: chat.chatId,
+    text: chat.draft,
+  } as const;
+  dispatch.mockRejectedValueOnce(new Error("Bridge unavailable"));
+  await controller.dispatch(input);
+  expect(controller.read().view).toEqual(chat);
+  expect(controller.read().error).toContain("confirm");
+  publish({ ...chat, chatId: "other" });
+  publish(chat);
+  const receipt = Promise.withResolvers<void>();
+  dispatch.mockReturnValueOnce(receipt.promise);
+  const pending = controller.dispatch(input);
+  publish({ ...chat, status: "running", draft: "" });
+  receipt.reject(new Error("Lost receipt"));
+  await pending;
+  expect(controller.read().view?.draft).toBe("");
+  expect(controller.read().error).toBeUndefined();
 });
 
 it("answers only a current permission with an offered option and never replays a lost reply", async () => {

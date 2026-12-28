@@ -39,6 +39,8 @@ import { NativeChatFindHistory } from "@/lib/agent-chat/native-chat-find-history
 import { NativeChatOutline } from "@/lib/agent-chat/native-chat-outline";
 import { turn_activity } from "@/lib/agent-chat/turn-activity";
 import { TranscriptTools } from "@/kits/agent-chat/transcript-tools";
+import { AcpOutgoing } from "@/lib/agent-chat/acp-outgoing";
+import { OutgoingMessage, OutgoingMessageStatus } from "./outgoing-message";
 import { AcpChatController } from "./acp-chat-controller";
 import { ConversationNavigator } from "./conversation-navigator";
 import { DeferredTranscript } from "./deferred-transcript";
@@ -101,8 +103,11 @@ export function AcpTranscript({
   );
   const last = messages.at(-1);
   const running = status === "running";
+  const sending = AcpOutgoing.sending(view);
   const working =
-    running && !view.permissions.length && !view.questions?.length;
+    (running || !!sending) &&
+    !view.permissions.length &&
+    !view.questions?.length;
   const locked =
     !!state.pending ||
     AcpChatController.busy(view) ||
@@ -182,7 +187,7 @@ export function AcpTranscript({
       value={view.film ? null : openWorkspaceLink}
     >
       <ChatTranscript
-        running={running}
+        running={running || !!sending}
         working={working}
         questions={!!view.questions?.length}
         navigator={<Navigator blocks={blocks} dismiss={dismiss} />}
@@ -236,12 +241,34 @@ export function AcpTranscript({
             />
           );
         })}
+        {view.outgoing?.map(({ id, text, status }) => {
+          const editable =
+            status === "failed" &&
+            !locked &&
+            view.status === "idle" &&
+            !AcpChatController.archived(view);
+          const change = (change: "edit" | "dismiss") =>
+            controller.dispatch({ type: "outgoing", chatId, id, change });
+          return (
+            <OutgoingMessage key={id} text={text}>
+              <OutgoingMessageStatus
+                status={status}
+                onEdit={
+                  editable ? async () => !!(await change("edit")) : undefined
+                }
+                onDismiss={editable ? () => void change("dismiss") : undefined}
+              />
+            </OutgoingMessage>
+          );
+        })}
         {working && (
           <PendingTurnIndicator
             key={last?.id}
             progress={JSON.stringify([last?.text.length, last?.tools])}
             immediate={
-              last?.role !== "assistant" || (!last.text && !last.tools.length)
+              !!sending ||
+              last?.role !== "assistant" ||
+              (!last.text && !last.tools.length)
             }
           />
         )}

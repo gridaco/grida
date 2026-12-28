@@ -128,6 +128,10 @@ export type AcpView = AcpSettings.Snapshot & {
   chatId: string;
   agent: AcpAgent;
   draft: string;
+  /** Identifies a restored prompt so in-flight keystrokes cannot replace it. */
+  restoredDraftId?: string;
+  /** Unsubmitted text stays outside peer history and the accepted-turn lifecycle. */
+  outgoing?: { id: string; text: string; status: "sending" | "failed" }[];
   messages: AcpMessage[];
   status: "idle" | "connecting" | "running" | "stopping" | "uncertain";
   error?: string;
@@ -187,7 +191,9 @@ export type AcpAction =
   | AcpSettings.Action
   | { type: "rename"; id: string; title: string }
   | { type: "archive" | "restore" | "unread" | "delete"; id: string }
-  | { type: "draft" | "send"; text: string; chatId: string }
+  | { type: "outgoing"; chatId: string; id: string; change: "edit" | "dismiss" }
+  | { type: "draft"; text: string; chatId: string; restoredDraftId?: string }
+  | { type: "send"; text: string; chatId: string }
   | { type: "answerQuestion"; chatId: string; id: string; answers: string[][] }
   | { type: "answer"; chatId: string; id: string; option: string }
   | { type: "stop"; chatId: string }

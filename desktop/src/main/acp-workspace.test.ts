@@ -1219,10 +1219,27 @@ describe("AcpWorkspace", () => {
     } as const;
     await expect(w.dispatch(changeAgent)).rejects.toThrow("Agent busy");
     await expect(w.dispatch(command)).rejects.toThrow("Unconfirmed draft");
-    await expect(draft(w, "other")).rejects.toThrow("Already sending");
+    const id = w.view().outgoing?.[0]?.id;
+    expect(id).toBeTruthy();
+    expect(w.view()).toMatchObject({
+      draft: "",
+      messages: [],
+      outgoing: [{ id, text: "once", status: "sending" }],
+      chats: [{ title: "once", draftOnly: false }],
+    });
+    expect(w.view().turnId).toBeUndefined();
+    expect(host.onLifecycle).not.toHaveBeenCalled();
+    await draft(w, "other");
     checked.resolve();
     await setImmediate();
     expect(w.view().status).toBe("running");
+    expect(w.view().outgoing).toBeUndefined();
+    expect(w.view().messages[0]).toMatchObject({
+      id,
+      role: "user",
+      text: "once",
+    });
+    expect(w.view().draft).toBe("other");
     await expect(w.dispatch(changeAgent)).rejects.toThrow("Agent busy");
     expect(w.view().agent).toBe(original);
     await expect(w.dispatch(command)).rejects.toThrow("Unconfirmed draft");
@@ -1244,6 +1261,64 @@ describe("AcpWorkspace", () => {
     });
   });
 
+  it.each(["stop", "failure", "restart"])(
+    "keeps both drafts without replay after %s during startup",
+    async (reason) => {
+      const { w, host, open } = fixture();
+      const checked = Promise.withResolvers<void>();
+      host.check.mockReturnValueOnce(checked.promise);
+      const peer = agent();
+      await send(w, "original");
+      const { chatId, outgoing } = w.view();
+      const id = outgoing![0].id;
+      await draft(w, "newer");
+      if (reason === "stop") await w.dispatch({ type: "stop", chatId });
+      if (reason === "failure") {
+        checked.reject(new Error("Could not connect"));
+        await setImmediate();
+      }
+      await w.close();
+      checked.resolve();
+      await setImmediate();
+      const reopened = open();
+      expect(reopened.view()).toMatchObject({
+        status: "idle",
+        draft: "newer",
+        messages: [],
+        outgoing: [{ id, text: "original", status: "failed" }],
+      });
+      const edit = { type: "outgoing", change: "edit", chatId, id } as const;
+      await expect(reopened.dispatch(edit)).rejects.toThrow(
+        "Cannot change this message"
+      );
+      await draft(reopened, "");
+      await reopened.dispatch(edit);
+      expect(reopened.view().draft).toBe("original");
+      expect(reopened.view().outgoing).toBeUndefined();
+      expect(peer.prompt).not.toHaveBeenCalled();
+    }
+  );
+
+  it("keeps a keystroke already in flight when Stop restores the previous message", async () => {
+    const { w, host } = fixture();
+    const checked = Promise.withResolvers<void>();
+    host.check.mockReturnValueOnce(checked.promise);
+    await send(w, "original");
+    const { chatId } = w.view();
+    await w.dispatch({ type: "stop", chatId });
+    checked.resolve();
+    expect(w.view().draft).toBe("original");
+    await draft(w, "in flight");
+    expect(w.view()).toMatchObject({
+      draft: "in flight",
+      outgoing: [{ text: "original", status: "failed" }],
+    });
+    const id = w.view().outgoing![0].id;
+    await w.dispatch({ type: "outgoing", chatId, id, change: "dismiss" });
+    expect(w.view().outgoing).toBeUndefined();
+    expect(w.view().draft).toBe("in flight");
+  });
+
   it("ignores a startup reply after Stop and keeps the draft", async () => {
     const { w } = fixture();
     const peer = agent();
@@ -1262,6 +1337,15 @@ describe("AcpWorkspace", () => {
       messages: [],
       permissions: [],
     });
+    const { chatId, restoredDraftId } = w.view();
+    await w.dispatch({
+      type: "draft",
+      chatId,
+      restoredDraftId,
+      text: "request edited",
+    });
+    expect(w.view().draft).toBe("request edited");
+    expect(w.view().outgoing).toBeUndefined();
   });
 
   it("reuses a live chat for a follow-up and preserves its transcript and reported model on resume", async () => {

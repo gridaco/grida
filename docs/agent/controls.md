@@ -39,6 +39,18 @@ and the message identifies the copy to adapt. **Slides** and **Images** describe
 the requested outcome; they do not change the agent's permissions or make an
 unsupported tool available.
 
+## Send while a local agent connects
+
+In a Claude or Codex workspace chat, press **Send**. Your message appears
+right away and you can start writing the next one. You can queue or steer
+the next message once the agent starts the turn.
+
+If you press **Stop** before the agent starts or the connection fails, the
+message returns to the composer. If you've already started another draft,
+that draft stays in place. The first message stays in the chat marked
+**Message wasn’t sent**. Empty the composer and choose **Edit** to restore
+it, or choose **Dismiss** to discard it.
+
 ## Steer the current turn
 
 While a turn runs in the main chat, use **Steer** when you want the agent to

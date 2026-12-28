@@ -260,7 +260,9 @@ function Chat({
     ? view?.messages.findLast((message) => message.id === replyId)
     : undefined;
 
-  const empty = !view || (!view.messages.length && status === "idle");
+  const empty =
+    !view ||
+    (!view.messages.length && !view.outgoing?.length && status === "idle");
   const { opening, retryDefault } = usePreferredDraft(
     // While a selection is in flight the visible owner can still be stale.
     state.pending === "select" || state.pending === "new" ? undefined : agent,

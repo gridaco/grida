@@ -112,6 +112,17 @@ project's chats. A fresh composer has no saved conversation selected.
    one send and no second confirmation. Repeat with Codex. If the setting
    changes before the session opens, the message should remain unsent.
 
+## Sending while connecting
+
+1. Send a first message in a new Claude chat. Check that the message appears
+   once in the transcript and the composer clears before the agent connects.
+   Type a second draft, reload and check that the first message gets one
+   reply and the second stays editable. Repeat in a Codex pop-out.
+2. Stop another send while connecting. With an empty composer the original
+   returns there. With a newer draft, verify that **Edit** cannot overwrite
+   it. Clear the draft and use **Edit** to restore the first message.
+   Reopen the project and check that nothing ran automatically.
+
 ## Running chats
 
 1. In a workspace opened from Home, start a long Claude reply. Reload after

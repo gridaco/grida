@@ -750,6 +750,11 @@ When the agent identifies its default as a listed model, the picker shows
 that name once. The default still follows the agent until you choose a
 different model.
 
+In the workspace and pop-out, Send moves the message into the transcript
+immediately. You can write another draft while Claude or Codex connects.
+If startup stops before handoff, Desktop restores the message to an empty
+composer or keeps it [beside your newer draft](../docs/agent/controls.md#send-while-a-local-agent-connects).
+
 While a reply is running, press Enter or click Send to queue a follow-up.
 You can edit, reorder or remove waiting messages above the composer. Use
 **Steer** on a row to give that message to the current turn. To make Send

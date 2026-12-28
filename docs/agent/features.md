@@ -46,6 +46,13 @@ models and effort immediately while the agent refreshes its choices. The
 [composer](./controls.md#start-from-home) accepts changes only from current
 options. A cached selection never changes the session or the next message.
 
+For **Task input** and **Saved chats**, pressing Send in a Claude or Codex
+workspace chat immediately moves the message into the transcript. You can
+write the next draft while the agent connects. The pending message follows
+its chat through a reload or a change of window. If startup fails or you
+stop it, Desktop [preserves both texts](./controls.md#send-while-a-local-agent-connects).
+Reopening the app never submits a pending message automatically.
+
 For **Progress** and **Chat management**, Desktop keeps **External agents**
 running when you switch chats, reload a window or close and reopen the same
 workspace while the app stays open. Claude and Codex can work concurrently.

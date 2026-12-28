@@ -262,6 +262,15 @@ it("sends with Enter and accepts only the active agent's permission choices", as
     text: "Review\nREADME",
     chatId: "current",
   });
+  await expect.element(input).toHaveTextContent(/^$/);
+  await expect.element(page.getByText("Sending message")).toBeInTheDocument();
+  expect(container.innerText).toContain("Review");
+  update({
+    agent: "claude",
+    status: "connecting",
+    outgoing: [{ id: "1", text: "Review\nREADME", status: "sending" }],
+  });
+  await input.fill("Next draft");
   update({
     agent: "claude",
     status: "running",
@@ -295,7 +304,10 @@ it("sends with Enter and accepts only the active agent's permission choices", as
   await expect.element(button("Open chat list")).toBeEnabled();
   await expect.element(page.getByText("Input needed")).toBeVisible();
   expect(container.innerText).not.toContain("Needs approval");
-  await expect.element(input).toHaveTextContent(/^$/);
+  await expect
+    .element(page.getByText("Sending message"))
+    .not.toBeInTheDocument();
+  await expect.element(input).toHaveTextContent("Next draft");
   await input.fill("Next");
   await userEvent.keyboard("{Enter}");
   expect(dispatch).toHaveBeenLastCalledWith({
