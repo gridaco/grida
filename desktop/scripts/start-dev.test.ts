@@ -56,18 +56,28 @@ it.each([
   { platform: "darwin", arch: "x64" },
   { platform: "linux", arch: "arm64" },
   { platform: "win32", arch: "x64" },
-])("keeps the regular app available on $platform $arch", async (host) => {
-  vi.stubEnv("GRIDA_DESKTOP_LOCAL_AGENTS", "1");
-  await startDev(host, []);
-  expect(prepareDesktopAgents).not.toHaveBeenCalled();
-  expect(execFileSync).toHaveBeenCalledWith(
-    process.execPath,
-    [forge, "start"],
-    expect.objectContaining({
-      env: expect.objectContaining({ GRIDA_DESKTOP_LOCAL_AGENTS: "0" }),
-    })
-  );
-});
+  { platform: "darwin", arch: "arm64", args: ["--", "--native-chat"] },
+  { platform: "darwin", arch: "arm64", args: ["--", "--disable-agent"] },
+  {
+    platform: "darwin",
+    arch: "arm64",
+    args: ["--", "--insiders", "--native-chat-provider=chatgpt"],
+  },
+])(
+  "skips the local agent preload when Main has no handlers ($platform $arch $args)",
+  async ({ platform, arch, args = [] }) => {
+    vi.stubEnv("GRIDA_DESKTOP_LOCAL_AGENTS", "1");
+    await startDev({ platform, arch }, args);
+    expect(prepareDesktopAgents).not.toHaveBeenCalled();
+    expect(execFileSync).toHaveBeenCalledWith(
+      process.execPath,
+      [forge, "start", ...args],
+      expect.objectContaining({
+        env: expect.objectContaining({ GRIDA_DESKTOP_LOCAL_AGENTS: "0" }),
+      })
+    );
+  }
+);
 
 it("does not launch with stale adapters when staging fails", async () => {
   vi.mocked(prepareDesktopAgents).mockRejectedValueOnce(

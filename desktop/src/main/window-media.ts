@@ -6,7 +6,7 @@ import {
   AUDIO_PREVIEW_CHANNEL,
   workspaceMediaUrl,
 } from "../bridge/workspace-media";
-import { isBundledRendererUrl } from "./bundled-renderer-origin";
+import { isBundledWorkspaceUrl } from "./bundled-renderer-origin";
 import { parseWorkspaceMediaUrl } from "./workspace-media-protocol";
 
 export namespace WindowMedia {
@@ -19,8 +19,7 @@ export namespace WindowMedia {
     const frame = contents.mainFrame;
     const href = frame.url;
     const page = URL.parse(href);
-    if (page?.pathname !== "/desktop/workspace" || !isBundledRendererUrl(page))
-      return;
+    if (!isBundledWorkspaceUrl(page)) return;
     const [id, duplicate] = page.searchParams.getAll("id");
     if (!id || duplicate !== undefined || !/^[a-f0-9]{16}$/.test(id)) return;
 

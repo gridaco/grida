@@ -2,22 +2,27 @@
 // Only the waveform crosses into the page. Missing previews keep the slider.
 import { contextBridge, ipcRenderer } from "electron";
 import { AudioWaveform } from "../../../editor/kits/audio-player/waveform";
-import { isBundledRendererUrl } from "../main/bundled-renderer-origin";
+import {
+  isBundledRendererRoute,
+  isBundledRendererUrl,
+  isBundledWorkspaceUrl,
+} from "../main/bundled-renderer-origin";
 import { AUDIO_PREVIEW_CHANNEL } from "./workspace-media";
 
 export function exposeWorkspaceAudioPreview() {
   if (
     !process.isMainFrame ||
-    location.pathname !== "/desktop/workspace" ||
+    !isBundledRendererRoute(location.pathname) ||
     !isBundledRendererUrl(new URL(location.href))
   )
     return;
-  const page = location.href;
   let busy = false;
   const load: AudioWaveform.Loader = async (url) => {
+    // Home enters a workspace via pushState. Pin the route for one read.
+    const page = location.href;
     if (
       busy ||
-      location.href !== page ||
+      !isBundledWorkspaceUrl(URL.parse(page)) ||
       typeof url !== "string" ||
       !url.startsWith("grida-workspace://") ||
       url.length > 16384

@@ -1,7 +1,7 @@
 // GRIDA-SEC-004 — only a trusted click in an isolated workspace preload can
 // request this menu. The page receives no IPC method or file system path.
 import type { IpcRenderer } from "electron";
-import { isBundledRendererUrl } from "../main/bundled-renderer-origin";
+import { isBundledWorkspaceUrl } from "../main/bundled-renderer-origin";
 
 export namespace MediaPlayerMenu {
   export const channel = "grida:workspace:media-player-menu";
@@ -15,8 +15,7 @@ export namespace MediaPlayerMenu {
         if (
           !event.isTrusted ||
           !(target instanceof Element) ||
-          location.pathname !== "/desktop/workspace" ||
-          !isBundledRendererUrl(new URL(location.href)) ||
+          !isBundledWorkspaceUrl(URL.parse(location.href)) ||
           // Direct clicks on the media itself already reach Electron.
           target.closest("audio, video, textarea, [contenteditable=true]") ||
           (target instanceof HTMLInputElement && target.type !== "range")

@@ -2,6 +2,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { DesktopBridge } from "@grida/desktop-bridge";
 import { IPC_CHANNELS, VIDEO_EDITOR_ARGUMENT } from "./bridge/contract";
 import {
+  AUDIO_PREVIEW_CHANNEL,
+  workspaceMediaUrl,
+} from "./bridge/workspace-media";
+import type { AudioWaveform } from "../../editor/kits/audio-player/waveform";
+import {
   VIDEO_HOST_REQUEST,
   VIDEO_PROJECTS_PATH,
   type VideoHostBridge,
@@ -147,6 +152,45 @@ it("exposes the Nothing viewer once, after Main admits the active film", async (
   } finally {
     process.argv = originalArgv;
   }
+});
+
+it("loads waveforms after Home navigation and drops results from a previous workspace", async () => {
+  const location = new URL("grida-app://desktop/desktop/welcome");
+  const id = "0123456789abcdef";
+  const source = workspaceMediaUrl(id, "clip.wav");
+  vi.stubGlobal("location", location);
+  vi.stubGlobal(
+    "process",
+    Object.assign(Object.create(process), { isMainFrame: true })
+  );
+  vi.stubGlobal("document", {
+    querySelectorAll: () => [
+      { currentSrc: source, duration: 5, isConnected: true },
+    ],
+  });
+  const { exposeWorkspaceAudioPreview } =
+    await import("./bridge/workspace-audio-preview");
+  const { AudioWaveform: waveform } =
+    await import("../../editor/kits/audio-player/waveform");
+  const decode = vi.spyOn(waveform, "previewPeaks").mockResolvedValue([0.5]);
+  exposeWorkspaceAudioPreview();
+  const load = ipc.expose.mock.calls.find(
+    ([name]) => name === "gridaAudioWaveform"
+  )?.[1] as unknown as AudioWaveform.Loader;
+  await expect(load(source)).resolves.toEqual([]);
+  expect(ipc.invoke).not.toHaveBeenCalled();
+  location.href = new URL("/desktop/workspace?id=" + id, location).href;
+  ipc.invoke.mockResolvedValue(new ArrayBuffer(10));
+  await expect(load(source)).resolves.toEqual([0.5]);
+  expect(ipc.invoke).toHaveBeenCalledExactlyOnceWith(
+    AUDIO_PREVIEW_CHANNEL,
+    source
+  );
+  const pending = load(source);
+  location.search = "?id=fedcba9876543210";
+  await expect(pending).resolves.toEqual([]);
+  expect(decode).toHaveBeenCalledOnce();
+  decode.mockRestore();
 });
 
 it("scopes catalog actions and workspace cleanup to the current route", async () => {

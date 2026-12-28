@@ -92,7 +92,8 @@ Video controls fade when you stop moving the pointer, even on a paused
 frame. Move the pointer or press Tab to show them. Select **Fullscreen**
 to expand the clip and press Escape to return to chat.
 
-Short audio clips can show a waveform on the seek bar. You can start
+Short audio clips can show a waveform on the seek bar, including when you
+open the workspace from Home or pop out the chat. You can start
 playing or seeking before it appears. Longer tracks and files without a
 preview keep the regular seek bar.
 
