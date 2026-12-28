@@ -22,7 +22,7 @@ export namespace render {
             return context[span.name]?.toString() || "";
           case "PropertyAccessExpression":
             const value = access.access(context, span.expression as string[]);
-            return value !== undefined ? value.toString() : "";
+            return value?.toString() ?? "";
           default:
             return "";
         }
