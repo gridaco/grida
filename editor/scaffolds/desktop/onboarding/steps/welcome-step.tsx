@@ -9,19 +9,13 @@ import type { ChatAgent } from "../../shared/composer-agent";
 export function WelcomeStep({ next }: { next: (agent: ChatAgent) => void }) {
   const preference = useAgentPreference();
   const [saving, setSaving] = useState(false);
-  const hasLocalAgent =
+  const showAgents =
     preference.enabled &&
     preference.ready &&
-    preference.agents.some(
-      ({ agent, available }) => agent !== "grida" && available
-    );
-  const selected =
-    hasLocalAgent &&
-    preference.agents.some(
-      ({ agent, available }) => agent === preference.agent && available
-    )
-      ? preference.agent
-      : "grida";
+    (preference.agent !== "grida" ||
+      preference.agents.some(
+        ({ agent, available }) => agent !== "grida" && available
+      ));
   return (
     <div
       data-testid="onboarding-step-welcome"
@@ -32,13 +26,13 @@ export function WelcomeStep({ next }: { next: (agent: ChatAgent) => void }) {
           Welcome to Grida Desktop
         </h1>
         <p className="text-sm text-muted-foreground">
-          {hasLocalAgent
+          {showAgents
             ? "Choose your default agent for new chats. You can change it in Settings."
             : "Design, build, and iterate with an agent that works alongside you."}
         </p>
       </div>
 
-      {hasLocalAgent && (
+      {showAgents && (
         <AgentOptions
           preference={preference}
           onboarding
@@ -49,8 +43,8 @@ export function WelcomeStep({ next }: { next: (agent: ChatAgent) => void }) {
       <div className="mt-auto flex justify-center">
         <Button
           className="w-full max-w-64"
-          disabled={saving}
-          onClick={() => next(selected)}
+          disabled={saving || !preference.ready}
+          onClick={() => next(preference.agent)}
         >
           Continue
         </Button>

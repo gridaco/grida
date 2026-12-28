@@ -670,9 +670,11 @@ on that page to manage Grida's model connections. Grida is the default.
 If Desktop finds a local agent during first run, you can choose it on Welcome
 and go straight to workspace selection. The choice stays with this Desktop
 profile across restarts. Home and new chats in workspaces, Videos and pop-outs
-use it. In an empty workspace chat or pop-out, click the large agent icon or
-name to change the same default. You can still change the model and effort
-in the composer.
+use it. An empty workspace chat or pop-out offers a quick picker for Grida
+and installed agents. With only Grida available, the icon stays static.
+**Settings → Agents** lists missing agents as **Not installed**. Choose
+**Set up ↗** to open the installation guide. Desktop checks again when
+you return and keeps your default until you choose a different one.
 
 Pick a workspace and send a message, or use the arrow on an empty composer
 to open the workspace. Home sends only the chosen draft. Claude and Codex

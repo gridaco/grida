@@ -105,7 +105,7 @@ async function expectProjectIdentity(name: string) {
   }
 }
 
-function preferences(initial: ChatAgent, missing?: ChatAgent) {
+function preferences(initial: ChatAgent, missing: ChatAgent[] = []) {
   let agent = initial;
   const listeners = new Set<() => void>();
   const set = vi.fn<(next: ChatAgent) => Promise<void>>(async (next) => {
@@ -116,9 +116,9 @@ function preferences(initial: ChatAgent, missing?: ChatAgent) {
     set,
     get: async () => ({
       agent,
-      agents: Object.keys(names).map((agent) => ({
+      agents: (Object.keys(names) as ChatAgent[]).map((agent) => ({
         agent,
-        available: agent !== missing,
+        available: !missing.includes(agent),
       })),
     }),
     onChange: (listener: () => void) => {
@@ -131,8 +131,8 @@ function preferences(initial: ChatAgent, missing?: ChatAgent) {
 }
 
 // See test/desktop-agent-chat-agent-choice.md.
-it("keeps the previous check on a failed save and disables missing agents", async () => {
-  const prefer = preferences("grida", "codex");
+it("shows only installed choices and keeps the previous check on a failed save", async () => {
+  const prefer = preferences("grida", ["codex"]);
   prefer.mockRejectedValueOnce(new Error("Unavailable"));
   const retry = vi.fn<() => void>();
   const container = document.createElement("div");
@@ -142,7 +142,7 @@ it("keeps the previous check on a failed save and disables missing agents", asyn
   await quickPicker.click();
   await expect
     .element(page.getByRole("menuitemradio", { name: /Codex/ }))
-    .toHaveAttribute("aria-disabled", "true");
+    .not.toBeInTheDocument();
   await agentOption("claude").click();
   await expect.element(quickPicker).toBeEnabled();
   await quickPicker.click();
@@ -151,6 +151,36 @@ it("keeps the previous check on a failed save and disables missing agents", asyn
   expect(prefer).toHaveBeenCalledExactlyOnceWith("claude");
   expect(retry).not.toHaveBeenCalled();
 });
+
+it.each(["grida", "claude"] as const)(
+  "keeps the %s identity static with only Grida available and restores the picker on return",
+  async (agent) => {
+    const missing: ChatAgent[] = ["codex"];
+    const prefer = preferences(agent, missing);
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    root.render(
+      <EmptyChatAgent agent={agent} onReselect={vi.fn<() => void>()} />
+    );
+    await expect.element(quickPicker).toBeEnabled();
+
+    missing.push("claude");
+    window.dispatchEvent(new Event("focus"));
+    await expect.element(quickPicker).not.toBeInTheDocument();
+    await expect.element(heading).toHaveTextContent(names[agent]);
+    expect(
+      heading.element().querySelector("svg.lucide-chevron-down")
+    ).toBeNull();
+
+    missing.pop();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await quickPicker.click();
+    await expect.element(agentOption(agent)).toBeChecked();
+    expect(page.getByRole("menuitemradio").elements()).toHaveLength(2);
+    expect(prefer).not.toHaveBeenCalled();
+  }
+);
 
 async function renderProject(
   { workspace, native }: ReturnType<typeof projectBridge>,

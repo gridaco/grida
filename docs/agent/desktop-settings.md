@@ -31,9 +31,16 @@ Select a category in its sidebar:
 
 In the Apple silicon development preview, choose **Agent settings…** from
 the model menu to set Grida, Claude or Codex as the default for new chats.
-You can also click the large icon or name in an empty workspace chat or
-pop-out. The checkmark shows the saved default. Existing conversations and
-unsent drafts stay with their agent.
+When you have a local agent installed, click the large icon or name in an
+empty workspace chat or pop-out to choose between Grida and installed
+agents. A checkmark identifies your default when it’s available. With only
+Grida available, the icon stays static.
+
+In **Settings → Agents**, choose **Set up ↗** beside an agent marked
+**Not installed** to open its official installation guide. Grida checks
+again when you return. If your default is missing, it stays selected.
+Reinstall it to keep using it, or choose another default. Existing
+conversations and unsent drafts stay with their agent.
 
 Choose **LLM Providers** below the list in **Settings → Agents** to
 manage Grida's model connections without changing your default. Claude and

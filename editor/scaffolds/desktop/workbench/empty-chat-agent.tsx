@@ -28,8 +28,9 @@ export function EmptyChatAgent({
   const preference = useAgentPreference();
   const [saving, setSaving] = useState(false);
 
+  const installed = preference.agents.filter((entry) => entry.available);
   const interactive =
-    preference.writable && preference.agents.length > 0 && !!onReselect;
+    preference.writable && installed.length > 1 && !!onReselect;
 
   async function choose(next: ChatAgent) {
     if (next === preference.agent) {
@@ -41,7 +42,6 @@ export function EmptyChatAgent({
       await preference.setAgent(next);
     } catch {
       toast.error("Couldn’t save your default agent. Try again.");
-      void preference.refresh();
     } finally {
       setSaving(false);
     }
@@ -79,28 +79,19 @@ export function EmptyChatAgent({
             aria-label="Default agent"
             className="min-w-40"
           >
-            {preference.agents.map((entry) => {
+            {installed.map((entry) => {
               const selected = entry.agent === preference.agent;
               return (
                 <DropdownMenuItem
                   key={entry.agent}
                   role="menuitemradio"
                   aria-checked={selected}
-                  disabled={!entry.available}
                   onSelect={() => void choose(entry.agent)}
                 >
                   <span aria-hidden>
                     <AgentMark agent={entry.agent} />
                   </span>
                   {names[entry.agent]}
-                  {!entry.available && (
-                    <span
-                      className="ml-auto text-xs text-muted-foreground"
-                      title={entry.reason}
-                    >
-                      Not found
-                    </span>
-                  )}
                   {selected && (
                     <CheckIcon aria-hidden className="ml-auto size-4" />
                   )}

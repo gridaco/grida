@@ -27,8 +27,11 @@ an approved HTTPS endpoint or a loopback HTTP endpoint.
 
 In the Desktop development preview, **Task input** uses the default agent
 chosen on Welcome or in **Settings → Agents**. In a new workspace, the
-first agent you see is your default. Clicking the large icon or name in
-an empty workspace chat or pop-out changes the same default.
+first agent you see is your default. The empty workspace chat and pop-out
+offer a quick picker for Grida and installed agents only. With Grida alone
+the icon is static. [Settings → Agents](./desktop-settings.md#agents) keeps
+missing agents visible with setup links and checks again on return. Losing
+an installation never changes the saved default.
 **Agent settings…** is the only settings shortcut in the model menu,
 including the expanded model list. Choose **LLM Providers** there to manage
 Grida's connections. Changing the default updates an empty chat and leaves

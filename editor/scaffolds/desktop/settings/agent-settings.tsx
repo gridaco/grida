@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
-import { ChevronRightIcon } from "lucide-react";
+import { ArrowUpRightIcon, ChevronRightIcon } from "lucide-react";
 import { SettingsNavigation } from "@/lib/desktop/settings-navigation";
 import { Button } from "@app/ui/components/button";
 import { RadioGroup, RadioGroupItem } from "@app/ui/components/radio-group";
@@ -40,7 +40,12 @@ export function AgentSettings() {
   );
 }
 
-/** The first-run screen offers only agents available on this device. */
+const setupGuides = {
+  codex: "https://learn.chatgpt.com/docs/codex/cli",
+  claude: "https://code.claude.com/docs/en/quickstart",
+} satisfies Record<Exclude<ChatAgent, "grida">, string>;
+
+/** Welcome only shows an unavailable agent if it is already the default. */
 export function AgentOptions({
   preference,
   onboarding = false,
@@ -51,7 +56,8 @@ export function AgentOptions({
   onSavingChange?: (saving: boolean) => void;
 }) {
   const { agent, agents, ready, setAgent, error } = preference;
-  const recommendationId = useId();
+  const groupId = useId();
+  const recommendationId = `${groupId}-recommended`;
   const recommendedAgent = onboarding ? undefined : "grida";
   const [pending, setPending] = useState<ChatAgent>();
   const [saveError, setSaveError] = useState<string>();
@@ -82,42 +88,60 @@ export function AgentOptions({
           onValueChange={(value) => void select(value)}
           className="gap-0 divide-y overflow-hidden rounded-xl border"
         >
-          {agents.map((entry) =>
-            onboarding && !entry.available ? null : (
-              <label
-                key={entry.agent}
-                className="flex min-h-11 cursor-pointer items-center gap-3 px-4 py-2.5 text-sm font-medium hover:bg-muted/50 has-disabled:cursor-default has-disabled:text-muted-foreground has-disabled:hover:bg-transparent"
+          {agents.map((entry) => {
+            const { agent: id, available } = entry;
+            if (onboarding && !available && id !== agent) return null;
+            const inputId = `${groupId}-${id}`;
+            const statusId = `${inputId}-status`;
+            return (
+              <div
+                key={id}
+                className="flex min-h-11 items-center gap-3 pr-4 text-sm font-medium hover:bg-muted/50 has-disabled:text-muted-foreground has-disabled:hover:bg-transparent"
               >
-                <span aria-hidden>
-                  <AgentMark agent={entry.agent} />
-                </span>
-                <span className="flex flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                  <span>{names[entry.agent]}</span>
-                  {entry.agent === recommendedAgent && (
+                <label
+                  htmlFor={inputId}
+                  className="flex flex-1 cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 self-stretch py-2.5 pl-4 aria-disabled:cursor-default"
+                  aria-disabled={!available}
+                >
+                  <span aria-hidden className="mr-1">
+                    <AgentMark agent={id} />
+                  </span>
+                  {names[id]}
+                  {id === recommendedAgent && (
                     <RecommendedBadge id={recommendationId} />
                   )}
-                </span>
-                {!entry.available && (
-                  <span
-                    title={entry.reason}
-                    className="text-xs font-normal text-muted-foreground"
-                  >
-                    Not found
+                </label>
+                {!available && id !== "grida" && (
+                  <span className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 py-2 text-xs font-normal">
+                    <span id={statusId}>Not installed</span>
+                    <a
+                      href={setupGuides[id]}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`Set up ${names[id]}`}
+                      className="inline-flex items-center gap-0.5 rounded-sm font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-ring"
+                    >
+                      Set up
+                      <ArrowUpRightIcon aria-hidden className="size-3.5" />
+                    </a>
                   </span>
                 )}
                 <RadioGroupItem
-                  value={entry.agent}
-                  aria-label={names[entry.agent]}
+                  id={inputId}
+                  value={id}
+                  aria-label={names[id]}
                   aria-describedby={
-                    entry.agent === recommendedAgent
-                      ? recommendationId
-                      : undefined
+                    !available
+                      ? statusId
+                      : id === recommendedAgent
+                        ? recommendationId
+                        : undefined
                   }
-                  disabled={!entry.available}
+                  disabled={!available}
                 />
-              </label>
-            )
-          )}
+              </div>
+            );
+          })}
         </RadioGroup>
       ) : error ? null : (
         <p className="text-sm text-muted-foreground" role="status">

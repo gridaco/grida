@@ -132,6 +132,51 @@ it("opens Agents directly, saves immediately and shows unavailable installations
   expect(set).toHaveBeenLastCalledWith("grida");
 });
 
+it("keeps a missing default checked, updates on return and lets the user switch explicitly", async () => {
+  const installed: ChatAgent[] = ["claude"];
+  const { set } = fixture(installed);
+  mount(<AgentSettings />);
+  await choice("Claude").click();
+  await expect.element(choice("Claude")).toBeChecked();
+  set.mockClear();
+  installed.pop();
+  window.dispatchEvent(new Event("focus"));
+  await expect.element(choice("Claude")).toBeDisabled();
+  await expect.element(choice("Claude")).toBeChecked();
+  for (const [name, url] of [
+    ["Claude", "https://code.claude.com/docs/en/quickstart"],
+    ["Codex", "https://learn.chatgpt.com/docs/codex/cli"],
+  ]) {
+    await expect
+      .element(choice(name))
+      .toHaveAccessibleDescription("Not installed");
+    const link = page.getByRole("link", { name: "Set up " + name });
+    await expect.element(link).toHaveAttribute("href", url);
+    await expect.element(link).toHaveAttribute("target", "_blank");
+    link
+      .element()
+      .addEventListener("click", (event) => event.preventDefault(), {
+        once: true,
+      });
+    await link.click();
+  }
+  installed.push("claude");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await expect.element(choice("Claude")).toBeEnabled();
+  await expect.element(choice("Claude")).toBeChecked();
+  await expect
+    .element(page.getByRole("link", { name: "Set up Claude" }))
+    .not.toBeInTheDocument();
+  expect(set).not.toHaveBeenCalled();
+
+  installed.pop();
+  window.dispatchEvent(new Event("focus"));
+  await expect.element(choice("Claude")).toBeDisabled();
+  await choice("Grida").click();
+  await expect.element(choice("Grida")).toBeChecked();
+  expect(set).toHaveBeenCalledExactlyOnceWith("grida");
+});
+
 it("opens Grida's LLM Providers in the same window without changing the default agent", async () => {
   const { set } = fixture();
   location.hash = "agents";
@@ -205,17 +250,37 @@ it("ignores a slow focus refresh when a newer preference has arrived", async () 
 });
 
 it("keeps the saved default if a local agent becomes unavailable while choosing it", async () => {
-  const { set } = fixture();
-  set.mockRejectedValueOnce(new Error("unavailable"));
+  const installed: ChatAgent[] = ["codex", "claude"];
+  const { set } = fixture(installed);
+  set.mockImplementationOnce(async () => {
+    installed.pop();
+    throw new Error("unavailable");
+  });
   mount(<AgentSettings />);
   await choice("Claude").click();
   await expect
     .element(page.getByRole("alert"))
     .toHaveTextContent("Couldn’t save");
+  await expect.element(choice("Claude")).toBeDisabled();
   await expect.element(choice("Grida")).toBeChecked();
   await choice("Codex").click();
   await expect.element(choice("Codex")).toBeChecked();
   await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it("preserves a missing default on Welcome without routing through Grida setup", async () => {
+  const { set } = fixture([]);
+  await set("codex");
+  set.mockClear();
+  mount(<FirstRunOnboarding onDone={() => {}} />);
+  await expect.element(choice("Codex")).toBeDisabled();
+  await expect.element(choice("Codex")).toBeChecked();
+  await expect.element(choice("Claude")).not.toBeInTheDocument();
+  await next.click();
+  await expect
+    .element(page.getByRole("heading", { name: "Choose a workspace" }))
+    .toBeVisible();
+  expect(set).not.toHaveBeenCalled();
 });
 
 it.each(["Claude", "Codex"])(

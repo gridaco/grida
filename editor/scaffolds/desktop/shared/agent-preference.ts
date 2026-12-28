@@ -43,6 +43,7 @@ class AgentPreferenceStore {
     if (this.api && this.listeners.size === 1) {
       this.stop = this.api.onChange(this.refresh);
       window.addEventListener("focus", this.refresh);
+      document.addEventListener("visibilitychange", this.onVisibilityChange);
       void this.refresh();
     }
     return () => {
@@ -52,8 +53,16 @@ class AgentPreferenceStore {
         window.clearTimeout(this.retry);
         this.stop?.();
         window.removeEventListener("focus", this.refresh);
+        document.removeEventListener(
+          "visibilitychange",
+          this.onVisibilityChange
+        );
       }
     };
+  };
+
+  private onVisibilityChange = () => {
+    if (!document.hidden) void this.refresh();
   };
 
   refresh = async () => {
@@ -84,8 +93,12 @@ class AgentPreferenceStore {
 
   setAgent = async (agent: ChatAgent) => {
     if (!this.api?.set) throw new Error("Agent settings unavailable.");
-    await this.api.set(agent);
-    await this.refresh();
+    try {
+      await this.api.set(agent);
+    } finally {
+      // Main can reject a stale choice if the CLI disappeared since discovery.
+      await this.refresh();
+    }
   };
 }
 

@@ -112,6 +112,22 @@ project's chats. A fresh composer has no saved conversation selected.
    one send and no second confirmation. Repeat with Codex. If the setting
    changes before the session opens, the message should remain unsent.
 
+## Installation changes
+
+1. With no local agents installed, open a new chat and pop it out. Check
+   that the Grida icon is static in both places, with no button or chevron.
+   In **Settings → Agents**, verify that Claude and Codex are disabled and
+   each shows **Not installed**. Check that **Set up ↗** opens the matching
+   official CLI guide in the system browser and leaves Grida selected.
+2. Make one local agent available and return. The row should enable and
+   the setup link should disappear. The quick picker should offer just
+   Grida and that agent. Choose the local agent.
+3. Make the selected agent unavailable and return. The agent should stay
+   checked and disabled in Settings, including after a reload. Check that
+   Home and the empty chat retain its identity. Reinstall it and confirm
+   that it works without another selection. Repeat the removal, then
+   explicitly choose Grida and verify that the new default sticks.
+
 ## Sending while connecting
 
 1. Send a first message in a new Claude chat. Check that the message appears
