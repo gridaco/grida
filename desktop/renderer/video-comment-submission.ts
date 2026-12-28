@@ -52,12 +52,28 @@ export class VideoCommentSubmission {
     };
   };
 
-  readonly trySubmit = (comment: VideoComment): string | undefined => {
+  readonly trySubmit = (comment: VideoComment): string | undefined =>
+    this.submit(comment, this.destination());
+
+  /** Keep the chat and turn selected at Send while dictation finishes. */
+  readonly captureSubmit = () => {
+    const current = this.destination();
+    const destination = current && { ...current };
+    return (comment: VideoComment): string | undefined => {
+      if (destination && !this.matchesDestination(destination))
+        return "Chat changed. Check the selected chat and send again.";
+      return this.submit(comment, destination);
+    };
+  };
+
+  private submit(
+    comment: VideoComment,
+    destination: Destination | undefined
+  ): string | undefined {
     if (this.entry)
       return this.sending
         ? "The previous comment is still sending. Try again shortly."
         : "Retry or dismiss the previous comment before sending this one.";
-    const destination = this.destination();
     if (!destination) return "Chat is not ready for this video comment.";
     // Keep the draft open if the editor cannot hand off this target. A pop-out
     // still validates the received context independently before sending.
@@ -70,11 +86,15 @@ export class VideoCommentSubmission {
     };
     this.entry = entry;
     void this.send(entry);
-  };
+  }
 
   readonly retry = (id: string): void => {
     const entry = this.entry;
-    if (entry?.id === id && !this.sending && this.matchesDestination(entry))
+    if (
+      entry?.id === id &&
+      !this.sending &&
+      this.matchesDestination(entry.destination)
+    )
       void this.send(entry);
   };
 
@@ -84,7 +104,7 @@ export class VideoCommentSubmission {
 
   readonly refreshDestination = (): void => {
     if (!this.entry || !this.state || this.sending) return;
-    const canRetry = this.matchesDestination(this.entry);
+    const canRetry = this.matchesDestination(this.entry.destination);
     if (this.state.canRetry !== canRetry)
       this.publish({ ...this.state, canRetry });
   };
@@ -100,7 +120,7 @@ export class VideoCommentSubmission {
     if (this.state) this.publish(null);
   }
 
-  private matchesDestination({ destination }: Entry): boolean {
+  private matchesDestination(destination: Destination): boolean {
     const current = this.destination();
     return (
       current?.projectId === destination.projectId &&
@@ -138,7 +158,7 @@ export class VideoCommentSubmission {
         ...note,
         status: unconfirmed ? "unconfirmed" : "failed",
         message: error instanceof Error ? error.message : String(error),
-        canRetry: this.matchesDestination(entry),
+        canRetry: this.matchesDestination(destination),
       });
     }
   }

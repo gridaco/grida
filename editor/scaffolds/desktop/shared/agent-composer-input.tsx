@@ -35,7 +35,6 @@ import {
 import {
   ArrowUpIcon,
   LoaderCircleIcon,
-  MicIcon,
   SquareIcon,
   Undo2Icon,
 } from "lucide-react";
@@ -52,8 +51,8 @@ import { AgentComposerEditSession } from "./agent-composer-edit-session";
 import type { ComposerVoice } from "./composer-voice";
 import {
   DictationActivity,
-  DictationButton,
   DictationSetupButton,
+  DictationToggle,
   useOpenVoiceSettings,
   useComposerVoice,
 } from "./composer-dictation-controls";
@@ -595,8 +594,6 @@ function AgentComposerInner({
   const canStopDictation =
     voiceState.state.phase === "starting" ||
     voiceState.state.phase === "recording";
-  const finishingDictation = voiceState.state.phase === "finishing";
-  const showDictationProgress = finishingDictation && !voiceState.sendPending;
   const escapeAction =
     !sending && !voiceState.active && primaryAction?.confirmWithEscape
       ? primaryAction
@@ -799,24 +796,11 @@ function AgentComposerInner({
         </div>
         {voiceState.supported &&
           (isDesktopVoiceReady(voiceState.settings) ? (
-            <DictationButton
-              escapeShortcut={canStopDictation}
-              label={
-                showDictationProgress
-                  ? "Transcribing…"
-                  : voiceState.active
-                    ? "Stop dictation"
-                    : "Dictate"
-              }
-              aria-disabled={finishingDictation || undefined}
-              className="aria-disabled:opacity-50"
-              disabled={!voiceState.active && (actionBusy || !composer.ready)}
-              onClick={(event) => {
-                if (finishingDictation) return;
-                if (voiceState.active) {
-                  stopDictation();
-                  return;
-                }
+            <DictationToggle
+              state={voiceState}
+              disabled={actionBusy || !composer.ready}
+              onStop={stopDictation}
+              onStart={(event) => {
                 if (!ownsDraft()) return;
                 const compact =
                   composer.isEmptyDraft() && !attachments && !selectionLabel;
@@ -831,21 +815,7 @@ function AgentComposerInner({
                   );
                 });
               }}
-            >
-              {showDictationProgress ? (
-                <LoaderCircleIcon
-                  aria-hidden="true"
-                  className="size-4 animate-spin motion-reduce:animate-none"
-                />
-              ) : voiceState.active ? (
-                <SquareIcon
-                  aria-hidden="true"
-                  className="size-3 fill-current"
-                />
-              ) : (
-                <MicIcon aria-hidden="true" className="size-4" />
-              )}
-            </DictationButton>
+            />
           ) : (
             <DictationSetupButton
               label={

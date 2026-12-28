@@ -27,9 +27,9 @@ async function run() {
   });
   const evaluate = (fn, ...args) =>
     contents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
-  const waitFor = async (description, predicate) => {
+  const waitFor = async (description, predicate, ...args) => {
     const deadline = Date.now() + 4_000;
-    while (!(await evaluate(predicate))) {
+    while (!(await evaluate(predicate, ...args))) {
       if (rendererErrors.length) throw new Error(rendererErrors.join("\n"));
       if (Date.now() >= deadline) throw new Error(`Timed out: ${description}`);
       await delay(20);
@@ -66,25 +66,31 @@ async function run() {
     );
     const chatDraft = "A separate Chat draft";
     await contents.insertText(chatDraft);
-    await click(() => {
+    const center = (selector) => {
       const { x, y, width, height } = document
-        .querySelector("button[data-role='video-media-item']")
+        .querySelector(selector)
         .getBoundingClientRect();
       return { x: x + width / 2, y: y + height / 2 };
-    }, "right");
-    await waitFor("the focused comment field", () =>
-      document.activeElement?.matches("textarea[aria-label='Comment']")
-    );
+    };
+    const openComment = async () => {
+      await click(center, "right", 0, "button[data-role='video-media-item']");
+      await waitFor("the focused comment field", () =>
+        document.activeElement?.matches("textarea[aria-label='Comment']")
+      );
+    };
+    const press = async (key) => {
+      for (const type of ["rawKeyDown", "keyUp"]) {
+        await contents.debugger.sendCommand("Input.dispatchKeyEvent", {
+          type,
+          key,
+          code: key,
+          windowsVirtualKeyCode: key === "Enter" ? 13 : 27,
+        });
+      }
+    };
+    await openComment();
     await contents.insertText("Tighten this cut");
-    const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
-    await contents.debugger.sendCommand("Input.dispatchKeyEvent", {
-      type: "rawKeyDown",
-      ...enter,
-    });
-    await contents.debugger.sendCommand("Input.dispatchKeyEvent", {
-      type: "keyUp",
-      ...enter,
-    });
+    await press("Enter");
     await waitFor(
       "the composer to close before Chat accepts",
       () =>
@@ -122,7 +128,7 @@ async function run() {
     );
     const attempts = await evaluate(() => window.filmCommentTest.attempts);
     assert.equal(attempts.length, 2);
-    assert.equal(attempts[0], attempts[1]);
+    assert.deepEqual(attempts[0], attempts[1]);
 
     await evaluate(() => window.filmCommentTest.acceptRetry());
     await waitFor(
@@ -143,6 +149,82 @@ async function run() {
         () => document.querySelector("[aria-label='Chat draft']").value
       ),
       chatDraft
+    );
+
+    const button = (name) => `button[aria-label="${name}"]`;
+    const clickButton = (name) => click(center, "left", 0, button(name));
+    const waitForButton = (name) =>
+      waitFor(
+        name,
+        (selector) => !!document.querySelector(selector),
+        button(name)
+      );
+    const dictate = async () => {
+      await clickButton("Dictate");
+      await waitFor(
+        "Send while recording",
+        () =>
+          !!document.querySelector('button[aria-label="Stop dictation"]') &&
+          !!document.querySelector('button[aria-label="Send to Chat"]:enabled')
+      );
+    };
+    const expectPending = async () => {
+      await waitForButton("Sending…");
+      assert.equal(
+        await evaluate(() => window.filmCommentTest.attempts.length),
+        2
+      );
+    };
+
+    await openComment();
+    await waitForButton("Dictate");
+    await contents.insertText("Cut");
+    await dictate();
+    await clickButton("Stop dictation");
+    await waitForButton("Transcribing…");
+    await evaluate(() => window.filmCommentTest.transcribe("earlier."));
+    await waitFor(
+      "the editable transcript",
+      () =>
+        document.querySelector('textarea[aria-label="Comment"]')?.value ===
+        "Cut earlier."
+    );
+    await dictate();
+    await clickButton("Send to Chat");
+    await expectPending();
+    await evaluate(() => window.filmCommentTest.transcribe(""));
+    await waitFor(
+      "an empty transcript to leave the draft open",
+      () =>
+        !!document.querySelector('button[aria-label="Dictate"]') &&
+        document.querySelector('textarea[aria-label="Comment"]')?.value ===
+          "Cut earlier."
+    );
+    await dictate();
+    await press("Escape");
+    await waitForButton("Transcribing…");
+    await press("Enter");
+    await expectPending();
+    await clickButton("Cancel dictation");
+    await waitForButton("Dictate");
+    assert.equal(
+      await evaluate(() => document.activeElement.value),
+      "Cut earlier."
+    );
+    await dictate();
+    await press("Enter");
+    await press("Enter");
+    await expectPending();
+    await evaluate(() => window.filmCommentTest.transcribe("Keep the audio."));
+    await waitFor(
+      "the dictated comment to close",
+      () => !document.querySelector('[aria-label="Media actions"]')
+    );
+    assert.deepEqual(
+      await evaluate(() =>
+        window.filmCommentTest.attempts.slice(2).map(({ text }) => text)
+      ),
+      ["Cut earlier. Keep the audio."]
     );
 
     await evaluate(() => {

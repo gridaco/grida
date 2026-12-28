@@ -1,5 +1,8 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { demoVoiceHost } from "@/app/(dev)/ui/components/composer/demo-voice";
+import { ComposerVoiceHostContext } from "@/scaffolds/desktop/shared/composer-dictation-controls";
+import type { ComposerVoice } from "@/scaffolds/desktop/shared/composer-voice";
 import { VideoCommentNotice } from "./video-comment-notice";
 import { VideoCommentSubmission } from "./video-comment-submission";
 import { VideoContextDismissal } from "./video-editor/context-dismissal";
@@ -11,7 +14,8 @@ import "./app.css";
 declare global {
   interface Window {
     filmCommentTest: {
-      attempts: string[];
+      attempts: { id: string; text: string }[];
+      transcribe?(text: string): void;
       failFirst(): void;
       acceptRetry(): void;
       mountMediaSelection(): () => void;
@@ -22,7 +26,7 @@ declare global {
 
 const firstDelivery = Promise.withResolvers<void>();
 const retryDelivery = Promise.withResolvers<void>();
-const attempts: string[] = [];
+const attempts: Window["filmCommentTest"]["attempts"] = [];
 const submission = new VideoCommentSubmission(
   () => ({
     projectId: "film",
@@ -30,13 +34,35 @@ const submission = new VideoCommentSubmission(
     window: null,
     target: "chat",
   }),
-  async (_comment, id) => {
-    attempts.push(id);
+  async ({ text }, id) => {
+    attempts.push({ id, text });
     await (attempts.length === 1
       ? firstDelivery.promise
       : retryDelivery.promise);
   }
 );
+
+// Use the gallery's synthetic stream and let the test finish recognition.
+const voice: ComposerVoice.Host = {
+  ...demoVoiceHost,
+  recognize(_, signal) {
+    const { promise, resolve } = Promise.withResolvers<string>();
+    signal.addEventListener(
+      "abort",
+      () => {
+        delete window.filmCommentTest.transcribe;
+        resolve("");
+      },
+      { once: true }
+    );
+    return {
+      result: promise,
+      stop: () => {
+        window.filmCommentTest.transcribe = resolve;
+      },
+    };
+  },
+};
 
 const item = {
   kind: "movie",
@@ -50,23 +76,28 @@ flushSync(() => {
     <main>
       <textarea aria-label="Chat draft" />
       <VideoCommentNotice submission={submission} />
-      <VideoMediaContextMenu
-        projectRoot="/projects/film"
-        readContext={(target) =>
-          tile.contains(target)
-            ? { card: tile, targets: [{ item }] }
-            : undefined
-        }
-        prepareComment={async () => ({
-          label: "Interview clip",
-          send: (text) =>
-            submission.trySubmit({
-              text,
-              context: "Interview clip at source frame 12",
-              label: "Interview clip",
-            }),
-        })}
-      />
+      <ComposerVoiceHostContext value={voice}>
+        <VideoMediaContextMenu
+          projectRoot="/projects/film"
+          readContext={(target) =>
+            tile.contains(target)
+              ? { card: tile, targets: [{ item }] }
+              : undefined
+          }
+          prepareComment={async () => ({
+            label: "Interview clip",
+            prepareSend: () => {
+              const submit = submission.captureSubmit();
+              return (text) =>
+                submit({
+                  text,
+                  context: "Interview clip at source frame 12",
+                  label: "Interview clip",
+                });
+            },
+          })}
+        />
+      </ComposerVoiceHostContext>
     </main>
   );
 });

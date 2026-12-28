@@ -23,8 +23,20 @@ picture and “move this earlier” can refer to a clip.
    target appears as a chip on the sent message.
 
 To move an open draft, right-click the new target or click it with **Comment**
-active. Grida carries your note to the new target. Press **Esc** to cancel a
-draft or **V** to return to **Select**.
+active. Grida carries your note to the new target. When you're not recording,
+press **Esc** to cancel a draft or **V** to return to **Select**.
+
+## Dictate a note
+
+After you [set up Voice](../../agent/desktop-settings.md#voice-dictation),
+choose **Dictate** and speak. While recording, you can do either of the following.
+
+- Choose **Stop dictation** or press **Esc** to review and edit the transcript.
+- Choose **Send to Chat** or press **Enter** to stop and send in one step.
+  Grida adds the transcript to any text you typed before sending the comment.
+
+If Grida recognizes no speech or you switch chats before transcription finishes,
+the draft stays open for review.
 
 ## What the agent receives
 

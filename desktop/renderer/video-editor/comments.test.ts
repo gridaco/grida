@@ -1,8 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { VideoCommentSubmission } from "../video-comment-submission";
-import type { VideoWorkspaceController } from "../video-workspace-controller";
 import { mountCommentOverlay } from "./comment-overlay";
-import { mountVideoComments } from "./comments";
+import { mountVideoComments, type OverlayCommentDraft } from "./comments";
 import {
   VideoContextDismissal,
   type VideoContextRetarget,
@@ -47,10 +46,10 @@ class ElementFixture extends EventTarget {
 
 function editor({
   mediaSkimming = false,
-  submitComment = vi.fn<VideoWorkspaceController["trySubmitComment"]>(),
+  captureSubmit = vi.fn<VideoCommentSubmission["captureSubmit"]>(),
 }: {
   mediaSkimming?: boolean;
-  submitComment?: VideoWorkspaceController["trySubmitComment"];
+  captureSubmit?: VideoCommentSubmission["captureSubmit"];
 } = {}) {
   const elements = Object.fromEntries(
     [
@@ -59,7 +58,6 @@ function editor({
       "comment-tool",
       "comment-composer",
       "comment-text",
-      "comment-error",
       "viewport",
       "timeline",
       "media",
@@ -133,6 +131,7 @@ function editor({
   const clearMediaSkim = vi.fn<() => void>(() => {
     mediaSkimming = false;
   });
+  const onDraftChange = vi.fn<(draft?: OverlayCommentDraft) => void>();
   const comments = mountVideoComments({
     shell: shell as unknown as HTMLElement,
     session: {
@@ -197,9 +196,8 @@ function editor({
     media: { clearSkim: clearMediaSkim, contextFor: () => undefined },
     contextDismissal,
     editingText: () => false,
-    submitComment,
-    onDraftChange:
-      vi.fn<(draft?: { label: string; signal: AbortSignal }) => void>(),
+    captureSubmit,
+    onDraftChange,
     report: vi.fn<(error: unknown) => void>(),
   });
 
@@ -227,6 +225,7 @@ function editor({
     drawRegion,
     commentTool: elements["comment-tool"],
     elements,
+    readDraft: () => onDraftChange.mock.lastCall?.[0],
     pause,
     pointer,
     retargetSkim,
@@ -449,25 +448,29 @@ test("a second timeline note stays open until the first handoff settles", async 
     }),
     deliver
   );
-  const { elements, pointer, shell, dispose } = editor({
-    submitComment: submission.trySubmit,
+  const { elements, pointer, shell, readDraft, dispose } = editor({
+    captureSubmit: submission.captureSubmit,
   });
   const form = elements["comment-composer"];
   const input = elements["comment-text"];
-  const send = () => form.dispatchEvent(new Event("submit"));
+  const send = () => {
+    const draft = readDraft()!;
+    const refusal = draft.prepareSend()(input.value);
+    if (!refusal) draft.close();
+    return refusal;
+  };
   const write = async (frame: number, text: string) => {
     pointer("contextmenu", shell, elements.timeline, [frame, 50]);
     await vi.waitFor(() => expect(form.hidden).toBe(false));
     input.value = text;
-    send();
+    return send();
   };
   try {
     await write(25, "Start here");
     expect(form.hidden).toBe(true);
-    await write(40, "Finish here");
+    expect(await write(40, "Finish here")).toMatch(/previous comment/);
     expect(form.hidden).toBe(false);
     expect(input.value).toBe("Finish here");
-    expect(elements["comment-error"].textContent).toMatch(/previous comment/);
     expect(deliver).toHaveBeenCalledOnce();
     first.resolve();
     await first.promise;
@@ -529,6 +532,7 @@ test.each(["contextmenu", "click"])(
         )
       );
       elements["comment-text"].value = "Keep this draft";
+      const original = editorScope.readDraft()!;
 
       pointer(input, backdrop, elements.timeline, [85, 60]);
       await vi.waitFor(() =>
@@ -542,6 +546,8 @@ test.each(["contextmenu", "click"])(
       );
       expect(transitions).toEqual([true]);
       expect(elements["comment-text"].value).toBe("Keep this draft");
+      expect(original.signal.aborted).toBe(true);
+      expect(editorScope.readDraft()!.signal.aborted).toBe(false);
       expect(backdrop.hidden).toBe(false);
     } finally {
       editorScope.dispose();

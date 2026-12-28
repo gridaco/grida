@@ -5,6 +5,10 @@ import { Tooltip as TooltipPrimitive } from "radix-ui";
 
 import { cn } from "../lib/utils";
 
+export const TooltipPortalContainer = React.createContext<HTMLElement | null>(
+  null
+);
+
 function TooltipProvider({
   delayDuration = 0,
   ...props
@@ -36,8 +40,9 @@ function TooltipContent({
   children,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Content>) {
+  const container = React.useContext(TooltipPortalContainer);
   return (
-    <TooltipPrimitive.Portal>
+    <TooltipPrimitive.Portal container={container}>
       <TooltipPrimitive.Content
         data-slot="tooltip-content"
         sideOffset={sideOffset}

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { TooltipPortalContainer } from "@app/ui/components/tooltip";
 import type { ViewerBridge } from "@nothing-sdk/editor/types";
 import { VideoCommentComposer } from "./comment-composer";
 import { VideoCommentPin } from "./comment-pin";
-import type { VideoWorkspaceController } from "../video-workspace-controller";
+import type { VideoCommentSubmission } from "../video-comment-submission";
+import type { OverlayCommentDraft } from "./comments";
 import {
   VIDEO_VIEWER,
   type VideoHostBridge,
@@ -16,20 +18,19 @@ export function VideoEditorSurface({
   projectRoot,
   projectEntry,
   onReady,
-  submitComment,
+  captureSubmit,
 }: {
   bridge: VideoHostBridge;
   projectId: string;
   projectRoot?: string;
   projectEntry?: string;
   onReady(projectId: string | undefined): void;
-  submitComment?: VideoWorkspaceController["trySubmitComment"];
+  captureSubmit?: VideoCommentSubmission["captureSubmit"];
 }) {
   const shell = useRef<HTMLElement>(null);
-  const [comment, setComment] = useState<{
-    label: string;
-    signal: AbortSignal;
-  }>();
+  const [tooltipContainer, setTooltipContainer] =
+    useState<HTMLDivElement | null>(null);
+  const [comment, setComment] = useState<OverlayCommentDraft>();
   useEffect(() => {
     if (!shell.current) return;
     const viewer = (window as Window & { [VIDEO_VIEWER]?: ViewerBridge })[
@@ -42,11 +43,11 @@ export function VideoEditorSurface({
       projectRoot,
       projectEntry,
       viewer,
-      submitComment,
+      captureSubmit,
       setComment,
       onReady
     );
-  }, [bridge, projectId, projectRoot, projectEntry, submitComment, onReady]);
+  }, [bridge, projectId, projectRoot, projectEntry, captureSubmit, onReady]);
 
   return (
     <section
@@ -85,13 +86,15 @@ export function VideoEditorSurface({
           hidden
         />
         <VideoCommentPin className="absolute" hidden />
-        <VideoCommentComposer
-          className="comment-composer motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-95 motion-safe:duration-150"
-          label={comment?.label}
-          draftSignal={comment?.signal}
-          sendDisabled={!comment}
-          hidden
-        />
+        <TooltipPortalContainer value={tooltipContainer}>
+          <VideoCommentComposer
+            className="comment-composer motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-95 motion-safe:duration-150"
+            draft={comment}
+            onSent={comment?.close}
+            hidden
+          />
+        </TooltipPortalContainer>
+        <div ref={setTooltipContainer} className="pointer-events-auto" />
       </div>
     </section>
   );

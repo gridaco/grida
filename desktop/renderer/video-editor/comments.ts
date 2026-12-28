@@ -4,7 +4,7 @@ import type {
   EditorPreviewSnapshot,
   EditorViewInspection,
 } from "@nothing-sdk/editor/viewer";
-import type { VideoWorkspaceController } from "../video-workspace-controller";
+import type { VideoCommentSubmission } from "../video-comment-submission";
 import {
   captureVideoComment,
   timelineCommentAt,
@@ -50,6 +50,18 @@ type CommentGesture = {
   context: ReturnType<VideoContextDismissal["begin"]>;
 };
 
+export type VideoCommentDraft = {
+  label: string;
+  signal?: AbortSignal;
+  /** Bind the destination when Send is pressed, before the text is final. */
+  prepareSend(): (text: string) => string | undefined;
+};
+
+export type OverlayCommentDraft = VideoCommentDraft & {
+  signal: AbortSignal;
+  close(): void;
+};
+
 export function mountVideoComments({
   shell,
   session,
@@ -59,7 +71,7 @@ export function mountVideoComments({
   media,
   contextDismissal,
   editingText,
-  submitComment,
+  captureSubmit,
   onDraftChange,
   report,
 }: {
@@ -74,10 +86,8 @@ export function mountVideoComments({
   >;
   contextDismissal: VideoContextDismissal;
   editingText(): boolean;
-  submitComment: VideoWorkspaceController["trySubmitComment"];
-  onDraftChange(
-    draft: { label: string; signal: AbortSignal } | undefined
-  ): void;
+  captureSubmit: VideoCommentSubmission["captureSubmit"];
+  onDraftChange(draft: OverlayCommentDraft | undefined): void;
   report(error: unknown): void;
 }) {
   function query<T extends HTMLElement = HTMLElement>(role: string): T {
@@ -90,7 +100,6 @@ export function mountVideoComments({
   const commentTool = query("comment-tool");
   const form = query("comment-composer");
   const input = query<HTMLTextAreaElement>("comment-text");
-  const status = query("comment-error");
   const panes: [VideoCommentSurface, HTMLElement | null][] = [
     ["preview", query("viewport")],
     ["timeline", query("timeline")],
@@ -149,7 +158,6 @@ export function mountVideoComments({
     onDraftChange(undefined);
     overlay.showDraft();
     input.value = "";
-    status.textContent = "";
     if (restoreFocus) returnFocus?.focus({ preventScroll: true });
     returnFocus = undefined;
   }
@@ -252,15 +260,23 @@ export function mountVideoComments({
     });
   }
 
-  function submitDraft(captured: CapturedVideoComment, text: string) {
-    if (signal.aborted || !inspect.isCurrent(captured.snapshot))
-      return "The project changed. Choose the comment target again.";
-    return submitComment({
-      text,
-      context: captured.context,
-      label: captured.label,
-      image: captured.image,
-    });
+  function commentDraft({
+    label,
+    context,
+    image,
+    snapshot,
+  }: CapturedVideoComment): VideoCommentDraft {
+    return {
+      label,
+      prepareSend() {
+        const submit = captureSubmit();
+        return (text) => {
+          if (signal.aborted || !inspect.isCurrent(snapshot))
+            return "The project changed. Choose the comment target again.";
+          return submit({ text, context, label, image });
+        };
+      },
+    };
   }
 
   function beginContext() {
@@ -313,8 +329,11 @@ export function mountVideoComments({
         if (text !== undefined) input.value = text;
         draftLifetime?.abort();
         draftLifetime = new AbortController();
-        onDraftChange({ label: captured.label, signal: draftLifetime.signal });
-        status.textContent = "";
+        onDraftChange({
+          ...commentDraft(captured),
+          signal: draftLifetime.signal,
+          close: () => closeDraft(form.contains(document.activeElement)),
+        });
         overlay.showDraft(draft);
         input.focus({ preventScroll: true });
       };
@@ -589,17 +608,6 @@ export function mountVideoComments({
     },
     { signal }
   );
-  form.addEventListener(
-    "submit",
-    (event) => {
-      event.preventDefault();
-      if (!draft) return;
-      const error = submitDraft(draft, input.value.trim());
-      if (error === undefined) closeDraft();
-      else status.textContent = error;
-    },
-    { signal }
-  );
   return {
     async prepareMediaComment(
       targets: MediaContext["targets"],
@@ -612,10 +620,7 @@ export function mountVideoComments({
       });
       if (!captured)
         throw new Error("The media target is no longer available.");
-      return {
-        label: captured.label,
-        send: (text: string) => submitDraft(captured, text),
-      };
+      return commentDraft(captured);
     },
     dispose() {
       abort.abort();
