@@ -1,11 +1,12 @@
 // GRIDA-SEC-004 — Project protocol updates into bounded, display-only facts.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { relative } from "node:path";
 import {
   ContentBlock,
   PlanUpdateContent,
   SessionUpdate,
   ToolCallContent,
+  type ImageContent,
   type PlanEntry,
   type ToolCallUpdate,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
@@ -17,7 +18,28 @@ type Picture = Extract<Activity.Item, { kind: "image" }>;
 export type TurnEvent =
   | { type: "activity"; item: Activity.Item }
   | { type: "tokens"; usage: Activity.Usage }
-  | { type: "picture"; item: Picture; data: string; mime: string };
+  | {
+      type: "picture";
+      item: Picture;
+      data: string;
+      mime: string;
+      pathDigest?: string;
+    };
+
+// Only associate a name supplied alongside the bytes. Never retain external
+// paths or open a destination supplied by an adapter.
+function pictureContent(block: ImageContent, savedPath?: unknown) {
+  const name =
+    Activity.imageReference(savedPath, "path") ??
+    Activity.imageReference(block.uri, "url");
+  return {
+    data: block.data,
+    mime: block.mimeType,
+    ...(name && {
+      pathDigest: createHash("sha256").update(name).digest("hex"),
+    }),
+  };
+}
 
 function tasks(entries: PlanEntry[]): Activity.Task[] {
   return entries
@@ -152,8 +174,7 @@ export class AcpTurnEvents {
               source: "attached",
               status: "unavailable",
             },
-            data: block.data,
-            mime: block.mimeType,
+            ...pictureContent(block),
           });
           if (++index === 16) break;
         }
@@ -277,8 +298,7 @@ export class AcpTurnEvents {
           send({
             type: "picture",
             item: { ...item, status: "unavailable" },
-            data: image.content.data,
-            mime: image.content.mimeType,
+            ...pictureContent(image.content, raw),
           });
         } else if (generation || old) emit(item);
         return item.source === "generated";

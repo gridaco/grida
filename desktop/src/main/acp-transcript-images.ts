@@ -10,12 +10,18 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { lstat, open, opendir, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { TranscriptActivity } from "../../../editor/lib/agent-chat/transcript-activity";
 import type { TurnEvent } from "./acp-turn-events";
 
 type History = { messages: TranscriptActivity.Record[] };
 type Image = Extract<TranscriptActivity.Item, { kind: "image" }>;
 const maxBytes = 6 * 1024 * 1024;
+const uuid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
+const codexSession = new RegExp(`^${uuid}$`);
+const codexOutput = new RegExp(`^exec-${uuid}\\.png$`);
 function dimensions(bytes: Buffer, mime: string) {
   const fits = (w: number, h: number) =>
     w > 0 && h > 0 && w <= 8192 && h <= 8192 && w * h <= 16777216;
@@ -35,7 +41,7 @@ function dimensions(bytes: Buffer, mime: string) {
   }
   return false;
 }
-const hash = (bytes: Buffer) =>
+const hash = (bytes: Buffer | string) =>
   createHash("sha256").update(bytes).digest("hex");
 
 function digests(chats: History[]) {
@@ -73,6 +79,77 @@ export function readPrivateImage(path: string, limit: number) {
 }
 
 export namespace AcpTranscriptImages {
+  /** Older chats retained the image but dropped its external path. Match
+   * only those bytes in this session's fixed output directory. A partial
+   * scan could miss a duplicate, so discard all matches on error or overflow. */
+  export async function recoverCodexReferences(
+    peer: string,
+    retained: ReadonlySet<string>,
+    home = homedir()
+  ): Promise<Map<string, string>> {
+    const uid = process.getuid?.();
+    if (uid === undefined || !retained.size || !codexSession.test(peer))
+      return new Map();
+    const matches = new Map<string, string>();
+    const seen = new Set<string>();
+    try {
+      const root = join(home, ".codex");
+      const outputs = join(root, "generated_images");
+      const directory = join(outputs, peer);
+      for (const parent of [home, root, outputs, directory]) {
+        const info = await lstat(parent);
+        if (!info.isDirectory() || info.uid !== uid || info.mode & 0o022)
+          return new Map();
+      }
+      if ((await realpath(directory)) !== directory) return new Map();
+      let entries = 32;
+      let budget = 32 * 1024 * 1024;
+      for await (const entry of await opendir(directory)) {
+        if (--entries < 0) return new Map();
+        if (!entry.isFile() || !codexOutput.test(entry.name)) continue;
+        const path = join(directory, entry.name);
+        const file = await open(
+          path,
+          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+        );
+        try {
+          const info = await file.stat();
+          if (
+            !info.isFile() ||
+            info.uid !== uid ||
+            info.nlink !== 1 ||
+            info.mode & 0o022 ||
+            info.size < 33 ||
+            info.size > maxBytes
+          )
+            continue;
+          budget -= info.size;
+          if (budget < 0 || (await realpath(path)) !== path) return new Map();
+          const current = await lstat(path);
+          if (info.dev !== current.dev || info.ino !== current.ino)
+            return new Map();
+          const bytes = Buffer.alloc(info.size);
+          if (
+            (await file.read(bytes)).bytesRead !== info.size ||
+            (await file.stat()).ctimeMs !== info.ctimeMs
+          )
+            return new Map();
+          if (!dimensions(bytes, "image/png")) continue;
+          const digest = hash(bytes);
+          if (!retained.has(digest)) continue;
+          if (seen.has(digest)) matches.delete(digest);
+          else matches.set(digest, hash(path));
+          seen.add(digest);
+        } finally {
+          await file.close();
+        }
+      }
+    } catch {
+      return new Map();
+    }
+    return matches;
+  }
+
   export function read(file: string, chat: History, id: string) {
     const mime = digests([chat]).get(id);
     if (!mime || !/^[a-f0-9]{64}$/.test(id)) throw Error("Unknown image");
@@ -84,7 +161,7 @@ export namespace AcpTranscriptImages {
   export function retain(
     file: string,
     chats: History[],
-    { item, mime, data }: Extract<TurnEvent, { type: "picture" }>
+    { item, mime, data, pathDigest }: Extract<TurnEvent, { type: "picture" }>
   ): Image {
     if (
       (mime !== "image/png" && mime !== "image/jpeg") ||
@@ -97,7 +174,13 @@ export namespace AcpTranscriptImages {
     const digest = hash(bytes);
     const prior = digests(chats);
     if (!prior.has(digest) && prior.size >= 32) return item;
-    const result: Image = { ...item, status: "ready", mime, digest };
+    const result: Image = {
+      ...item,
+      status: "ready",
+      mime,
+      digest,
+      ...(pathDigest && { pathDigest }),
+    };
     try {
       writeFileSync(file + "." + digest, bytes, { mode: 0o600, flag: "wx" });
     } catch {

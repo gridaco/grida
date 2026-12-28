@@ -40,10 +40,14 @@ messages.map((m, i) => (
   immediately. Inline links use the favicon from the shared page snapshot
   when available. A surface can omit the service to render ordinary links.
   Desktop supplies the workspace media resolver before choosing the chat
-  agent. Relative raster paths display inline and open fullscreen, including
+  agent. Project raster links and embeds display inline and open fullscreen, including
   in Videos and pop-outs. In-workspace file URLs require a known project root.
   Unavailable files retain their alt text. Each image is a live reference to the
   workspace, so reopening a chat loads the current file.
+  For local paths outside the project, a surface can supply `reply_media.Retained`.
+  An exact path fingerprint identifies a prior image in the same chat. The
+  preview reader receives only its content digest. Labelled links open the
+  retained viewer, including when Videos has no workspace file opener.
   Project audio and video links keep their file action and add a player below
   the paragraph. Explicit media embeds render in place. Desktop provides
   waveform peaks for eligible project tracks and a native context menu

@@ -1223,6 +1223,14 @@ actions.
   inline PNG and JPEG data. Main checks active window and chat membership
   before reading a digest, rejects links and verifies ownership, size and
   content hash. A tool's file name or remote URL never grants a preview read.
+  Desktop can match a local image link to a retained result using a hash of
+  the exact output path supplied with the pixels. Only the retained content
+  digest can be used for display. For older Codex results without a path
+  hash, Main can check a bounded set of owned, regular PNGs in the original
+  session's fixed output directory. It accepts only a unique match to bytes
+  already in that chat. No Markdown destination selects a directory or file
+  for this check. [Recovery tests](desktop/src/main/acp-transcript-images.test.ts)
+  cover links, ownership permissions, ambiguity and resource limits.
   [Workspace](desktop/src/main/acp-workspace.test.ts) and
   [window tests](desktop/scripts/acp-chat-windows.test.ts) cover chat changes,
   reload, corruption, deletion and pop-out handoff.

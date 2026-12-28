@@ -84,3 +84,61 @@ it("rejects invalid positions, duplicate rows and opaque tool or image data", ()
     );
   }
 });
+
+it("keeps earlier links bound to the original result when a name is reused", () => {
+  const pathDigest = "c".repeat(64);
+  const result = (digest: string): Activity.Record => ({
+    text: "",
+    timeline: [
+      {
+        at: 0,
+        item: {
+          kind: "image",
+          id: digest,
+          source: "generated",
+          status: "ready",
+          digest,
+          pathDigest,
+          mime: "image/png",
+        },
+      },
+    ],
+  });
+  const first = "a".repeat(64);
+  const second = "b".repeat(64);
+  const text = { text: "See the preview" };
+  const lookup = Activity.imageReferences([
+    text,
+    result(first),
+    text,
+    result(second),
+    text,
+  ]);
+  expect(lookup.map((read) => read?.(pathDigest)?.digest)).toEqual([
+    undefined,
+    first,
+    first,
+    second,
+    second,
+  ]);
+  expect(lookup[4]?.(first)).toBeUndefined();
+});
+
+it("only matches exact local destinations and decodes URL escapes once", () => {
+  const path = "/Users/test/Outside folder/100%20.png";
+  expect(Activity.imageReference(path, "path")).toBe(path);
+  expect(
+    Activity.imageReference("file://localhost" + encodeURI(path), "url")
+  ).toBe(path);
+  for (const value of [
+    "file://other/cover.png",
+    "//other/cover.png",
+    "../cover.png",
+    "/x/%2e%2e/cover.png",
+    "/x/%5ccover.png",
+    "/x/cover.png?v=2",
+    "/x/cover.svg",
+    "https://example.com/cover.png",
+  ])
+    expect(Activity.imageReference(value, "url")).toBeUndefined();
+});

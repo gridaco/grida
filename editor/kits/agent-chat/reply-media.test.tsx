@@ -117,6 +117,22 @@ describe("workspace reply images", () => {
     expect(html).not.toContain('aria-haspopup="dialog"');
   });
 
+  it("previews ordinary project image links and keeps a linked thumbnail single", () => {
+    const resolve = reply_media.workspaceResolver(ROOT, () => MEDIA_URL);
+    const html = render(`[Open poster](${REFERENCE})`, resolve);
+    expect(html).toContain("Open poster");
+    expect(html).toContain(`<img src="${MEDIA_URL}"`);
+    const thumbnail = render(
+      `[![Poster](${REFERENCE})](${REFERENCE})`,
+      resolve
+    );
+    expect(thumbnail.match(/<img\b/g)).toHaveLength(1);
+    expect(render("[Outside](/outside/cover.png)", resolve)).not.toContain(
+      "<img"
+    );
+    expect(render("`[Example](cover.png)`", resolve)).not.toContain("<img");
+  });
+
   it("uses the fallback without a media URL and leaves ordinary rendering opt-in", () => {
     const markdown = `![Poster](${REFERENCE})`;
     const resolve = vi.fn<Resolve>();

@@ -72,6 +72,12 @@ on Linux. Only images backed by a project file offer this shortcut.
 The preview reads the current file. If you move or delete it, the chat can
 show **Image unavailable**. Restore it at the same path and reopen the chat.
 
+In the Desktop development preview, Claude or Codex can link back to an
+image already shown in the same chat. For example, Codex may save a generated
+image outside your project. If the link matches the original path, you can
+open the saved chat preview, copy it or download it. This copy won't reflect
+later edits to the file. An unrelated path outside the project won't load.
+
 ## Play audio or video from the project
 
 When an agent links to a project clip or track in a reply, look for a player

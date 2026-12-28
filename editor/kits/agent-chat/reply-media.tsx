@@ -1,6 +1,12 @@
 "use client";
 
-import { createContext, useContext, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import type { StreamdownProps } from "streamdown";
 import { FullscreenImagePreview } from "@/kits/image-preview";
 import { AudioPlayer } from "@/kits/audio-player";
@@ -12,6 +18,8 @@ import {
 } from "@/lib/desktop/browser-open-context";
 import { DesktopImagePolicy } from "@/lib/desktop/image-policy";
 import { WorkspaceArtifact } from "@/lib/desktop/workspace-artifact";
+import { TranscriptActivity } from "@/lib/agent-chat/transcript-activity";
+import { AttachmentImagePreview } from "./retained-media-preview";
 import { workspace_links } from "./workspace-links";
 
 type Node = {
@@ -34,6 +42,13 @@ export namespace reply_media {
   const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
   export const Workspace = createContext<Resolve | undefined>(undefined);
+  export const Retained = createContext<
+    | {
+        lookup: TranscriptActivity.ImageLookup;
+        readImage: AttachmentImagePreview.ReadImage;
+      }
+    | undefined
+  >(undefined);
   export const WebSources = createContext<readonly string[] | undefined>(
     undefined
   );
@@ -155,13 +170,13 @@ export namespace reply_media {
         node.tagName = "grida-reply-image";
         node.properties = { reference, alt: node.properties?.alt, linked };
       });
-      appendPlayers(tree);
+      linkMedia(tree);
     };
   }
 
   // Put linked clips below the paragraph. Keep its prose, file action and
   // thread references intact, without nesting playback controls in a link.
-  function appendPlayers(node: Node, clips = new Set<string>()) {
+  function linkMedia(node: Node, clips = new Set<string>()) {
     if (!node.children) return;
     const block =
       node.type === "root" ||
@@ -170,8 +185,13 @@ export namespace reply_media {
     if (node.tagName === "a" && typeof node.properties?.href === "string") {
       const path = workspace_links.reference(node.properties.href);
       if (path && PlaybackFile.kind(path)) players.add(path);
+      // Leave linked thumbnails intact. The enclosing link owns their action.
+      if (path && RASTER.test(path) && !node.children.some(containsImage)) {
+        node.tagName = "grida-reply-image-link";
+        node.properties = { href: node.properties.href };
+      }
     }
-    for (const child of node.children) appendPlayers(child, players);
+    for (const child of node.children) linkMedia(child, players);
     if (block)
       for (const reference of players) {
         node.children.push({
@@ -181,6 +201,98 @@ export namespace reply_media {
           children: [],
         });
       }
+  }
+
+  function containsImage(node: Node): boolean {
+    return (
+      node.tagName === "grida-reply-image" ||
+      node.tagName === "img" ||
+      !!node.children?.some(containsImage)
+    );
+  }
+
+  // A match resolves only to bytes already held for this chat. No path from
+  // the Markdown ever crosses the retained-image reader boundary.
+  function RetainedImage({
+    path,
+    alt,
+    linked,
+    caption,
+    fallback,
+  }: {
+    path: string;
+    alt?: string;
+    linked?: boolean;
+    caption?: ReactNode;
+    fallback: ReactNode;
+  }) {
+    const retained = useContext(Retained);
+    const [key, setKey] = useState<string>();
+    useEffect(() => {
+      let current = true;
+      void crypto.subtle
+        .digest("SHA-256", new TextEncoder().encode(path))
+        .then((bytes) => {
+          if (current) setKey(new Uint8Array(bytes).toHex());
+        })
+        .catch(() => {
+          if (current) setKey("");
+        });
+      return () => {
+        current = false;
+      };
+    }, [path]);
+    if (key === undefined) return caption ?? null;
+    const image = key && retained?.lookup(key);
+    if (!image || !retained) return fallback;
+    return (
+      <AttachmentImagePreview.Retained
+        digest={image.digest}
+        mime={image.mime}
+        readImage={retained.readImage}
+        name={alt || path.split("/").at(-1)!}
+        caption={caption}
+        linked={linked}
+      />
+    );
+  }
+
+  function LinkedImage({
+    href,
+    children,
+  }: Record<string, unknown> & { children?: ReactNode }) {
+    const resolve = useContext(Workspace);
+    const retained = useContext(Retained);
+    if (typeof href !== "string") return children;
+    const link = (
+      <workspace_links.Link href={href}>{children}</workspace_links.Link>
+    );
+    const reference = workspace_links.reference(href);
+    if (!reference) return link;
+    const src = resolve?.(reference);
+    if (src) {
+      const name = workspace_links.filePath(reference)?.split("/").at(-1) ?? "";
+      return (
+        <>
+          {link}
+          <span className="block">
+            <Preview key={src} src={src} alt={name} linked={false} />
+          </span>
+        </>
+      );
+    }
+    const path =
+      retained && TranscriptActivity.imageReference(reference, "url");
+    return path ? (
+      <RetainedImage
+        key={path}
+        path={path}
+        caption={children}
+        fallback={link}
+      />
+    ) : (
+      link
+    );
   }
 
   export function Player({
@@ -324,6 +436,7 @@ export namespace reply_media {
 
   function Image({ reference, alt, linked }: Record<string, unknown>) {
     const resolve = useContext(Workspace);
+    const retained = useContext(Retained);
     const sources = useContext(WebSources);
     const label = typeof alt === "string" ? alt : "";
     const inLink = linked === true;
@@ -344,6 +457,18 @@ export namespace reply_media {
       return <Unavailable alt={label} web={web} blocked linked={inLink} />;
     }
     const src = web?.href ?? resolve?.(reference);
+    const path =
+      !src && retained && TranscriptActivity.imageReference(reference, "url");
+    if (path)
+      return (
+        <RetainedImage
+          key={path}
+          path={path}
+          alt={label}
+          linked={inLink}
+          fallback={<Unavailable alt={label} />}
+        />
+      );
     return src ? (
       <Preview key={src} src={src} alt={label} linked={inLink} web={web} />
     ) : (
@@ -363,6 +488,7 @@ export namespace reply_media {
     components: {
       ...workspace_links.components,
       "grida-reply-image": Image,
+      "grida-reply-image-link": LinkedImage,
       "grida-reply-player": LinkedPlayer,
     },
   } satisfies Pick<StreamdownProps, "rehypePlugins" | "components">;

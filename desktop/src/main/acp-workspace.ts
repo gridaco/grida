@@ -879,6 +879,7 @@ class ChatSession {
   private readonly reviewedModes = new Set<string>();
 
   private forking = false;
+  private checkedImageReferences = false;
   constructor(
     readonly chat: Chat,
     private readonly host: Host,
@@ -978,6 +979,10 @@ class ChatSession {
   }
   present(home?: Exclude<HomeChat, "grida">) {
     this.presented = true;
+    if (!this.checkedImageReferences) {
+      this.checkedImageReferences = true;
+      void this.recoverImageReferences();
+    }
     if (home && (home.text.trim() || home.choices.length)) {
       this.status = "connecting";
       void this.start(
@@ -987,6 +992,50 @@ class ChatSession {
         { homeChoices: home.choices }
       );
     } else this.preparePresentedChat();
+  }
+  // Older Codex replies retained the pixels but discarded external names.
+  // Only repair results still present in the same conversation after the read.
+  private async recoverImageReferences() {
+    const { agent, peer, messages } = this.chat;
+    if (agent !== "codex" || !peer) return;
+    const missing = new Set<string>();
+    for (const message of messages)
+      for (const { item } of message.timeline ?? [])
+        if (
+          item.kind === "image" &&
+          item.source === "generated" &&
+          item.digest &&
+          !item.path &&
+          !item.pathDigest
+        )
+          missing.add(item.digest);
+    if (!missing.size) return;
+    const names = await AcpTranscriptImages.recoverCodexReferences(
+      peer,
+      missing
+    );
+    if (!names.size || this.closed || this.chat.peer !== peer) return;
+    let changed = false;
+    for (const message of this.chat.messages)
+      for (const { item } of message.timeline ?? []) {
+        if (
+          item.kind !== "image" ||
+          item.source !== "generated" ||
+          !item.digest ||
+          item.path ||
+          item.pathDigest
+        )
+          continue;
+        const pathDigest = names.get(item.digest);
+        if (pathDigest) {
+          item.pathDigest = pathDigest;
+          changed = true;
+        }
+      }
+    if (changed) {
+      this.save();
+      this.publish(false);
+    }
   }
   private preparePresentedChat() {
     if (!this.presented) return;

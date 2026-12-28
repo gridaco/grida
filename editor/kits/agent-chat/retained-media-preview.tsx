@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -19,6 +20,7 @@ type Media = "image" | "video";
 /** A retained raster display capability, independent from paths and model input. */
 export namespace AttachmentImagePreview {
   export type Loader = (previewId: string) => Promise<Blob>;
+  export type ReadImage = (digest: string) => Promise<Uint8Array>;
   type Snapshot = Readonly<{
     source: string | null;
     status: "idle" | "loading" | "ready" | "unavailable";
@@ -149,26 +151,69 @@ export namespace AttachmentImagePreview {
     }
   }
 
+  /** A chat's retained image has the same reader in a tool result and a reply. */
+  export function Retained({
+    digest,
+    mime,
+    name,
+    readImage,
+    linked = false,
+    caption,
+  }: {
+    digest: string;
+    mime: string;
+    name: string;
+    readImage?: ReadImage;
+    linked?: boolean;
+    caption?: ReactNode;
+  }) {
+    const load = useCallback(
+      async (id: string) => {
+        if (!readImage) throw Error("Image unavailable");
+        return new Blob([new Uint8Array(await readImage(id))], { type: mime });
+      },
+      [mime, readImage]
+    );
+    return linked ? (
+      <Inline
+        previewId={digest}
+        loader={load}
+        fallback={name}
+        className="inline-block max-w-52"
+      />
+    ) : (
+      <View
+        previewId={digest}
+        loader={load}
+        name={name}
+        maxBytes={6291456}
+        caption={caption}
+      />
+    );
+  }
+
   export function View({
     previewId,
     loader,
     name,
     maxBytes,
     disclosure,
+    caption,
   }: {
     previewId: string;
     loader: Loader;
     name: string;
     maxBytes?: number;
     disclosure?: ComponentProps<typeof FullscreenImagePreview>["disclosure"];
+    caption?: ReactNode;
   }) {
-    const { preview, state, target } = usePreview<HTMLDivElement>(
+    const { preview, state, target } = usePreview<HTMLSpanElement>(
       previewId,
       loader,
       maxBytes
     );
     return (
-      <div ref={target}>
+      <span ref={target} className="block">
         <FullscreenImagePreview
           loadImage={preview.load}
           alt={name}
@@ -176,6 +221,9 @@ export namespace AttachmentImagePreview {
           downloadName={name}
           disclosure={disclosure}
         >
+          {caption && (
+            <span className="mb-1 block font-medium underline">{caption}</span>
+          )}
           {state.source ? (
             <Thumbnail
               source={state.source}
@@ -203,7 +251,7 @@ export namespace AttachmentImagePreview {
             </span>
           )}
         </FullscreenImagePreview>
-      </div>
+      </span>
     );
   }
 

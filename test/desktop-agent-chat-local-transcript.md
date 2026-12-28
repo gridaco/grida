@@ -7,12 +7,13 @@ tags: [agent-chat, local, subagents, transcript, history]
 status: untested
 severity: high
 date: 2026-12-27
-updated: 2026-12-28
+updated: 2026-12-29
 automatable: partial
 covered_by:
   - desktop/src/main/acp-workspace.test.ts
   - desktop/src/main/acp-child-activity.test.ts
   - desktop/src/main/acp-turn-events.test.ts
+  - desktop/src/main/acp-transcript-images.test.ts
   - desktop/scripts/acp-chat-windows.test.ts
   - editor/lib/agent-chat/transcript-activity.test.ts
   - editor/scaffolds/desktop/workbench/acp-tool-activity.browser.tsx
@@ -42,6 +43,10 @@ turn's details are collapsed. Reopening never runs the commands a second time.
    conversation to the main window and compare them.
 3. If the agent supports image generation, request an inline image. Collapse
    the turn and open the preview. Confirm that closing it restores the chat.
+   In Videos, ask Codex for a link to the generated PNG in its output
+   folder. Open the later link and check that it shows the same image.
+   Try a Markdown image embed too. A different path with the same filename
+   must not show the image. Switch to a different chat and back.
 4. Quit the app and reopen the same folder. Check the earlier turn again,
    including any preview. No task should be sent again. Repeat with the
    other agent. Record unavailable capabilities separately.
@@ -50,7 +55,7 @@ turn's details are collapsed. Reopening never runs the commands a second time.
    it fullscreen. In both views, right-click the image. Use **Copy Image**
    and paste into an image editor. Reveal the file and check that the OS
    selects the original GIF. Repeat after reloading, popping out and returning
-   the chat. A path outside the project should remain unavailable.
+   the chat. An outside file with no retained result should remain unavailable.
 
 6. In Videos, ask for relative links to a project MP4 and MP3. Keep the
    activity collapsed. Check that neither plays until you press Play. Seek,

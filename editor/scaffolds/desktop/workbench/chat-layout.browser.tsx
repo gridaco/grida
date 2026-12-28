@@ -290,6 +290,70 @@ it("resolves local agent reply images through the Videos workspace", async () =>
   );
 });
 
+it("reopens retained images from later links in Videos without reading an outside file", async () => {
+  const { project, draft, bridge } = codexProject("codex");
+  draft.film = { projectId: "video", channel: "test" };
+  const path = "/Users/test/.codex/generated_images/session/exec-frog.png";
+  const digest = "a".repeat(64);
+  const pathDigest =
+    "e2c5be8e1522cb4f04aab6fe290cd4567f7854399f8877d716a417aa4687d3de";
+  const readImage = vi.fn<NonNullable<AcpBridge["readImage"]>>(async () =>
+    Uint8Array.from(
+      atob(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+      ),
+      (c) => c.charCodeAt(0)
+    )
+  );
+  draft.messages = [
+    {
+      id: "one",
+      role: "assistant",
+      tools: [],
+      text: "Done",
+      timeline: [
+        {
+          at: 0,
+          item: {
+            kind: "image",
+            id: "result",
+            digest,
+            pathDigest,
+            mime: "image/png",
+            source: "generated",
+            status: "ready",
+          },
+        },
+      ],
+    },
+    { id: "two", role: "user", tools: [], text: "Is that saved?" },
+    {
+      id: "three",
+      role: "assistant",
+      tools: [],
+      text: `[Open the generated image](${path})\n\n![Frog](file://${path})\n\n![Unrelated](/elsewhere/exec-frog.png)`,
+    },
+  ];
+  const media = vi.fn<() => string>();
+  await renderProject(project, { ...bridge, readImage }, 360, media);
+  const linked = page.getByRole("img", { name: "exec-frog.png" });
+  await expect.element(linked).toBeVisible();
+  await expect
+    .element(page.getByRole("img", { name: "Frog", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByText("Image unavailable: Unrelated"))
+    .toBeVisible();
+  await page.getByText("Open the generated image").click();
+  await expect
+    .element(page.getByRole("dialog", { name: "Preview exec-frog.png" }))
+    .toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  expect(media).not.toHaveBeenCalled();
+  expect(readImage).toHaveBeenCalledWith(draft.chatId, digest);
+  expect(readImage.mock.calls.every((args) => args[1] === digest)).toBe(true);
+});
+
 it("shows the saved default as the first agent in a new workspace", async () => {
   const { project, draft, bridge, opening, handoff } = codexProject("grida");
   await renderProject(project, bridge, 360);

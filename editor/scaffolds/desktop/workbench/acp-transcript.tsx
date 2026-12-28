@@ -21,6 +21,7 @@ import { GitForkIcon } from "lucide-react";
 import { useConversationContext } from "@app/ui/ai-elements/conversation";
 import { MessageAction } from "@app/ui/ai-elements/message";
 import { TranscriptActivity } from "@/lib/agent-chat/transcript-activity";
+import { reply_media } from "@/kits/agent-chat/reply-media";
 import {
   TranscriptActivityView,
   TranscriptUsage,
@@ -186,6 +187,10 @@ export function AcpTranscript({
     const load = controller.readImage;
     return load ? (id: string) => load(chatId, id) : undefined;
   }, [controller, chatId]);
+  const imageReferences = useMemo(
+    () => TranscriptActivity.imageReferences(messages),
+    [messages]
+  );
   const blocks = useMemo(
     () => rows.flat().filter((row) => row.kind === "message"),
     [rows]
@@ -261,6 +266,7 @@ export function AcpTranscript({
               }
               message={message}
               readImage={readImage}
+              lookup={imageReferences[index]}
               priorModel={messages[index - 2]?.model}
               rows={rows[index]}
               previous={messages[index - 1]}
@@ -383,6 +389,7 @@ function TranscriptMessage({
   bindReply,
   priorModel,
   readImage,
+  lookup,
   message,
   rows,
   previous,
@@ -400,6 +407,7 @@ function TranscriptMessage({
   rows: Row[];
   priorModel?: string;
   readImage?: ReadImage;
+  lookup?: TranscriptActivity.ImageLookup;
   previous?: AcpMessage;
   active: boolean;
   uncertain: boolean;
@@ -472,7 +480,9 @@ function TranscriptMessage({
   );
 
   return (
-    <>
+    <reply_media.Retained
+      value={readImage && lookup ? { lookup, readImage } : undefined}
+    >
       {priorModel && message.model && message.model !== priorModel && (
         <ModelChangeDivider from={priorModel} to={message.model} />
       )}
@@ -602,7 +612,7 @@ function TranscriptMessage({
       {message.usage && lastText === -1 && (
         <TranscriptUsage usage={message.usage} />
       )}
-    </>
+    </reply_media.Retained>
   );
 }
 

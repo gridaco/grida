@@ -243,6 +243,37 @@ describe("display facts for a single live turn", () => {
     }
     expect(JSON.stringify(events)).not.toContain("private");
   });
+  it("associates external names only with the inline image without persisting the path", () => {
+    const { events, receive } = harness();
+    const path = "/Users/test/Outside folder/test.png";
+    const uri = "file://" + encodeURI(path);
+    for (const savedPath of [path, undefined]) {
+      receive({
+        sessionUpdate: "tool_call_update",
+        toolCallId: savedPath ? "generated" : "viewed",
+        title: "Image generation",
+        status: "completed",
+        content: [
+          {
+            type: "content",
+            content: {
+              type: "image",
+              data: "test",
+              mimeType: "image/png",
+              uri,
+            },
+          },
+        ],
+        rawOutput: { savedPath },
+      });
+      expect(events.at(-1)).toMatchObject({
+        type: "picture",
+        pathDigest:
+          "6ba6ce5234be193841bde193616d9807602acec746e18d0a2961a47097f7587f",
+      });
+    }
+    expect(JSON.stringify(events)).not.toContain("Outside");
+  });
   it("keeps an image failure terminal across metadata patches and honors withdrawn paths", () => {
     const { events, receive } = harness();
     const update = {

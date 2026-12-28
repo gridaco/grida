@@ -46,6 +46,8 @@ export namespace TranscriptActivity {
         digest?: string;
         mime?: "image/png" | "image/jpeg";
         path?: string;
+        /** Exact local output name fingerprint. Never a file access grant. */
+        pathDigest?: string;
       };
   export type Step = {
     at: number;
@@ -168,7 +170,7 @@ export namespace TranscriptActivity {
         );
       case "image":
         return (
-          keys(e, "kind id source status digest mime path") &&
+          keys(e, "kind id source status digest mime path pathDigest") &&
           ["generated", "viewed", "attached"].includes(e.source) &&
           ["running", "failed", "unavailable", "ready"].includes(e.status) &&
           (e.status === "ready"
@@ -176,7 +178,11 @@ export namespace TranscriptActivity {
               /^[0-9a-f]{64}$/.test(e.digest) &&
               (e.mime === "image/png" || e.mime === "image/jpeg")
             : e.digest === undefined && e.mime === undefined) &&
-          (e.path === undefined || imagePath(e.path))
+          (e.path === undefined || imagePath(e.path)) &&
+          (e.pathDigest === undefined ||
+            (e.status === "ready" &&
+              short(e.pathDigest) &&
+              /^[0-9a-f]{64}$/.test(e.pathDigest)))
         );
       default:
         return false;
@@ -190,6 +196,69 @@ export namespace TranscriptActivity {
         .split("/")
         .every((part) => part.trim() && !part.trim().startsWith("."))
     );
+  }
+  /** A local image name for comparison only. Preserve the exact name, including
+   * literal percent signs in filesystem paths. Decode URL destinations once. */
+  export function imageReference(value: unknown, format: "path" | "url") {
+    if (
+      typeof value !== "string" ||
+      value.length > 8192 ||
+      !value.isWellFormed()
+    )
+      return;
+    let name = value;
+    if (format === "url") {
+      if (/[?#]/.test(value)) return;
+      try {
+        name = decodeURIComponent(
+          value.replace(/^file:\/\/(?:localhost)?(?=\/)/i, "")
+        );
+      } catch {
+        return;
+      }
+    }
+    if (
+      name.length <= 2048 &&
+      name.startsWith("/") &&
+      /\.(?:png|jpe?g|gif|webp|avif|bmp|ico)$/i.test(name) &&
+      !/[\\\p{Cc}]/u.test(name) &&
+      name
+        .slice(1)
+        .split("/")
+        .every((part) => part && part !== "." && part !== "..")
+    )
+      return name;
+  }
+  export type ImageLookup = (
+    pathDigest: string
+  ) => { digest: string; mime: string } | undefined;
+
+  /** A later generation at the same name must not change an earlier answer. */
+  export function imageReferences(
+    messages: readonly Record[]
+  ): (ImageLookup | undefined)[] {
+    const byPath = new Map<
+      string,
+      { at: number; digest: string; mime: string }[]
+    >();
+    return messages.map(({ timeline }, index) => {
+      for (const { item } of timeline ?? []) {
+        if (
+          item.kind !== "image" ||
+          item.status !== "ready" ||
+          !item.pathDigest ||
+          !item.digest ||
+          !item.mime
+        )
+          continue;
+        const matches = byPath.get(item.pathDigest) ?? [];
+        matches.push({ at: index, digest: item.digest, mime: item.mime });
+        byPath.set(item.pathDigest, matches);
+      }
+      return byPath.size
+        ? (key) => byPath.get(key)?.findLast(({ at }) => at <= index)
+        : undefined;
+    });
   }
   export function valid(record: Record) {
     if (record.model !== undefined && !short(record.model)) return false;

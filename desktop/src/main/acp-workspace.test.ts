@@ -27,6 +27,7 @@ import {
   type AcpClientEvent,
 } from "./acp-client";
 import { AcpProcess } from "./acp-process";
+import { AcpTranscriptImages } from "./acp-transcript-images";
 import type { AcpSelectionHost } from "./acp-selection-host";
 import type { AcpExtensions } from "./acp-extensions";
 import type { DesktopBrowserToolLease } from "./desktop-browser-tools";
@@ -1264,7 +1265,8 @@ describe("AcpWorkspace", () => {
     } as const;
     const data =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-    peer.emit({ type: "picture", item, data, mime: "image/png" });
+    const pathDigest = "b".repeat(64);
+    peer.emit({ type: "picture", item, data, mime: "image/png", pathDigest });
     peer.emit({ type: "activity", item });
     peer.emit({
       type: "picture",
@@ -1292,10 +1294,82 @@ describe("AcpWorkspace", () => {
     expect(readFileSync(host.file, "utf8")).not.toMatch(/iVBOR|Open a preview/);
     const next = open();
     expect(next.readImage(chatId, digest)).toEqual(Buffer.from(data, "base64"));
+    expect(
+      TranscriptActivity.imageReferences(next.view().messages)[1]?.(pathDigest)
+    ).toMatchObject({ digest, mime: "image/png" });
+    expect(() => next.readImage(chatId, pathDigest)).toThrow(
+      "Image unavailable"
+    );
     writeFileSync(file, "wrong content");
     expect(() => next.readImage(chatId, digest)).toThrow("Image unavailable");
     await next.dispatch({ type: "delete", id: chatId });
     expect(existsSync(file)).toBe(false);
+  });
+
+  it("repairs missing external names on first presentation without reopening the agent or sharing the match", async () => {
+    const { host, open } = fixture();
+    const digest = "1".repeat(64);
+    const pathDigest = "2".repeat(64);
+    const legacy = {
+      id: "saved",
+      agent: "codex",
+      peer: "session",
+      draft: "",
+      reviseBefore: [],
+      messages: [
+        {
+          id: "reply",
+          role: "assistant",
+          tools: [],
+          text: "Done",
+          timeline: [
+            {
+              at: 0,
+              item: {
+                kind: "image",
+                id: "image",
+                source: "generated",
+                status: "ready",
+                mime: "image/png",
+                digest,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    writeFileSync(
+      host.file,
+      JSON.stringify({
+        version: 1,
+        chats: [legacy, { ...legacy, id: "other", peer: "other" }],
+      }),
+      { mode: 0o600 }
+    );
+    const index = vi
+      .spyOn(AcpTranscriptImages, "recoverCodexReferences")
+      .mockResolvedValueOnce(new Map([[digest, pathDigest]]));
+    onTestFinished(() => {
+      index.mockRestore();
+    });
+    const current = open();
+    expect(index).not.toHaveBeenCalled();
+    current.present();
+    await setImmediate();
+    expect(index).toHaveBeenCalledExactlyOnceWith("session", new Set([digest]));
+    await current.close();
+    const restored = open();
+    expect(
+      TranscriptActivity.imageReferences(restored.view().messages)[0]?.(
+        pathDigest
+      )?.digest
+    ).toBe(digest);
+    await restored.dispatch({ type: "open", id: "other" });
+    expect(
+      TranscriptActivity.imageReferences(restored.view().messages)[0]?.(
+        pathDigest
+      )
+    ).toBeUndefined();
   });
 
   it.each(["codex", "claude"] as const)(

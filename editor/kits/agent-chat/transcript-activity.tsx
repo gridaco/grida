@@ -1,5 +1,4 @@
 "use client";
-import { useCallback } from "react";
 import {
   CheckCheckIcon,
   CircleCheckIcon,
@@ -20,7 +19,7 @@ import {
 } from "./message";
 
 type Item = Exclude<TranscriptActivity.Item, { kind: "tool" }>;
-export type ReadImage = (id: string) => Promise<Uint8Array>;
+export type ReadImage = AttachmentImagePreview.ReadImage;
 /** Display a retained event without an active connection or provider SDK. */
 export function TranscriptActivityView({
   item,
@@ -133,13 +132,6 @@ function Picture({
   readImage?: ReadImage;
 }) {
   const mime = item.mime;
-  const load = useCallback(
-    async (id: string) => {
-      if (!readImage) throw Error("Image unavailable");
-      return new Blob([new Uint8Array(await readImage(id))], { type: mime });
-    },
-    [mime, readImage]
-  );
   const pending = active && item.status === "running";
   const label =
     item.source === "generated"
@@ -159,15 +151,15 @@ function Picture({
   return (
     <div className="flex flex-col gap-2">
       <ActivityGroupView icon={ImageIcon} title={title} shimmer={pending} />
-      {item.digest && (
-        <AttachmentImagePreview.View
-          previewId={item.digest}
-          loader={load}
+      {item.digest && mime && (
+        <AttachmentImagePreview.Retained
+          digest={item.digest}
+          mime={mime}
+          readImage={readImage}
           name={
             item.path?.split("/").at(-1) ??
             (mime === "image/jpeg" ? "image.jpg" : "image.png")
           }
-          maxBytes={6291456}
         />
       )}
       {item.path && (
