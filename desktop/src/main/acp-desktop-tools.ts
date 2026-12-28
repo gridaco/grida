@@ -22,6 +22,7 @@ type Turn = {
   lease?: DesktopBrowserToolLease;
   tools: readonly NativeDesktopTools.Tool[];
   signal: AbortSignal;
+  presentation: AbortController;
   writes: AbortController;
 };
 type Review = (title: string, signal: AbortSignal) => Promise<boolean>;
@@ -94,7 +95,7 @@ function reviewFor(
         : "Change the selection’s opacity?";
     case "svg_replace_selected_text":
       return "Replace the selected text in the editor?";
-    case "workbench_close_tab":
+    case DesktopBrowserMcp.closeTabName:
       return "Close " + subject + "?";
     case "workbench_show": {
       const focus = args.presentation === "focus";
@@ -218,14 +219,16 @@ export class AcpDesktopTools implements AcpMcpTools {
   begin(
     signal: AbortSignal,
     restriction?: "plan" | "read-only",
-    capture?: Capture
+    capture?: Capture,
+    attached = true
   ) {
-    if (!this.lease?.ready()) {
+    if (!attached || !this.lease?.ready()) {
       this.lease?.close();
-      this.lease = this.host.browser?.();
+      this.lease = attached ? this.host.browser?.() : undefined;
     }
     this.turn = {
       signal,
+      presentation: new AbortController(),
       writes: new AbortController(),
       lease: this.lease,
       tools: [
@@ -247,10 +250,17 @@ export class AcpDesktopTools implements AcpMcpTools {
     this.turn = undefined;
   }
 
-  detach() {
-    this.end();
+  /** A different chat or document can never inherit a turn's editor and
+   * browser authority. Project extensions have their own lifetime. */
+  detachView() {
+    this.turn?.presentation.abort();
     this.lease?.close();
     this.lease = undefined;
+  }
+
+  detach() {
+    this.detachView();
+    this.end();
   }
 
   close() {
@@ -283,9 +293,11 @@ export class AcpDesktopTools implements AcpMcpTools {
           : "This action is unavailable in read-only mode."
       );
     if (writes?.aborted) return restricted();
-    const signal = AbortSignal.any(
-      writes ? [turn.signal, request, writes] : [turn.signal, request]
-    );
+    const signals = [turn.signal, request];
+    if (writes) signals.push(writes);
+    if (browser || name.startsWith("svg_"))
+      signals.push(turn.presentation.signal);
+    const signal = AbortSignal.any(signals);
     const current = async () => {
       await this.host.check();
       return (
@@ -305,7 +317,7 @@ export class AcpDesktopTools implements AcpMcpTools {
     )
       return failed("Use a file path inside the project.");
     const target =
-      name === "workbench_close_tab"
+      name === DesktopBrowserMcp.closeTabName
         ? { kind: "workbench" as const, tabId: args.tabId as string }
         : name.startsWith("browser_")
           ? (args.target as BrowserAutomationTarget | undefined)

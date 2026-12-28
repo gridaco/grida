@@ -423,6 +423,85 @@ it.each(["reopen", "reselect"])(
   }
 );
 
+it("updates local activity in an open Grida pop-out without attaching to the running chat", async () => {
+  const { workspace, native } = projectBridge();
+  vi.stubGlobal("grida", {
+    protocol: DESKTOP_BRIDGE_PROTOCOL,
+    caps: { native: {} },
+    window: {},
+    nativeChat: native,
+    workspaces: { list: async () => [workspace] },
+  });
+  preferences("grida");
+  const row = { id: "local", agent: "codex", title: "Review files" } as const;
+  const initial: AcpIndex = {
+    grida: true,
+    agent: "codex",
+    agents: [],
+    chatId: row.id,
+    chats: [{ ...row, running: true }],
+  };
+  let changed!: () => void;
+  const index = vi.fn<ChatNavigation["index"]>().mockResolvedValue(initial);
+  const choose = vi.fn<ChatNavigation["choose"]>();
+  const navigation: ChatNavigation = {
+    index,
+    listGrida: async () => [],
+    onIndexChange(listener) {
+      changed = listener;
+      return () => {};
+    },
+    choose,
+  };
+  function Detached() {
+    const host = useDetachedAgents(navigation);
+    return (
+      host && (
+        <ChatAgents value={host}>
+          <GridaAgentPane
+            workspace={workspace}
+            nativeOnly
+            persistenceScope="chat-window"
+            initialSession={null}
+            sideChatPlacement={{ present() {}, withdraw() {} }}
+          />
+        </ChatAgents>
+      )
+    );
+  }
+  const container = document.createElement("div");
+  container.style.cssText = "width:360px;height:640px";
+  document.body.append(container);
+  root = createRoot(container);
+  root.render(<Detached />);
+  await expectProjectIdentity("Grida");
+  await button("Open chat list").click();
+  const chat = page.getByRole("option", { name: row.title });
+  await expect
+    .element(chat.getByRole("status", { name: "Running" }))
+    .toBeVisible();
+  const pending = Promise.withResolvers<AcpIndex>();
+  index.mockReturnValueOnce(pending.promise);
+  changed();
+  index.mockResolvedValue({
+    ...initial,
+    chats: [{ ...row, running: true, inputNeeded: true }],
+  });
+  changed();
+  await expect.element(chat.getByText("Input needed")).toBeVisible();
+  index.mockResolvedValue({ ...initial, chats: [{ ...row, unread: true }] });
+  changed();
+  await expect.element(chat.getByRole("img", { name: "Unread" })).toBeVisible();
+  pending.resolve(initial);
+  await pending.promise;
+  await expect
+    .element(chat.getByRole("status", { name: "Running" }))
+    .not.toBeInTheDocument();
+  await expect.element(chat.getByText("Input needed")).not.toBeInTheDocument();
+  expect(choose).not.toHaveBeenCalled();
+  expect(native.submit).not.toHaveBeenCalled();
+});
+
 it.each(["empty", "edited", "starting", "picker", "reselect"])(
   "opens detached new chats with the preferred agent (Grida draft %s)",
   async (draft) => {

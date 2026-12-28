@@ -23,7 +23,11 @@ import { VideoChatHost } from "../../src/main/video-chat-host";
 import { WorkspaceMediaRegistry } from "../../src/main/workspace-media-registry";
 import { WorkspaceFileWorkers } from "../../src/main/workspace-file-worker";
 import { projectFileReferences } from "../acp-chat-windows";
-import { chooseProjectFiles, createChatProject } from "../acp-project";
+import {
+  chooseProjectFiles,
+  createChatSession,
+  type ProjectSession,
+} from "../acp-project";
 import { registerProjectChat, type ChatProject } from "../acp-project-ipc";
 import { chatRequest, isHome, localAgent, projectId } from "./chat-request";
 
@@ -92,13 +96,47 @@ export function startDesktopAgents(host: Host) {
   const workers = new WorkspaceFileWorkers(profile.resourcesPath);
   const views = new Map<BrowserWindow, View>();
   const watching = new WeakSet<BrowserWindow>();
-  function release(window: BrowserWindow) {
+  // One history writer per account, workspace directory identity and video.
+  // An idle owner may be retired after a short reconnect window. A live turn,
+  // including one waiting for input, has no window-dependent timeout.
+  const sessions = new Map<
+    string,
+    { session: ProjectSession; timer?: NodeJS.Timeout }
+  >();
+  const retiring = new Map<string, Promise<boolean>>();
+  const removing = new Set<string>();
+  let closed = false;
+  function retire(file: string) {
+    const entry = sessions.get(file);
+    if (!entry) return;
+    sessions.delete(file);
+    clearTimeout(entry.timer);
+    const drain = entry.session.close().catch(() => false);
+    retiring.set(file, drain);
+    void drain.then((stopped) => {
+      if (!stopped) {
+        // Do not allow another writer if the old peer could still be running.
+        console.warn("[grida] local agent shutdown could not be verified");
+      } else if (retiring.get(file) === drain) retiring.delete(file);
+    });
+  }
+  function release(window: BrowserWindow, reload?: string) {
+    for (const { session } of sessions.values()) session.discardPopup(window);
     const view = views.get(window);
     if (!view) return;
     views.delete(window);
     stopPreview(view);
-    view.project?.windows.dispose();
-    void view.project?.chat.close().catch(() => false);
+    const { project, file } = view;
+    const entry = file && sessions.get(file);
+    if (!project || !file || !entry) return;
+    entry.session.detach(project, reload === project.url);
+    const expire = () => {
+      if (sessions.get(file) !== entry) return;
+      if (entry.session.chat.hasLiveWork) {
+        entry.timer = setTimeout(expire, 60_000);
+      } else retire(file);
+    };
+    entry.timer = setTimeout(expire, 60_000);
   }
   function watch(window: BrowserWindow) {
     if (watching.has(window)) return;
@@ -106,9 +144,12 @@ export function startDesktopAgents(host: Host) {
     const sender = window.webContents;
     window.once("closed", () => release(window));
     sender.on("render-process-gone", () => release(window));
-    sender.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
-      if (isMainFrame && !isSameDocument) release(window);
-    });
+    sender.on(
+      "did-start-navigation",
+      ({ isMainFrame, isSameDocument, url }) => {
+        if (isMainFrame && !isSameDocument) release(window, url);
+      }
+    );
     sender.on("did-navigate-in-page", (_event, url, main) => {
       const view = views.get(window);
       if (!main || !view) return;
@@ -136,6 +177,7 @@ export function startDesktopAgents(host: Host) {
   function source(event: IpcMainInvokeEvent) {
     const window = BrowserWindow.fromWebContents(event.sender);
     if (
+      closed ||
       !window ||
       !host.admits(window) ||
       window.webContents !== event.sender ||
@@ -174,7 +216,12 @@ export function startDesktopAgents(host: Host) {
     return { window, view, check };
   }
   async function folder(id: unknown, view: View, check: () => void) {
-    if (typeof id !== "string" || !/^[a-f0-9]{16}$/.test(id)) return inactive();
+    if (
+      typeof id !== "string" ||
+      !/^[a-f0-9]{16}$/.test(id) ||
+      removing.has(id)
+    )
+      return inactive();
     const workspace = await catalog.findWorkspace(id);
     check();
     if (!workspace || workspace.id !== id) return inactive();
@@ -185,6 +232,7 @@ export function startDesktopAgents(host: Host) {
     const resolveGrant = () => registry.grant(id, catalog.listWorkspaces);
     const grant = await resolveGrant();
     check();
+    if (removing.has(id)) return inactive();
     const key = createHash("sha256")
       .update(JSON.stringify([view.subject, id, grant.root, grant.identity]))
       .digest("hex");
@@ -300,7 +348,12 @@ export function startDesktopAgents(host: Host) {
         : undefined
     );
     stopPreview(view);
-    view.pending = { id, key, request, until: Date.now() + 30000 };
+    // The empty Home arrow opens a project just like Recents. Only an
+    // explicit message or session choice should displace its current chat.
+    view.pending =
+      request !== "grida" && !request.text.trim() && !request.choices.length
+        ? undefined
+        : { id, key, request, until: Date.now() + 30000 };
   });
 
   function current(project: ChatProject) {
@@ -359,6 +412,10 @@ export function startDesktopAgents(host: Host) {
             : "") +
           ".json"
       );
+      const previous = retiring.get(file);
+      if (previous && !(await previous)) return inactive();
+      check();
+      if (removing.has(id)) return inactive();
       for (const other of views.values())
         if (
           other !== view &&
@@ -368,25 +425,44 @@ export function startDesktopAgents(host: Host) {
               other.pending.until > Date.now()))
         )
           throw new Error("This project chat is already open.");
-      const project: ChatProject = createChatProject({
+      const binding = {
         window,
         url: raw,
-        displayName: workspace.name,
-        grant,
-        file,
-        bundle,
-        workers,
+        current,
         video: video && { projectId: video.id, entry: video.entry },
-        current: () => current(project),
-        availability: { starting: () => false },
-        home: query.has("session") ? "grida" : view.pending?.request,
-        followUp: host.followUp,
-        browserTools: host.browserTools,
+        home: query.has("session") ? ("grida" as const) : view.pending?.request,
         resolveGrant,
-      });
+      };
+      const entry = sessions.get(file);
+      let project: ChatProject;
+      if (entry) {
+        project = entry.session.attach(binding);
+        clearTimeout(entry.timer);
+        entry.timer = undefined;
+      } else {
+        const subject = view.subject;
+        const opened = createChatSession(
+          {
+            displayName: workspace.name,
+            grant,
+            file,
+            bundle,
+            workers,
+            authorized: () =>
+              !closed && !removing.has(id) && host.subject() === subject,
+            availability: { starting: () => false },
+            followUp: host.followUp,
+            browserTools: host.browserTools,
+          },
+          binding
+        );
+        project = opened.project;
+        sessions.set(file, { session: opened.session });
+      }
       view.pending = undefined;
       view.project = project;
       view.file = file;
+      project.windows.resume();
       return project;
     };
     view.opening = open().finally(() => {
@@ -434,13 +510,39 @@ export function startDesktopAgents(host: Host) {
         : undefined;
     },
   });
-  const clear = () => {
+  const clear = async () => {
     for (const window of views.keys()) release(window);
+    for (const file of sessions.keys()) retire(file);
+    await Promise.all(retiring.values());
   };
   return {
     clear,
-    close() {
-      clear();
+    async forget(id: string, removal: Promise<void>) {
+      removing.add(id);
+      try {
+        for (const [window, view] of views) {
+          if (
+            view.project?.id === id ||
+            view.pending?.id === id ||
+            view.preview?.id === id ||
+            (view.url && projectId(view.url) === id)
+          )
+            release(window);
+        }
+        for (const [file, { session }] of sessions)
+          if (session.id === id) retire(file);
+        const [result] = await Promise.allSettled([
+          removal,
+          ...retiring.values(),
+        ]);
+        if (result.status === "rejected") throw result.reason;
+      } finally {
+        removing.delete(id);
+      }
+    },
+    async close() {
+      closed = true;
+      await clear();
       workers.close();
     },
     ownsPopup,

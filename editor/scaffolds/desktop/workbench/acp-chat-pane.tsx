@@ -65,7 +65,7 @@ export function AcpChatPane({
     !moving &&
     !state.pending &&
     !!state.view &&
-    !AcpChatController.tooLong(state.view.draft);
+    !AcpChatController.hasOversizeDraft(state.view);
   async function move() {
     if (!placement || !canMove || !state.view) return;
     setMoving(true);
@@ -115,7 +115,7 @@ export function AcpChatPane({
         />
       )}
       <ChatSurface
-        inert={moving}
+        inert={moving || !!host?.changing}
         data-testid="acp-chat-pane"
         role="region"
         aria-label="Local agent chat"
@@ -161,11 +161,8 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
   const status = view?.status;
   const active = agents.find((entry) => entry.agent === agent);
   const editing = useRef<AgentComposerDraft>(null);
-  const locked =
-    !view ||
-    !!state.pending ||
-    AcpChatController.busy(view) ||
-    AcpChatController.tooLong(view.draft);
+  const canNavigate = AcpChatController.canNavigate(state);
+  const locked = !canNavigate || !view || AcpChatController.busy(view);
   const needsNewChat = status === "uncertain" && !state.error;
   const permission = view?.permissions[0];
   const questions = view?.questions ?? [];
@@ -234,7 +231,7 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
           popOut={popOut}
           controller={controller}
           view={current}
-          readOnly={locked}
+          readOnly={!canNavigate}
           onFind={
             view?.messages.length
               ? () => transcript.current?.openFind()
@@ -273,7 +270,7 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
         />
       )}
       {view && (
-        <ChatPrompts>
+        <ChatPrompts key={`prompts:${chatId}`}>
           {error && (
             <div
               role="alert"
@@ -337,6 +334,7 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
                     onClick={() =>
                       void dispatch({
                         type: "answer",
+                        chatId,
                         id: permission.id,
                         option: option.id,
                       })

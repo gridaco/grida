@@ -91,7 +91,7 @@ export function AcpComposer({
     status !== "stopping" &&
     AcpChatController.canStopPending(state.pending);
   const stop = () => {
-    if (canStop) void dispatch({ type: "stop" });
+    if (canStop) void dispatch({ type: "stop", chatId });
   };
   const previous = messages.findLast((m) => m.role === "user");
   const plan = planMode(view);

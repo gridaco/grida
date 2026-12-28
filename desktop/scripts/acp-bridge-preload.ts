@@ -52,6 +52,7 @@ export function exposeAgentPreferences() {
 function navigation(): ChatNavigation {
   return {
     index: () => ipcRenderer.invoke("acp:popup-index"),
+    onIndexChange: (listener) => listen("acp:index-changed", () => listener()),
     listGrida: (archived) => ipcRenderer.invoke("acp:history", archived),
     choose: (target) => ipcRenderer.invoke("acp:choose", target),
   };
@@ -113,6 +114,8 @@ export function exposeChat(role: "workspace" | "chat", desktop = false) {
         ? {
             role,
             index: () => ipcRenderer.invoke("acp:index"),
+            onIndexChange: (listener) =>
+              listen("acp:index-changed", () => listener()),
             onChoose: (listener) => listen("acp:choose", listener),
             listGrida: (archived) =>
               ipcRenderer.invoke("acp:history", archived),

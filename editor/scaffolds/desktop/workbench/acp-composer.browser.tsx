@@ -382,7 +382,10 @@ it("ties the second Escape to the same turn and cancels confirmation on other in
   await expect.element(confirmStop).not.toBeInTheDocument();
   expect(dispatch).not.toHaveBeenCalled();
   await userEvent.keyboard("{Escape}{Escape}");
-  expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "stop" });
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "stop",
+    chatId: "current",
+  });
   await expectPrompt("Next");
 });
 
@@ -484,7 +487,10 @@ it("can cancel a pending fork while the agent connects", async () => {
   update({ status: "connecting" });
   await expect.element(stop).toBeEnabled();
   await stop.click();
-  expect(dispatch).toHaveBeenLastCalledWith({ type: "stop" });
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "stop",
+    chatId: "current",
+  });
   finish();
 });
 
@@ -1108,7 +1114,10 @@ it.each([
     await expectPrompt("");
     await expect.element(stop).toBeEnabled();
     await stop.click();
-    expect(dispatch).toHaveBeenLastCalledWith({ type: "stop" });
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "stop",
+      chatId: "current",
+    });
   }
 );
 

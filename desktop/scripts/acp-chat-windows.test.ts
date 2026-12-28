@@ -274,12 +274,12 @@ it("moves a running chat only after the peer subscribes and returns the last dra
   const child = popups[0];
   expect(windows.windowState(main.event()).poppedOut).toBe(false);
   expect(child.stub.show).not.toHaveBeenCalled();
-  expect(() => windows.dispatch(main.event(), { type: "stop" })).toThrow(
-    "Chat is moving"
-  );
-  expect(() => windows.dispatch(child.event(), { type: "stop" })).toThrow(
-    "Chat is moving"
-  );
+  expect(() =>
+    windows.dispatch(main.event(), { type: "stop", chatId: "active" })
+  ).toThrow("Chat is moving");
+  expect(() =>
+    windows.dispatch(child.event(), { type: "stop", chatId: "active" })
+  ).toThrow("Chat is moving");
   publish({
     permissions: [
       {
@@ -302,12 +302,13 @@ it("moves a running chat only after the peer subscribes and returns the last dra
   });
   expect(child.stub.focus).toHaveBeenCalledOnce();
   expect(dispatch).not.toHaveBeenCalled();
-  expect(() => windows.dispatch(main.event(), { type: "stop" })).toThrow(
-    "Inactive chat window"
-  );
+  expect(() =>
+    windows.dispatch(main.event(), { type: "stop", chatId: "active" })
+  ).toThrow("Inactive chat window");
   expect(() => windows.read(main.event())).toThrow("Inactive chat window");
   await windows.dispatch(child.event(), {
     type: "answer",
+    chatId: "active",
     id: "ask",
     option: "yes",
   });
@@ -374,13 +375,13 @@ it("rejects subframes, other windows, obsolete chats, and a stale peer even with
   expect(child.stub.focus).toHaveBeenCalledTimes(2);
   child.stub.destroy();
   const next = await detach();
-  expect(() => windows.dispatch(child.event(), { type: "stop" })).toThrow(
-    "Inactive chat window"
-  );
+  expect(() =>
+    windows.dispatch(child.event(), { type: "stop", chatId: "active" })
+  ).toThrow("Inactive chat window");
   next.contents.mainFrame.url += "&foreign=1";
-  expect(() => windows.dispatch(next.event(), { type: "stop" })).toThrow(
-    "Inactive chat window"
-  );
+  expect(() =>
+    windows.dispatch(next.event(), { type: "stop", chatId: "active" })
+  ).toThrow("Inactive chat window");
   expect(dispatch).not.toHaveBeenCalled();
   windows.dispose();
 });
@@ -530,10 +531,45 @@ it("limits composer access to the current detached chat and live project", async
   expect(windows.ownsChatWindow(child.window)).toBe(false);
 });
 
-it("denies detached controls, media and live events for a dormant local chat", async () => {
+it("keeps the popup through a workspace reload and catches it up only after readmission", async () => {
+  const { main, windows, detach, publish, dispatch } = setup();
+  const popup = await detach();
+  const previous = main.event();
+  windows.suspend();
+  main.contents.mainFrame = { url: main.url };
+  expect(windows.ownsChatWindow(popup.window)).toBe(false);
+  expect(() => windows.read(popup.event())).toThrow("Inactive chat window");
+  publish({
+    messages: [
+      { id: "r", role: "assistant", text: "While reloading", tools: [] },
+    ],
+  });
+  expect(popup.contents.send).not.toHaveBeenCalled();
+  windows.resume();
+  expect(windows.ownsChatWindow(popup.window)).toBe(true);
+  expect(() => windows.windowState(previous)).toThrow("Inactive chat window");
+  expect(windows.windowState(main.event()).poppedOut).toBe(true);
+  expect(popup.contents.send).toHaveBeenCalledExactlyOnceWith(
+    "acp:view",
+    expect.objectContaining({
+      messages: [expect.objectContaining({ text: "While reloading" })],
+    })
+  );
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("exposes only a history invalidation for a background local chat", async () => {
   const { windows, main, publish, popups } = setup(undefined, {
     gridaSelected: true,
+    index: () => ({
+      agent: "codex",
+      chatId: "active",
+      agents: [],
+      chats: [],
+      grida: true,
+    }),
   });
+  await windows.index(main.event());
   expect(() => windows.read(main.event())).toThrow("Inactive chat");
   expect(() => windows.readImage(main.event(), "active", "image")).toThrow(
     "Inactive chat"
@@ -544,6 +580,22 @@ it("denies detached controls, media and live events for a dormant local chat", a
   expect(popups).toHaveLength(0);
   publish({ draft: "hidden" });
   expect(main.contents.send).not.toHaveBeenCalled();
+  publish({
+    chats: [{ id: "active", agent: "codex", title: "Local", running: true }],
+  });
+  publish({
+    messages: [{ id: "r", role: "assistant", text: "private", tools: [] }],
+  });
+  expect(main.contents.send).toHaveBeenCalledExactlyOnceWith(
+    "acp:index-changed"
+  );
+  publish({
+    chats: [{ id: "active", agent: "codex", title: "Local", unread: true }],
+  });
+  expect(main.contents.send.mock.calls).toEqual([
+    ["acp:index-changed"],
+    ["acp:index-changed"],
+  ]);
 });
 it("checks the workspace frame again after the project check and serializes handoffs", async () => {
   const gate = Promise.withResolvers<void>();

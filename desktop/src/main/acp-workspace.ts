@@ -62,6 +62,7 @@ export type HomeChat =
   | { agent: AcpAgent; text: string; choices: Choice[] };
 type Host = {
   home?: HomeChat;
+  attached?: () => boolean;
   grida?: { starting(): boolean };
   film?: AcpEditorInput.Film;
   root: string;
@@ -226,18 +227,515 @@ function load(file: string): { chats: Chat[]; grida?: boolean } {
   return { chats: data.chats, grida: data.grida === true };
 }
 
-/** Private to the development harness. Each instance has one workspace grant and one active chat. */
+/** One catalog writer per project. The first row is the selected local
+ * conversation, never the source of truth for a peer's in-flight callbacks. */
 export class AcpWorkspace {
-  // Storage keeps the active chat first. Sidebar ordering is independent.
   private chats: Chat[];
+  private grida: boolean;
+  private readonly sessions = new Map<string, ChatSession>();
   private agents: AcpView["agents"];
   private readonly installations = new Map<AcpAgent, AcpInstall>();
+  private commentChannel = randomUUID();
+  private opening?: Exclude<HomeChat, "grida">;
+  private retired = Promise.resolve(true);
+  private timer?: NodeJS.Timeout;
+  private saving?: NodeJS.Timeout;
+  private storageError?: string;
+  private changingWorkbench = false;
+  private closed = false;
+  private detached = false;
+  private placement = 0;
+  private presented = false;
+
+  constructor(private readonly host: Host) {
+    this.agents = this.scan();
+    const history = load(host.file);
+    this.chats = history.chats;
+    this.grida = !!host.grida && (history.grida ?? true);
+    if (!this.chats.length)
+      this.chats.push(
+        blank(this.agents.find((a) => a.available)?.agent ?? "codex")
+      );
+    if (host.home) this.openHome(host.home);
+    this.attachView();
+  }
+
+  private get chat() {
+    return this.chats[0];
+  }
+  private get attached() {
+    return !this.detached && (this.host.attached?.() ?? true);
+  }
+  private get workbench() {
+    return this.host.film ? undefined : this.selection?.workbench;
+  }
+  get selection() {
+    return this.host.selection;
+  }
+  get gridaSelected() {
+    return this.grida;
+  }
+  get hasLiveWork() {
+    return Array.from(this.sessions.values()).some((s) => s.running);
+  }
+  selectionChanged() {
+    this.publish(false);
+  }
+  refreshFollowUp() {
+    this.publish();
+  }
+  attachView() {
+    this.detached = false;
+    this.commentChannel = randomUUID();
+    this.workbench?.bind(() => this.chat.id);
+  }
+  detachView() {
+    this.detached = true;
+    this.placement++;
+    this.opening = undefined;
+    this.presented = false;
+    this.selection?.reset();
+    this.sessions.get(this.chat.id)?.detachView();
+    if (this.saving) this.save();
+  }
+
+  /** Home may open a different draft in a project whose agent is still
+   * working. Only the in-memory request can trigger an initial send. */
+  openHome(home: HomeChat) {
+    if (this.closed || this.opening || this.changingWorkbench)
+      throw new ClientError("Opening chat");
+    const grida = home === "grida";
+    const list = grida
+      ? this.chats
+      : [
+          { ...blank(home.agent), draft: home.text, updatedAtMs: Date.now() },
+          ...this.chats.filter(
+            (row) => !reusable(row) || this.sessions.get(row.id)?.running
+          ),
+        ];
+    if (!this.save(list, grida)) throw new ClientError(saveFailure);
+    this.presented = false;
+    this.opening = grida ? undefined : home;
+    this.applyList(list, grida);
+  }
+
+  private get session() {
+    const chat = this.chat;
+    let session = this.sessions.get(chat.id);
+    if (!session) {
+      session = new ChatSession(chat, this.host, this.control);
+      this.sessions.set(chat.id, session);
+    }
+    return session;
+  }
+
+  private readonly control: SessionControl = {
+    visible: (chat) => !this.grida && this.chat === chat && this.attached,
+    placement: () => this.placement,
+    switching: () => this.changingWorkbench,
+    chats: () => this.chats,
+    rows: () => this.rows(),
+    channel: () => this.commentChannel,
+    agents: () => this.agents,
+    installations: this.installations,
+    scan: () => (this.agents = this.scan()),
+    retired: () => this.retired,
+    retire: (closing) => {
+      this.retired = Promise.all([this.retired, closing]).then(
+        ([previous, next]) => previous && next
+      );
+    },
+    save: () => this.save(),
+    draftChanged: () => this.draftChanged(),
+    publish: (immediate) => this.publish(immediate),
+    fork: async (chat, next, current, command, text) => {
+      if (this.chat !== chat || this.grida || !this.attached)
+        throw new ClientError("The selected chat changed.");
+      await this.activate(
+        next,
+        command ? [{ ...chat, draft: "" }, ...this.chats.slice(1)] : this.chats,
+        current
+      );
+      if (text !== undefined)
+        await this.dispatch({ type: "send", chatId: next.id, text });
+    },
+  };
+
+  private scan() {
+    this.installations.clear();
+    return AcpWorkspace.discover(
+      this.host.bundle,
+      this.host.root,
+      this.installations
+    );
+  }
+  static discover(
+    bundle: string,
+    root: string,
+    installations?: Map<AcpAgent, AcpInstall>
+  ) {
+    return (["codex", "claude"] as const).map((agent) => {
+      const found = AcpProcess.discover(agent, bundle, root);
+      if (found) installations?.set(agent, found);
+      return {
+        agent,
+        available: !!found,
+        reason: found
+          ? undefined
+          : (agent === "codex" ? "Codex" : "Claude") + " not found.",
+      };
+    });
+  }
+
+  private rows() {
+    return this.chats.toSorted(recentFirst).map((c) => {
+      const session = this.sessions.get(c.id);
+      return {
+        id: c.id,
+        agent: c.agent,
+        updatedAtMs: c.updatedAtMs,
+        draftOnly: !c.title && !c.messages.length,
+        archived: c.archived,
+        unread: c.unread,
+        title: chatTitle(c),
+        ...(session?.running && { running: true }),
+        ...(session?.inputNeeded && { inputNeeded: true }),
+        ...(c.outstanding && !session?.running && { uncertain: true }),
+      };
+    });
+  }
+  index(refresh = false): AcpIndex {
+    if (this.grida && refresh) this.agents = this.scan();
+    return {
+      agent: this.chat.agent,
+      chatId: this.chat.id,
+      agents: this.session.availableAgents,
+      chats: this.rows(),
+      grida: this.grida,
+      ...(this.grida && this.host.grida?.starting() && { gridaStarting: true }),
+    };
+  }
+  async handoff(target: AcpHandoff, admit?: () => void): Promise<AcpIndex> {
+    const placement = this.placement;
+    await this.host.check();
+    admit?.();
+    if (
+      this.closed ||
+      !this.attached ||
+      this.opening ||
+      this.changingWorkbench ||
+      placement !== this.placement ||
+      !this.session.canSwitch ||
+      !target
+    )
+      throw new ClientError(
+        "Finish the current request before switching chats."
+      );
+    if (target.type === "grida") {
+      if (this.grida || target.chatId !== this.chat.id)
+        throw new ClientError("The selected chat changed.");
+      if (!this.save(this.chats, true)) throw new ClientError(saveFailure);
+      this.presented = false;
+      this.applyList(this.chats, true);
+      this.selection?.reset();
+    } else {
+      if (!this.grida) throw new ClientError("The selected chat changed.");
+      let next: Chat | undefined;
+      if (target.type === "open" && typeof target.id === "string")
+        next = this.chats.find((c) => c.id === target.id);
+      if (target.type === "draft" && agentName(target.agent)) {
+        this.agents = this.scan();
+        next = this.newDraft(target.agent);
+      }
+      if (!next) throw new ClientError("This chat is unavailable.");
+      const list = [
+        { ...next, unread: false },
+        ...this.chats.filter((c) => c.id !== next.id),
+      ];
+      if (!this.save(list, false)) throw new ClientError(saveFailure);
+      this.applyList(list, false);
+    }
+    return this.index();
+  }
+
+  present() {
+    if (this.grida || this.closed || !this.attached)
+      throw new ClientError("The selected chat changed.");
+    if (!this.presented) {
+      this.presented = true;
+      if (this.chat.unread) {
+        this.chat.unread = false;
+        this.save();
+      }
+      const home = this.opening;
+      this.opening = undefined;
+      this.session.present(home);
+    }
+    return this.view();
+  }
+  view(): AcpView {
+    const view = this.session.view();
+    if (this.storageError) view.error = this.storageError;
+    return view;
+  }
+  readImage(chatId: string, digest: string) {
+    if (this.closed || this.grida || !this.attached || this.chat.id !== chatId)
+      throw Error("Inactive chat");
+    try {
+      return AcpTranscriptImages.read(this.host.file, this.chat, digest);
+    } catch {
+      throw Error("Image unavailable");
+    }
+  }
+  private publish(immediate = true) {
+    if (this.closed) return;
+    if (!immediate) {
+      this.timer ??= setTimeout(() => this.publish(), 40);
+      return;
+    }
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.host.publish(this.view());
+  }
+  private draftChanged() {
+    this.publish(false);
+    this.saving ??= setTimeout(() => {
+      if (!this.save()) this.publish();
+    }, 150);
+  }
+  private save(chats = this.chats, grida = this.grida) {
+    clearTimeout(this.saving);
+    this.saving = undefined;
+    const temp = this.host.file + "." + randomUUID();
+    try {
+      const text = JSON.stringify({
+        version: 1,
+        chats,
+        ...(grida && { grida: true }),
+      });
+      if (Buffer.byteLength(text) > limit)
+        throw new Error("Local history full");
+      writeFileSync(temp, text, { flag: "wx", mode: 0o600, flush: true });
+      renameSync(temp, this.host.file);
+      if (this.storageError === saveFailure) this.storageError = undefined;
+      return true;
+    } catch {
+      this.storageError = saveFailure;
+      return false;
+    }
+  }
+
+  private async commitList(
+    next: Chat[],
+    clearUnread = false,
+    current?: () => boolean
+  ) {
+    const previous = this.chat;
+    const workbench = previous.id === next[0].id ? undefined : this.workbench;
+    const placement = this.placement;
+    this.changingWorkbench = !!workbench;
+    try {
+      if (workbench) {
+        const allowed = await workbench.prepare(previous.id, next[0].id);
+        if (
+          !allowed ||
+          this.closed ||
+          !this.attached ||
+          this.placement !== placement ||
+          (current && !current())
+        )
+          throw new ClientError("Kept the current chat and its tabs.");
+      }
+      // Take a fresh snapshot after unsaved-tab confirmation. A background
+      // turn may have received text or completed while that dialog was open.
+      if (clearUnread) next[0] = { ...next[0], unread: false };
+      if (!this.save(next)) throw new ClientError(saveFailure);
+      this.applyList(next, false);
+      if (workbench && !(await workbench.activate(this.chat.id)))
+        this.session.error =
+          "Couldn’t restore this chat’s tabs. Reopen the workspace.";
+    } catch (error) {
+      if (workbench && this.chat === previous && this.placement === placement)
+        await workbench.cancel();
+      throw error;
+    } finally {
+      this.changingWorkbench = false;
+      this.publish();
+    }
+  }
+
+  private applyList(next: Chat[], grida: boolean) {
+    const previous = this.chat;
+    const switched =
+      grida !== this.grida ||
+      previous.id !== next[0].id ||
+      previous.agent !== next[0].agent ||
+      previous.peer !== next[0].peer;
+    const archived = previous.archived;
+    this.grida = grida;
+    // Keep the identity that each live peer captured at dispatch. A rename
+    // or read flag cannot replace the object its stream is writing into.
+    this.chats = next.map((row) => {
+      const session = this.sessions.get(row.id);
+      if (!session) return row;
+      if (session.chat.agent !== row.agent || session.chat.peer !== row.peer) {
+        this.sessions.delete(row.id);
+        session.close();
+        return row;
+      }
+      return Object.assign(session.chat, row);
+    });
+    const retained = new Set(next.map((c) => c.id));
+    for (const [id, session] of this.sessions)
+      if (!retained.has(id)) {
+        this.sessions.delete(id);
+        session.close();
+      }
+    if (switched) {
+      this.placement++;
+      this.sessions.get(previous.id)?.leave();
+      if (this.presented && !grida) this.session.present();
+    } else if (archived !== this.chat.archived) this.session.archiveChanged();
+  }
+  private newDraft(agent: AcpAgent): Chat {
+    const empty = this.chats.find(
+      (row) => reusable(row) && !this.sessions.get(row.id)?.running
+    );
+    return empty ? { ...empty, agent, peer: undefined } : blank(agent);
+  }
+  private activate(chat: Chat, chats = this.chats, current?: () => boolean) {
+    return this.commitList(
+      [chat, ...chats.filter((c) => c.id !== chat.id)],
+      true,
+      current
+    );
+  }
+  async dispatch(action: AcpAction) {
+    if (this.opening) throw new Error("Opening chat");
+    if (
+      this.grida ||
+      this.closed ||
+      !this.attached ||
+      !action ||
+      typeof action !== "object"
+    )
+      throw new Error("Invalid chat");
+    if (this.changingWorkbench && action.type !== "stop")
+      throw new Error("Switching chat tabs");
+    const chat = this.chat;
+    switch (action.type) {
+      case "select":
+        if (!this.session.canSwitch || this.session.running)
+          throw new Error("Agent busy");
+        if (!agentName(action.agent) || chat.messages.length)
+          throw new Error("Start a new chat");
+        await this.activate({ ...chat, agent: action.agent, peer: undefined });
+        return;
+      case "new": {
+        if (!this.session.canSwitch) throw new Error("Agent busy");
+        if (!agentName(action.agent)) throw new Error("Unknown agent");
+        await this.activate(this.newDraft(action.agent));
+        return;
+      }
+      case "open":
+      case "rename":
+      case "archive":
+      case "restore":
+      case "unread":
+      case "delete": {
+        if (!this.session.canSwitch) throw new Error("Agent busy");
+        const row = this.chats.find((c) => c.id === action.id);
+        if (!row) throw new Error("Unknown chat");
+        if (action.type === "open") {
+          if (row !== chat || row.unread) await this.activate(row);
+          return;
+        }
+        if (
+          this.sessions.get(row.id)?.running &&
+          (action.type === "delete" || action.type === "archive")
+        )
+          throw new Error("Agent busy");
+        if (
+          row.outstanding &&
+          (action.type === "delete" || action.type === "archive")
+        )
+          throw new ClientError(
+            "Keep this chat until the agent's result is confirmed."
+          );
+        if (action.type === "delete") {
+          const remaining = this.chats.filter((c) => c !== row);
+          if (chat !== row) await this.commitList(remaining);
+          else {
+            const next = remaining
+              .filter((c) => !c.archived)
+              .sort(recentFirst)[0];
+            await this.activate(next ?? blank(chat.agent), remaining);
+          }
+          AcpTranscriptImages.release(this.host.file, row, this.chats);
+          void this.workbench?.forget(row.id);
+          return;
+        }
+        const updated = { ...row };
+        if (action.type === "rename") {
+          if (typeof action.title !== "string")
+            throw new Error("Invalid chat title");
+          updated.title =
+            Array.from(action.title.trim().slice(0, 512))
+              .slice(0, 256)
+              .join("") || undefined;
+        } else if (action.type === "unread") updated.unread = true;
+        else updated.archived = action.type === "archive";
+        await this.commitList(this.chats.map((c) => (c === row ? updated : c)));
+        return;
+      }
+      default:
+        return this.session.dispatch(action);
+    }
+  }
+
+  close() {
+    if (!this.closed) {
+      this.closed = true;
+      this.selection?.reset();
+      clearTimeout(this.timer);
+      for (const session of this.sessions.values()) session.close();
+      this.save();
+    }
+    return this.retired;
+  }
+}
+
+type SessionControl = {
+  visible(chat: Chat): boolean;
+  placement(): number;
+  switching(): boolean;
+  chats(): Chat[];
+  rows(): AcpView["chats"];
+  channel(): string;
+  agents(): AcpView["agents"];
+  installations: Map<AcpAgent, AcpInstall>;
+  scan(): AcpView["agents"];
+  retired(): Promise<boolean>;
+  retire(closing: Promise<boolean>): void;
+  save(): boolean;
+  publish(immediate?: boolean): void;
+  draftChanged(): void;
+  fork(
+    chat: Chat,
+    next: Chat,
+    current: () => boolean,
+    command?: boolean,
+    text?: string
+  ): Promise<void>;
+};
+
+/** The peer, prompt, permissions, queue and all callbacks have one immutable
+ * chat owner. Selecting another row changes presentation only. */
+class ChatSession {
   private connection?: ReturnType<typeof AcpProcess.launch>;
   private desktop?: AcpDesktopTools;
   private lifetime?: AbortController;
   private readonly reviews = new Map<string, (allow: boolean) => void>();
-  private retired = Promise.resolve(true);
-  private readonly commentChannel = randomUUID();
   private generation = 0;
   private status: AcpView["status"] = "idle";
   private models?: AcpView["models"];
@@ -249,7 +747,6 @@ export class AcpWorkspace {
   private beforePlan?: AcpView["beforePlan"];
   private preparing = false;
   private presented = false;
-  private grida: boolean;
   private preview?: Pick<
     AcpView,
     "models" | "effort" | "speed" | "ultracode" | "plan" | "mode"
@@ -264,66 +761,93 @@ export class AcpWorkspace {
   // Only local message IDs cross the bridge. Cursor authority is live and session-scoped.
   private readonly cursors = new Map<string, string>();
   private sessionId?: string;
-  private error?: string;
+  error?: string;
   private permissions: AcpView["permissions"] = [];
   private questions: NonNullable<AcpView["questions"]> = [];
-  private timer?: NodeJS.Timeout;
-  private saving?: NodeJS.Timeout;
   private closed = false;
   private configuring = false;
   private steering?: Promise<void>;
   private queueNotice?: string;
   private completedTurn?: string;
   private followUpSettings?: string;
-  private changingWorkbench = false;
 
+  private forking = false;
+  constructor(
+    readonly chat: Chat,
+    private readonly host: Host,
+    private readonly control: SessionControl
+  ) {
+    if (chat.outstanding) this.status = "uncertain";
+  }
+  get running() {
+    return (
+      !this.closed &&
+      !this.forking &&
+      (this.status === "connecting" ||
+        this.status === "running" ||
+        this.status === "stopping")
+    );
+  }
+  get inputNeeded() {
+    return this.permissions.length > 0 || this.questions.length > 0;
+  }
+  get canSwitch() {
+    return !this.preparing && !this.configuring && !this.forking;
+  }
+  private get visible() {
+    return this.control.visible(this.chat);
+  }
+  private get selection() {
+    return this.visible ? this.host.selection : undefined;
+  }
   private get workbench() {
     return this.host.film ? undefined : this.selection?.workbench;
   }
-
-  private opening?: Exclude<HomeChat, "grida">;
-  constructor(private readonly host: Host) {
-    this.agents = this.scan();
-    const history = load(host.file);
-    this.chats = history.chats;
-    this.grida = !!host.grida && (history.grida ?? true);
-    if (!this.chats.length)
-      this.chats.push(
-        blank(this.agents.find((a) => a.available)?.agent ?? "codex")
+  private publish(immediate = true) {
+    if (!this.closed && (immediate || this.visible))
+      this.control.publish(immediate);
+  }
+  private save() {
+    return this.control.save();
+  }
+  present(home?: Exclude<HomeChat, "grida">) {
+    this.presented = true;
+    if (home && (home.text.trim() || home.choices.length)) {
+      this.status = "connecting";
+      void this.start(
+        this.chat,
+        this.generation,
+        home.text.trim() ? home.text : undefined,
+        undefined,
+        undefined,
+        home.choices
       );
-    if (host.home) {
-      if (host.home === "grida") this.grida = true;
-      else {
-        this.grida = false;
-        this.opening = host.home;
-        const next = {
-          ...blank(host.home.agent),
-          draft: host.home.text,
-          updatedAtMs: Date.now(),
-        };
-        this.chats = [next, ...this.chats.filter((row) => !reusable(row))];
-      }
-      // A restart may restore a draft, never the instruction to send it.
-      if (!this.save()) throw new ClientError(saveFailure);
+    } else if (!this.preview) void this.previewModels();
+  }
+  detachView() {
+    this.presented = false;
+    this.stopPreview();
+    this.desktop?.detachView();
+  }
+  leave() {
+    this.detachView();
+    if (!this.running) {
+      this.generation++;
+      this.disconnect();
+      this.status = this.chat.outstanding ? "uncertain" : "idle";
+      this.forking = false;
+      this.completedTurn = undefined;
+      this.followUpSettings = undefined;
     }
-    if (this.chat.outstanding) this.status = "uncertain";
-    this.workbench?.bind(() => this.chat.id);
   }
-
-  get selection() {
-    return this.host.selection;
+  archiveChanged() {
+    if (this.chat.archived) {
+      this.stopPreview();
+      this.preview = undefined;
+      this.setQuota();
+    } else if (this.connection) void this.connection.client.refreshQuota();
+    else void this.previewModels();
   }
-  selectionChanged() {
-    this.publish(false);
-  }
-
-  detachProject() {
-    this.selection?.reset();
-    this.desktop?.detach();
-    this.lifetime?.abort();
-    this.selectionChanged();
-  }
-
   private review(title: string, signal: AbortSignal): Promise<boolean> {
     if (signal.aborted || this.status !== "running" || this.reviews.size >= 8)
       return Promise.resolve(false);
@@ -348,35 +872,6 @@ export class AcpWorkspace {
       });
       signal.addEventListener("abort", cancel, { once: true });
       this.publish();
-    });
-  }
-
-  private get chat() {
-    return this.chats[0];
-  }
-  private scan() {
-    this.installations.clear();
-    return AcpWorkspace.discover(
-      this.host.bundle,
-      this.host.root,
-      this.installations
-    );
-  }
-  static discover(
-    bundle: string,
-    root: string,
-    installations?: Map<AcpAgent, AcpInstall>
-  ) {
-    return (["codex", "claude"] as const).map((agent) => {
-      const found = AcpProcess.discover(agent, bundle, root);
-      if (found) installations?.set(agent, found);
-      return {
-        agent,
-        available: !!found,
-        reason: found
-          ? undefined
-          : (agent === "codex" ? "Codex" : "Claude") + " not found.",
-      };
     });
   }
 
@@ -410,20 +905,25 @@ export class AcpWorkspace {
 
   private refreshAgents(installationsOnly: boolean) {
     const { agent } = this.chat;
-    const previous = this.installations.get(agent)?.identity;
-    const agents = this.scan();
-    const changed = previous !== this.installations.get(agent)?.identity;
+    const previous = this.control.installations.get(agent)?.identity;
+    const before = this.control.agents();
+    const agents = this.control.scan();
+    const changed =
+      previous !== this.control.installations.get(agent)?.identity;
     const availabilityChanged = agents.some(
-      (entry, i) => entry.available !== this.agents[i].available
+      (entry, i) => entry.available !== before[i].available
     );
-    this.agents = agents;
+
     // The installation is for the next launch. A running peer still owns
     // its session, even if its executable has been upgraded or removed.
     if (changed && !this.connection) {
       this.stopPreview();
       this.preview = undefined;
       this.setQuota();
-      if (this.error === agentUnavailable && this.installations.has(agent))
+      if (
+        this.error === agentUnavailable &&
+        this.control.installations.has(agent)
+      )
         this.error = undefined;
     }
     const retry = !installationsOnly && !this.preview && !this.error;
@@ -445,111 +945,15 @@ export class AcpWorkspace {
       this.publish();
   }
 
-  get gridaSelected() {
-    return this.grida;
-  }
-
-  index(refresh = false): AcpIndex {
-    if (this.grida && refresh) this.agents = this.scan();
-    const { agent, chatId, agents, chats } = this.view();
-    return {
-      agent,
-      chatId,
-      agents,
-      chats,
-      grida: this.grida,
-      ...(this.grida && this.host.grida?.starting() && { gridaStarting: true }),
-    };
-  }
-
-  /** Only a docked workspace may hand off its editor and chat. The renderer
-   * has already asked the workbench about drafts and unsaved tabs. Never copy
-   * history, prompt text, approvals or a connection between runtimes. */
-  async handoff(target: AcpHandoff, admit?: () => void): Promise<AcpIndex> {
-    await this.host.check();
-    admit?.();
-    const chat = this.chat;
-    if (
-      this.closed ||
-      this.opening ||
-      this.changingWorkbench ||
-      this.preparing ||
-      (this.status !== "idle" && this.status !== "uncertain") ||
-      !target
-    )
-      throw new ClientError(
-        "Finish the current request before switching chats."
-      );
-    if (target.type === "grida") {
-      if (this.grida || target.chatId !== chat.id)
-        throw new ClientError("The selected chat changed.");
-      this.grida = true;
-      if (!this.save()) {
-        this.grida = false;
-        throw new ClientError(saveFailure);
-      }
-      this.generation++;
-      this.presented = false;
-      this.disconnect();
-      this.selection?.reset();
-    } else {
-      if (!this.grida) throw new ClientError("The selected chat changed.");
-      let next: Chat | undefined;
-      if (target.type === "open" && typeof target.id === "string")
-        next = this.chats.find((c) => c.id === target.id);
-      if (target.type === "draft" && agentName(target.agent)) {
-        this.agents = this.scan();
-        // A missing preferred agent can still own a draft. connect()
-        // requires its installation before any message can run.
-        next = this.newDraft(target.agent);
-      }
-      if (!next) throw new ClientError("This chat is unavailable.");
-      const list = [
-        { ...next, unread: false },
-        ...this.chats.filter((c) => c.id !== next.id),
-      ];
-      this.grida = false;
-      if (!this.save(list)) {
-        this.grida = true;
-        throw new ClientError(saveFailure);
-      }
-      this.applyList(chat, list);
-    }
-    return this.index();
-  }
-
-  /** Called after admitting the chat frame. A reload or a window handoff
-   * shares the active snapshot, including a pending or failed lookup. */
-  present() {
-    if (this.grida) throw new ClientError("The selected chat changed.");
-    if (!this.presented) {
-      this.presented = true;
-      const home = this.opening;
-      this.opening = undefined;
-      if (home && (home.text.trim() || home.choices.length)) {
-        this.status = "connecting";
-        void this.start(
-          this.chat,
-          this.generation,
-          home.text.trim() ? home.text : undefined,
-          undefined,
-          undefined,
-          home.choices
-        );
-      } else void this.previewModels();
-    }
-    return this.view();
-  }
-
   private stopPreview() {
     const owner = this.probe?.owner;
     this.probe = undefined;
-    if (owner) this.retired = owner.close().catch(() => false);
+    if (owner) this.control.retire(owner.close().catch(() => false));
   }
 
   private async previewModels() {
     const { agent, peer, archived } = this.chat;
-    const install = this.installations.get(agent);
+    const install = this.control.installations.get(agent);
     if (
       !this.presented ||
       this.closed ||
@@ -564,7 +968,7 @@ export class AcpWorkspace {
     const probe: { owner?: ReturnType<typeof AcpProcess.launch> } = {};
     this.probe = probe;
     try {
-      if (!(await this.retired) || this.probe !== probe) return;
+      if (!(await this.control.retired()) || this.probe !== probe) return;
       await this.host.check();
       if (this.probe !== probe) return;
       // A preview creates no session, grant or history. Keep the most
@@ -623,10 +1027,6 @@ export class AcpWorkspace {
     if (mode?.selected === "read-only") return "read-only";
   }
 
-  refreshFollowUp() {
-    this.publish();
-  }
-
   private get turnId() {
     return this.status === "running" && this.chat.outstanding
       ? this.chat.messages.at(-2)?.id
@@ -645,13 +1045,23 @@ export class AcpWorkspace {
     );
   }
 
+  get availableAgents() {
+    const { agent } = this.chat;
+    return this.connection && !this.control.installations.has(agent)
+      ? this.control
+          .agents()
+          .map((entry) =>
+            entry.agent === agent ? { ...entry, available: true } : entry
+          )
+      : this.control.agents();
+  }
   view(): AcpView {
     const { id: chatId, agent, draft, messages } = this.chat;
     return {
       ...(this.host.film && {
         film: {
           projectId: this.host.film.projectId,
-          channel: this.commentChannel,
+          channel: this.control.channel(),
         },
       }),
       workspace: this.host.displayName ?? basename(this.host.root),
@@ -664,21 +1074,8 @@ export class AcpWorkspace {
       agent,
       draft,
       messages,
-      chats: this.chats.toSorted(recentFirst).map((c) => ({
-        id: c.id,
-        agent: c.agent,
-        updatedAtMs: c.updatedAtMs,
-        draftOnly: !c.title && !c.messages.length,
-        archived: c.archived,
-        unread: c.unread,
-        title: chatTitle(c),
-      })),
-      agents:
-        this.connection && !this.installations.has(agent)
-          ? this.agents.map((entry) =>
-              entry.agent === agent ? { agent, available: true } : entry
-            )
-          : this.agents,
+      chats: this.control.rows(),
+      agents: this.availableAgents,
       status: this.status,
       error: this.error,
       permissions: this.permissions,
@@ -707,113 +1104,11 @@ export class AcpWorkspace {
         !!this.chat.peer &&
         !this.chat.outstanding &&
         this.chat.canFork !== false &&
-        (!!this.connection || this.installations.has(agent)),
+        (!!this.connection || this.control.installations.has(agent)),
       forkBefore: this.chat.forkBefore,
       parentChatId: this.chat.parentChatId,
     };
   }
-  private publish(immediate = true) {
-    if (this.closed) return;
-    if (!immediate) {
-      this.timer ??= setTimeout(() => this.publish(), 40);
-      return;
-    }
-    clearTimeout(this.timer);
-    this.timer = undefined;
-    this.host.publish(this.view());
-  }
-  private draftChanged() {
-    this.publish(false);
-    this.saving ??= setTimeout(() => {
-      if (!this.save()) this.publish();
-    }, 150);
-  }
-  private save(chats = this.chats) {
-    clearTimeout(this.saving);
-    this.saving = undefined;
-    const temp = this.host.file + "." + randomUUID();
-    try {
-      const text = JSON.stringify({
-        version: 1,
-        chats,
-        ...(this.grida && { grida: true }),
-      });
-      if (Buffer.byteLength(text) > limit)
-        throw new Error("Local history full");
-      writeFileSync(temp, text, { flag: "wx", mode: 0o600, flush: true });
-      renameSync(temp, this.host.file);
-      if (this.error === saveFailure) this.error = undefined;
-      return true;
-    } catch {
-      this.error = saveFailure;
-      return false;
-    }
-  }
-  // Never withdraw a live session or discard a draft before the replacement
-  // list is committed. Local list actions do not alter the agent's own history.
-  private async commitList(next: Chat[]) {
-    const previous = this.chat;
-    const workbench = previous.id === next[0].id ? undefined : this.workbench;
-    const revision = this.generation;
-    this.changingWorkbench = !!workbench;
-    try {
-      if (workbench) {
-        const allowed = await workbench.prepare(previous.id, next[0].id);
-        if (!allowed || this.closed || this.generation !== revision)
-          throw new ClientError("Kept the current chat and its tabs.");
-      }
-      if (!this.save(next)) throw new ClientError(saveFailure);
-      this.applyList(previous, next);
-      if (workbench && !(await workbench.activate(this.chat.id)))
-        this.error = "Couldn’t restore this chat’s tabs. Reopen the workspace.";
-    } catch (error) {
-      if (workbench && this.chat === previous) await workbench.cancel();
-      throw error;
-    } finally {
-      this.changingWorkbench = false;
-      this.publish();
-    }
-  }
-
-  private applyList(previous: Chat, next: Chat[]) {
-    this.chats = next;
-    if (
-      previous.id !== this.chat.id ||
-      previous.agent !== this.chat.agent ||
-      previous.peer !== this.chat.peer
-    ) {
-      this.generation++;
-      this.disconnect();
-      this.status = this.chat.outstanding ? "uncertain" : "idle";
-      this.queueNotice = undefined;
-      this.completedTurn = undefined;
-      this.followUpSettings = undefined;
-      this.error = undefined;
-      void this.previewModels();
-    } else if (previous.archived !== this.chat.archived) {
-      if (this.chat.archived) {
-        this.stopPreview();
-        this.preview = undefined;
-        this.setQuota();
-      } else if (this.connection) void this.connection.client.refreshQuota();
-      else void this.previewModels();
-    }
-  }
-
-  // New chat follows the same rules from either runtime. An unsent draft
-  // is a separate chat, even when it belongs to the preferred agent.
-  private newDraft(agent: AcpAgent): Chat {
-    const empty = this.chats.find(reusable);
-    return empty ? { ...empty, agent, peer: undefined } : blank(agent);
-  }
-
-  private activate(chat: Chat, chats = this.chats) {
-    return this.commitList([
-      { ...chat, unread: false },
-      ...chats.filter((c) => c.id !== chat.id),
-    ]);
-  }
-
   private endTurn() {
     this.desktop?.end();
     this.lifetime?.abort();
@@ -844,19 +1139,13 @@ export class AcpWorkspace {
     this.cursors.clear();
     this.sessionId = undefined;
     if (previous)
-      this.retired = previous
-        .close()
-        .catch(() => false)
-        .finally(() => desktop?.close());
+      this.control.retire(
+        previous
+          .close()
+          .catch(() => false)
+          .finally(() => desktop?.close())
+      );
     else desktop?.close();
-  }
-  readImage(chatId: string, digest: string) {
-    if (this.closed || this.chat.id !== chatId) throw Error("Inactive chat");
-    try {
-      return AcpTranscriptImages.read(this.host.file, this.chat, digest);
-    } catch {
-      throw Error("Image unavailable");
-    }
   }
   private activity(item: TranscriptActivity.Item) {
     const last = this.chat.messages.at(-1);
@@ -890,7 +1179,11 @@ export class AcpWorkspace {
           )
         )
           this.activity(
-            AcpTranscriptImages.retain(this.host.file, this.chats, event)
+            AcpTranscriptImages.retain(
+              this.host.file,
+              this.control.chats(),
+              event
+            )
           );
         return;
       case "suggestions":
@@ -1029,7 +1322,6 @@ export class AcpWorkspace {
       this.configuring ||
       this.preparing ||
       this.steering ||
-      this.changingWorkbench ||
       chat.archived
     )
       return;
@@ -1101,7 +1393,7 @@ export class AcpWorkspace {
     }
     chat.queue = next;
     if (action.type === "queue" && action.change.type === "write") {
-      this.draftChanged();
+      this.control.draftChanged();
       return;
     }
     // Admission precedes all external work. If persistence fails, neither the
@@ -1142,13 +1434,8 @@ export class AcpWorkspace {
   }
 
   async dispatch(action: AcpAction) {
-    // Only present() may consume the Home request for this exact new chat.
-    if (this.opening) throw new Error("Opening chat");
-    if (this.grida || this.closed || !action || typeof action !== "object")
-      throw new Error("Invalid chat");
     const chat = this.chat;
-    if (this.changingWorkbench && action.type !== "stop")
-      throw new Error("Switching chat tabs");
+    const placement = this.control.placement();
     if (action.type === "enqueue" || action.type === "queue")
       return this.followUp(action);
     if (action.type === "openFile") {
@@ -1165,8 +1452,10 @@ export class AcpWorkspace {
       await this.host.check();
       if (
         this.closed ||
-        this.changingWorkbench ||
-        chat !== this.chat ||
+        this.control.switching() ||
+        !this.visible ||
+        placement !== this.control.placement() ||
+        !this.workbench ||
         !path ||
         !(await this.workbench.open(chat.id, path))
       )
@@ -1226,7 +1515,7 @@ export class AcpWorkspace {
         if (chat.draft === action.text) return;
         chat.draft = action.text;
         if (chat.draft.trim()) chat.updatedAtMs = Date.now();
-        this.draftChanged();
+        this.control.draftChanged();
         return;
       }
       if (/^\/fork(?:\s|$)/i.test(action.text.trimStart()))
@@ -1254,12 +1543,14 @@ export class AcpWorkspace {
       return;
     }
     if (action.type === "stop") {
+      if (action.chatId !== chat.id) throw new Error("Inactive chat");
       if (chat.queue && this.status !== "idle") {
         this.holdQueue();
         this.save();
       }
       if (this.status === "connecting" || this.preparing) {
         this.generation++;
+        this.forking = false;
         this.preparing = false;
         this.disconnect();
         this.status = "idle";
@@ -1274,35 +1565,48 @@ export class AcpWorkspace {
     }
     if (action.type === "answerQuestion") {
       const owner = this.connection;
-      if (!owner || this.status !== "running" || action.chatId !== chat.id)
+      const question = this.questions.find((q) => q.id === action.id);
+      if (
+        !owner ||
+        !question ||
+        this.status !== "running" ||
+        action.chatId !== chat.id
+      )
         throw new Error("Question expired");
       await this.host.check();
       if (
         this.closed ||
+        !this.visible ||
+        placement !== this.control.placement() ||
         this.connection !== owner ||
         this.status !== "running" ||
-        this.chat.id !== action.chatId ||
-        !this.questions.some((q) => q.id === action.id)
+        !this.questions.includes(question)
       )
         throw new Error("Question expired");
       owner.client.answerQuestion(action.id, action.answers);
       return;
     }
     if (action.type === "answer") {
-      if (!this.connection || this.status !== "running")
+      const permission = this.permissions.find((p) => p.id === action.id);
+      if (
+        action.chatId !== chat.id ||
+        !permission ||
+        !this.connection ||
+        this.status !== "running"
+      )
         throw new Error("Approval expired");
       const owner = this.connection;
       await this.host.check();
       if (
         this.closed ||
+        !this.visible ||
+        placement !== this.control.placement() ||
         this.connection !== owner ||
         this.status !== "running" ||
-        !this.permissions.some((p) => p.id === action.id)
+        !this.permissions.includes(permission)
       )
         throw new Error("Approval expired");
-      const choice = this.permissions
-        .find((p) => p.id === action.id)
-        ?.options.find((o) => o.id === action.option);
+      const choice = permission.options.find((o) => o.id === action.option);
       const review = this.reviews.get(action.id);
       if (review) {
         if (action.option !== "allow" && action.option !== "deny")
@@ -1403,66 +1707,11 @@ export class AcpWorkspace {
         if (this.status === "idle")
           this.refreshAgents(action.installationsOnly === true);
         return;
-      case "select":
-        if (!agentName(action.agent) || chat.messages.length)
-          throw new Error("Start a new chat");
-        await this.activate({ ...chat, agent: action.agent, peer: undefined });
-        return;
-      case "new": {
-        if (!agentName(action.agent)) throw new Error("Unknown agent");
-        await this.activate(this.newDraft(action.agent));
-        return;
-      }
-      case "open":
-      case "rename":
-      case "archive":
-      case "restore":
-      case "unread":
-      case "delete": {
-        const row = this.chats.find((c) => c.id === action.id);
-        if (!row) throw new Error("Unknown chat");
-        if (action.type === "open") {
-          if (row !== chat || row.unread) await this.activate(row);
-          return;
-        }
-        if (
-          row.outstanding &&
-          (action.type === "delete" || action.type === "archive")
-        )
-          throw new ClientError(
-            "Keep this chat until the agent's result is confirmed."
-          );
-        if (action.type === "delete") {
-          const remaining = this.chats.filter((c) => c !== row);
-          if (chat !== row) await this.commitList(remaining);
-          else {
-            const next = remaining
-              .filter((c) => !c.archived)
-              .sort(recentFirst)[0];
-            await this.activate(next ?? blank(chat.agent), remaining);
-          }
-          AcpTranscriptImages.release(this.host.file, row, this.chats);
-          void this.workbench?.forget(row.id);
-          return;
-        }
-        const updated = { ...row };
-        if (action.type === "rename") {
-          if (typeof action.title !== "string")
-            throw new Error("Invalid chat title");
-          updated.title =
-            Array.from(action.title.trim().slice(0, 512))
-              .slice(0, 256)
-              .join("") || undefined;
-        } else if (action.type === "unread") updated.unread = true;
-        else updated.archived = action.type === "archive";
-        await this.commitList(this.chats.map((c) => (c === row ? updated : c)));
-        return;
-      }
+
       default:
         throw new Error("Unsupported action");
     }
   }
-
   private async applyChoice({ type, selected }: Choice) {
     const owner = this.connection;
     if (!owner || !this.sessionId)
@@ -1505,7 +1754,7 @@ export class AcpWorkspace {
     this.stopPreview();
     if (!this.connection) this.setQuota();
     const revision = this.generation;
-    if (!(await this.retired))
+    if (!this.connection && !(await this.control.retired()))
       throw new ClientError(
         "The previous agent may still be running. Check it before restarting."
       );
@@ -1514,7 +1763,7 @@ export class AcpWorkspace {
     if (!this.connection) {
       // Launch rechecks the exact
       // CLI and adapter discovered for this workspace before spawning.
-      const install = this.installations.get(chat.agent);
+      const install = this.control.installations.get(chat.agent);
       if (!install) throw new ClientError(agentUnavailable);
       const extensions = await this.host.extensions?.();
       let owner: ReturnType<typeof AcpProcess.launch>;
@@ -1620,7 +1869,9 @@ export class AcpWorkspace {
     )
       throw new Error("Incomplete turn");
     const revision = this.generation;
+    const placement = this.control.placement();
     const current = () => !this.closed && revision === this.generation;
+    this.forking = true;
     this.status = "connecting";
     this.error = undefined;
     this.publish();
@@ -1642,7 +1893,7 @@ export class AcpWorkspace {
         if (
           owner !== this.connection ||
           !peer ||
-          this.chats.some((c) => c.peer === peer)
+          this.control.chats().some((c) => c.peer === peer)
         )
           throw new ClientError(
             "Couldn’t verify the new chat. The original is unchanged."
@@ -1650,6 +1901,8 @@ export class AcpWorkspace {
       }
       await this.host.check();
       if (!current()) return;
+      if (!this.visible || this.control.placement() !== placement)
+        throw new ClientError("The selected chat changed.");
       const next: Chat = {
         ...blank(chat.agent),
         parentChatId: chat.id,
@@ -1664,12 +1917,7 @@ export class AcpWorkspace {
       };
       // Commit the source and branch atomically. A failed write must not
       // clear the source draft or permit sending the edit to the source.
-      await this.activate(
-        next,
-        command ? [{ ...chat, draft: "" }, ...this.chats.slice(1)] : this.chats
-      );
-      if (text !== undefined)
-        await this.dispatch({ type: "send", chatId: next.id, text });
+      await this.control.fork(chat, next, current, command, text);
     } catch (error) {
       if (current()) {
         this.error =
@@ -1680,6 +1928,7 @@ export class AcpWorkspace {
       }
     } finally {
       if (current()) {
+        this.forking = false;
         this.status = "idle";
         this.publish();
       }
@@ -1705,20 +1954,28 @@ export class AcpWorkspace {
     const lifetime = new AbortController();
     this.lifetime = lifetime;
     try {
-      if (this.workbench && !(await this.workbench.ready(chat.id)))
-        throw new ClientError(
-          "This chat’s tabs are unavailable. Reopen the workspace."
-        );
-      if (!current()) return;
+      const placement = this.control.placement();
+      const attached = () =>
+        this.visible && placement === this.control.placement();
       const withSelection =
         !homeChoices &&
         !comment &&
         !queuedId &&
         text !== undefined &&
         this.view().selectionLabel;
-      const capture = withSelection
-        ? await this.selection?.capture(lifetime.signal)
-        : undefined;
+      if (
+        this.workbench &&
+        !(await this.workbench.ready(chat.id)) &&
+        attached()
+      )
+        throw new ClientError(
+          "This chat’s tabs are unavailable. Reopen the workspace."
+        );
+      if (!current()) return;
+      const capture =
+        withSelection && attached()
+          ? await this.selection?.capture(lifetime.signal)
+          : undefined;
       if (!current()) return;
       if (withSelection && !capture)
         throw new ClientError(
@@ -1733,7 +1990,9 @@ export class AcpWorkspace {
       if (text === undefined) return;
       if (
         capture &&
-        (!this.connection.client.hasMcpTools || lifetime.signal.aborted)
+        (!attached() ||
+          !this.connection.client.hasMcpTools ||
+          lifetime.signal.aborted)
       )
         throw new ClientError(
           "The selection is unavailable. Check it before sending."
@@ -1743,7 +2002,12 @@ export class AcpWorkspace {
           "This agent cannot receive the captured video frame."
         );
       if (this.connection.client.hasMcpTools)
-        this.desktop?.begin(lifetime.signal, this.toolRestriction, capture);
+        this.desktop?.begin(
+          lifetime.signal,
+          this.toolRestriction,
+          capture,
+          attached()
+        );
       const previousSession = chat.peer;
       chat.peer = this.sessionId;
       // Record the handoff before sending. An unfinished dispatch can only
@@ -1752,7 +2016,7 @@ export class AcpWorkspace {
       chat.outstanding = true;
       const { updatedAtMs, unread } = chat;
       chat.updatedAtMs = Date.now();
-      chat.unread = false;
+      if (this.visible) chat.unread = false;
       const waiting = chat.queue;
       if (queuedId && waiting) {
         chat.queue = AcpFollowUps.take(waiting, queuedId);
@@ -1860,23 +2124,22 @@ export class AcpWorkspace {
         this.questions = [];
         this.preparing = false;
         this.status = chat.outstanding ? "uncertain" : "idle";
+        if (text !== undefined && !this.visible) chat.unread = true;
         if (text !== undefined && !completed) this.holdQueue();
         if (!this.save()) this.holdQueue();
         if (completed && AcpFollowUps.next(chat.queue)) this.drainQueue();
         else this.publish();
+        // A settings change can hold the queue instead of launching another
+        // prompt. Release an idle background peer in either case.
+        if (!this.visible && !this.running) this.leave();
       }
     }
   }
 
   close() {
-    if (!this.closed) {
-      this.closed = true;
-      this.selection?.reset();
-      this.generation++;
-      clearTimeout(this.timer);
-      this.disconnect();
-      this.save();
-    }
-    return this.retired;
+    if (this.closed) return;
+    this.closed = true;
+    this.generation++;
+    this.disconnect();
   }
 }

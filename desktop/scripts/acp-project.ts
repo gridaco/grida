@@ -10,6 +10,7 @@ import { ClientError } from "../src/main/acp-client";
 import type { DesktopBrowserTools } from "../src/main/desktop-browser-tools";
 import type { WorkspaceFileWorkers } from "../src/main/workspace-file-worker";
 import type { WorkspaceMediaGrant } from "../src/main/workspace-media-registry";
+import { nativeChatOrigin } from "../src/main/agent-notifications";
 import { AcpChatWindows } from "./acp-chat-windows";
 import type { ChatProject } from "./acp-project-ipc";
 
@@ -21,53 +22,51 @@ export async function chooseProjectFiles(owner: BrowserWindow) {
   return result.canceled ? [] : result.filePaths;
 }
 
-export function createChatProject({
-  window,
-  url,
-  displayName,
-  grant,
-  file,
-  bundle,
-  workers,
-  video,
-  current,
-  availability,
-  home,
-  followUp,
-  browserTools,
-  resolveGrant,
-}: {
+type Binding = {
   window: BrowserWindow;
   url: string;
+  current: (project: ChatProject) => boolean;
+  video?: { projectId: string; entry: string };
+  home?: HomeChat;
+  resolveGrant: () => Promise<WorkspaceMediaGrant>;
+};
+type Scope = {
   displayName: string;
   file: string;
   bundle: string;
   grant: WorkspaceMediaGrant;
   workers: WorkspaceFileWorkers;
-  video?: { projectId: string; entry: string };
   availability: { starting(): boolean };
-  home?: HomeChat;
   followUp: () => "queue" | "steer";
-  current: () => boolean;
   browserTools: () => DesktopBrowserTools | undefined;
-  resolveGrant: () => Promise<WorkspaceMediaGrant>;
-}): ChatProject {
-  const contents = window.webContents;
+  authorized(): boolean;
+};
+
+/** The account and directory own the session. A renderer only leases its
+ * presentation and editor tools. Never retain a closed window as a grant. */
+export function createChatSession(scope: Scope, initial: Binding) {
+  const { grant, bundle, workers } = scope;
   const id = grant.workspaceId;
-  const selection: AcpSelectionHost = new AcpSelectionHost(
-    contents,
-    url,
-    () => current(),
-    () => chat.selectionChanged()
-  );
+  let resolveGrant = initial.resolveGrant;
+  let film = initial.video;
+  let binding:
+    | {
+        project: ChatProject;
+        current: () => boolean;
+        selection?: AcpSelectionHost;
+      }
+    | undefined;
+  let suspended: ChatProject | undefined;
+  let closed = false;
+
   const check = async () => {
     const next = await resolveGrant().catch(() => {
       throw new ClientError("Reopen the workspace before continuing.");
     });
     if (
-      !current() ||
-      contents.isDestroyed() ||
-      contents.getURL() !== url ||
+      closed ||
+      !scope.authorized() ||
+      next.workspaceId !== id ||
       next.root !== grant.root ||
       next.identity.device !== grant.identity.device ||
       next.identity.inode !== grant.identity.inode ||
@@ -75,83 +74,185 @@ export function createChatProject({
     )
       throw new ClientError("Reopen the workspace before continuing.");
   };
+  const attached = () => !!binding?.current();
   const chat: AcpWorkspace = new AcpWorkspace({
-    grida: availability,
-    home,
-    followUp,
-    selection: video ? undefined : selection,
-    film: video,
+    grida: scope.availability,
+    home: initial.home,
+    followUp: scope.followUp,
+    attached,
+    get selection() {
+      return binding?.selection;
+    },
+    get film() {
+      return film;
+    },
     extensions: () =>
-      AcpExtensions.prepare(bundle, grant.root, { videos: !!video }),
-    browser: video
+      AcpExtensions.prepare(bundle, grant.root, { videos: !!film }),
+    browser: film
       ? undefined
-      : () =>
-          browserTools()?.lease(contents, contents.mainFrame, () => {
+      : () => {
+          const active = binding;
+          if (!active?.current()) return;
+          const { window, url } = active.project;
+          const contents = window.webContents;
+          const frame = contents.mainFrame;
+          return scope.browserTools()?.lease(contents, frame, () => {
             if (
-              !current() ||
+              binding !== active ||
+              !active.current() ||
               contents.isDestroyed() ||
+              contents.mainFrame !== frame ||
               contents.getURL() !== url
             )
               throw new Error("Inactive workspace");
-          }),
+          });
+        },
     root: grant.root,
-    displayName,
-    bundle: bundle,
-    file,
+    displayName: scope.displayName,
+    bundle,
+    file: scope.file,
     check,
-    publish: (view) => {
-      if (current()) windows.publish(view);
+    publish(view) {
+      if (binding?.current()) binding.project.windows.publish(view);
     },
   });
 
-  const windows = new AcpChatWindows(
-    { window, url },
-    chat,
-    () => {
-      const target =
-        BUNDLED_RENDERER_BASE_URL +
-        workspaceWindowPath({
-          workspace_id: id,
-          chat_window: true,
+  function createWindows({ window, url }: Binding) {
+    const contents = window.webContents;
+    const current = () =>
+      binding?.project.windows === windows && binding.current();
+    const checkWindow = async () => {
+      await check();
+      if (!current() || contents.isDestroyed() || contents.getURL() !== url)
+        throw new ClientError("Reopen the workspace before continuing.");
+    };
+    const windows: AcpChatWindows = new AcpChatWindows(
+      { window, url },
+      chat,
+      () => {
+        const target =
+          BUNDLED_RENDERER_BASE_URL +
+          workspaceWindowPath({
+            workspace_id: id,
+            chat_window: true,
+          });
+        const popup = new BrowserWindow({
+          title: "Grida Chat",
+          width: 720,
+          height: 720,
+          minWidth: 320,
+          minHeight: 600,
+          maximizable: false,
+          fullscreenable: false,
+          show: false,
+          titleBarStyle: "hidden",
+          trafficLightPosition: { x: 14, y: 16 },
+          webPreferences: {
+            session: contents.session,
+            preload: path.join(bundle, "chat-preload.js"),
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            webSecurity: true,
+            allowRunningInsecureContent: false,
+            webviewTag: false,
+          },
         });
-      const popup = new BrowserWindow({
-        title: "Grida Chat",
-        width: 720,
-        height: 720,
-        minWidth: 320,
-        minHeight: 600,
-        maximizable: false,
-        fullscreenable: false,
-        show: false,
-        titleBarStyle: "hidden",
-        trafficLightPosition: { x: 14, y: 16 },
-        webPreferences: {
-          session: contents.session,
-          preload: path.join(bundle, "chat-preload.js"),
-          sandbox: true,
-          contextIsolation: true,
-          nodeIntegration: false,
-          webSecurity: true,
-          allowRunningInsecureContent: false,
-          webviewTag: false,
+        popup.center();
+        return { window: popup, url: target };
+      },
+      async (query, signal) => {
+        await checkWindow();
+        signal.throwIfAborted();
+        const matches = await workers.searchPaths(grant, query, signal);
+        await checkWindow();
+        return matches;
+      },
+      {
+        check: checkWindow,
+        indexChanged: () => {
+          if (!current()) return;
+          for (const popup of BrowserWindow.getAllWindows()) {
+            if (nativeChatOrigin(popup) === window)
+              popup.webContents.send("acp:index-changed");
+          }
         },
-      });
-      popup.center();
-      return { window: popup, url: target };
-    },
-    async (query, signal) => {
-      await check();
-      signal.throwIfAborted();
-      const matches = await workers.searchPaths(grant, query, signal);
-      await check();
-      return matches;
-    },
-    {
-      check,
-      copy: () => clipboard.writeText(grant.root),
-      scope: { cwd: grant.root, protectedPaths: grant.protected },
-      pickFiles: chooseProjectFiles,
+        copy: () => clipboard.writeText(grant.root),
+        scope: { cwd: grant.root, protectedPaths: grant.protected },
+        pickFiles: chooseProjectFiles,
+      }
+    );
+    return windows;
+  }
+
+  function attach(next: Binding, first = false): ChatProject {
+    if (
+      closed ||
+      binding ||
+      !scope.authorized() ||
+      !!next.video !== !!film ||
+      next.video?.entry !== film?.entry
+    )
+      throw new ClientError("This project chat is unavailable.");
+    const { window, url } = next;
+    // A session deep link is a one-time destination. Reloading that same
+    // document must not undo a later chat selection or close its popup.
+    if (suspended && (suspended.window !== window || suspended.url !== url)) {
+      suspended.windows.dispose();
+      suspended = undefined;
     }
-  );
-  return { window, id: id, chat, url, windows };
+    const reloading = !!suspended;
+    const windows = suspended?.windows ?? createWindows(next);
+    suspended = undefined;
+    const project: ChatProject = { window, id, chat, url, windows };
+    const current = () => binding?.project === project && next.current(project);
+    resolveGrant = next.resolveGrant;
+    film = next.video;
+    const selection = film
+      ? undefined
+      : new AcpSelectionHost(window.webContents, url, current, () =>
+          chat.selectionChanged()
+        );
+    binding = { project, current, selection };
+    try {
+      if (!first && !reloading && next.home) chat.openHome(next.home);
+      chat.attachView();
+      return project;
+    } catch (error) {
+      binding = undefined;
+      windows.dispose();
+      throw error;
+    }
+  }
+  const project = attach(initial, true);
+  const session = {
+    chat,
+    id,
+    attach: (next: Binding) => attach(next),
+    detach(owner: ChatProject, reloading: boolean) {
+      if (binding?.project !== owner) return;
+      chat.detachView();
+      binding = undefined;
+      if (reloading) {
+        owner.windows.suspend();
+        suspended = owner;
+      } else owner.windows.dispose();
+    },
+    discardPopup(window: BrowserWindow) {
+      if (suspended?.window !== window) return;
+      suspended.windows.dispose();
+      suspended = undefined;
+    },
+    close() {
+      closed = true;
+      suspended?.windows.dispose();
+      suspended = undefined;
+      binding?.project.windows.dispose();
+      binding = undefined;
+      return chat.close();
+    },
+  };
+  return { session, project };
 }
+
+export type ProjectSession = ReturnType<typeof createChatSession>["session"];

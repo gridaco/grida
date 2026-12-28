@@ -79,6 +79,9 @@ export class AcpChatController {
     } else this.queueWrite = undefined;
     this.update({
       view: this.edit ? { ...view, draft: this.edit.text } : view,
+      // A publication can restore the window after its first read failed.
+      // Keep errors from unconfirmed actions only on the chat they belong to.
+      ...(this.snapshot.view?.chatId !== view.chatId && { error: undefined }),
     });
   }
 
@@ -230,20 +233,30 @@ export class AcpChatController {
       }
       return;
     }
-    if (
-      (action.type === "open" ||
-        action.type === "new" ||
-        action.type === "fork" ||
-        action.type === "delete" ||
-        action.type === "select") &&
-      AcpChatController.tooLong(view.draft)
-    )
-      return;
     const busy = AcpChatController.busy(view);
-    if (action.type === "stop") {
-      if (!busy || view.status === "stopping") return;
+    // A running turn belongs to its chat. Browsing or starting a different
+    // chat needn't interrupt it, and its controls never follow the selection.
+    if (
+      action.type === "open" ||
+      action.type === "new" ||
+      action.type === "rename" ||
+      action.type === "unread" ||
+      action.type === "restore" ||
+      action.type === "archive" ||
+      action.type === "delete"
+    ) {
+      if (!AcpChatController.canNavigate(this.snapshot)) return;
+      if (
+        (action.type === "archive" || action.type === "delete") &&
+        !AcpChatController.canRemove(view, action.id)
+      )
+        return;
+    } else if (action.type === "stop") {
+      if (action.chatId !== view.chatId || !busy || view.status === "stopping")
+        return;
     } else if (action.type === "answer") {
       if (
+        action.chatId !== view.chatId ||
         view.status !== "running" ||
         !view.permissions.some(
           (request) =>
@@ -327,7 +340,12 @@ export class AcpChatController {
         (busy && view.status !== "running")
       )
         return;
-    } else if (busy) return;
+    } else if (
+      busy ||
+      ((action.type === "fork" || action.type === "select") &&
+        AcpChatController.hasOversizeDraft(view))
+    )
+      return;
     if (action.type === "send") {
       if (
         !AcpChatController.canSend(this.snapshot) ||
@@ -365,7 +383,11 @@ export class AcpChatController {
       if (this.lifetime === lifetime && this.request === request)
         return true as const;
     } catch {
-      if (this.lifetime === lifetime && this.request === request) {
+      if (
+        this.lifetime === lifetime &&
+        this.request === request &&
+        this.snapshot.view?.chatId === view.chatId
+      ) {
         this.update({
           error:
             "Couldn’t confirm this action. Check the chat before trying again.",
@@ -394,6 +416,21 @@ export namespace AcpChatController {
       view.status === "running" ||
       view.status === "stopping"
     );
+  }
+
+  /** Oversized drafts (including edits to queued messages) are local only. */
+  export function hasOversizeDraft(view: AcpView) {
+    return tooLong(view.draft) || tooLong(view.queue?.editing?.text ?? "");
+  }
+
+  export function canNavigate({ view, pending }: Snapshot) {
+    return !!view && !pending && !view.preparing && !hasOversizeDraft(view);
+  }
+
+  export function canRemove(view: AcpView, id: string) {
+    const row = view.chats.find((chat) => chat.id === id);
+    if (!row || row.running || row.uncertain) return false;
+    return id !== view.chatId || (!busy(view) && view.status !== "uncertain");
   }
 
   export function canStopPending(pending: Snapshot["pending"]) {

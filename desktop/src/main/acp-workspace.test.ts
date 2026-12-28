@@ -277,14 +277,248 @@ describe("workspace chat ownership", () => {
     const pending = peer.pending();
     const target = { type: "grida" as const, chatId: w.view().chatId };
     await send(w, "Review");
-    await expect(w.handoff(target)).rejects.toThrow("Finish");
+    await w.handoff(target);
+    expect(w.index().chats[0].running).toBe(true);
     expect(peer.close).not.toHaveBeenCalled();
     pending.resolve("completed");
     await setImmediate();
-    await w.handoff(target);
-    await expect(w.dispatch(answer)).rejects.toThrow("Invalid chat");
+    expect(w.index().chats[0].unread).toBe(true);
+    await expect(
+      w.dispatch({ ...answer, chatId: w.view().chatId })
+    ).rejects.toThrow("Invalid chat");
     expect(peer.answer).not.toHaveBeenCalled();
     expect(peer.close).toHaveBeenCalledOnce();
+  });
+
+  it("streams two conversations independently and restores their own controls, drafts and history", async () => {
+    const { w, host, launch, open } = fixture();
+    const first = agent();
+    const a = first.pending();
+    const id = w.view().chatId;
+    await send(w, "First");
+    await draft(w, "unsent");
+    first.emit({ type: "text", text: "A" });
+    first.emit({ type: "permission", permission: review });
+    await w.dispatch({ type: "new", agent: "claude" });
+    const other = w.view().chatId;
+    expect(other).not.toBe(id);
+    const second = agent();
+    second.start.mockResolvedValueOnce("second");
+    const b = second.pending();
+    await send(w, "Second");
+    second.emit({ type: "text", text: "B" });
+    second.emit({ type: "permission", permission: review });
+    first.emit({ type: "text", text: "1" });
+    expect(w.hasLiveWork).toBe(true);
+    expect(w.index().chats).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id, running: true, inputNeeded: true }),
+        expect.objectContaining({
+          id: other,
+          running: true,
+          inputNeeded: true,
+        }),
+      ])
+    );
+    expect(w.view().messages.at(-1)?.text).toBe("B");
+    await expect(w.dispatch({ ...answer, chatId: id })).rejects.toThrow(
+      "Approval expired"
+    );
+    await expect(w.dispatch({ type: "stop", chatId: id })).rejects.toThrow(
+      "Inactive chat"
+    );
+    await expect(w.dispatch({ type: "archive", id })).rejects.toThrow(
+      "Agent busy"
+    );
+    await expect(w.dispatch({ type: "delete", id })).rejects.toThrow(
+      "Agent busy"
+    );
+    await w.dispatch({ type: "rename", id, title: "One" });
+    expect(second.answer).not.toHaveBeenCalled();
+    expect(second.cancel).not.toHaveBeenCalled();
+    await w.dispatch({ type: "open", id });
+    expect(w.view()).toMatchObject({
+      draft: "unsent",
+      status: "running",
+      permissions: [review],
+    });
+    expect(w.view().messages.at(-1)?.text).toBe("A1");
+    await w.dispatch({ ...answer, chatId: id });
+    expect(first.answer).toHaveBeenCalledExactlyOnceWith(review.id, "yes");
+    second.emit({ type: "text", text: "2" });
+    b.resolve("completed");
+    await setImmediate();
+    expect(w.view().chats.find((c) => c.id === other)).toMatchObject({
+      unread: true,
+    });
+    expect(w.view().messages.at(-1)?.text).toBe("A1");
+    first.emit({ type: "text", text: "3" });
+    a.resolve("completed");
+    await setImmediate();
+    expect(w.hasLiveWork).toBe(false);
+    expect(launch).toHaveBeenCalledTimes(2);
+    expect(first.prompt).toHaveBeenCalledOnce();
+    expect(second.prompt).toHaveBeenCalledOnce();
+    expect(w.view().messages.at(-1)?.text).toBe("A13");
+    await w.close();
+    const restored = open(host.file);
+    expect(restored.view().chats.find((c) => c.id === id)).toMatchObject({
+      title: "One",
+    });
+    expect(restored.view().messages.at(-1)?.text).toBe("A13");
+    await restored.dispatch({ type: "open", id: other });
+    expect(restored.view().messages.at(-1)?.text).toBe("B2");
+    expect(restored.view().chats.find((c) => c.id === other)?.unread).toBe(
+      false
+    );
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the accepted prompt and queue live across refresh, Home, and a detached completion", async () => {
+    const { w, host, launch } = fixture();
+    const peer = agent();
+    const one = peer.pending();
+    const two = peer.pending();
+    await send(w, "Start");
+    const id = w.view().chatId;
+    await enqueue(w, "Continue");
+    w.detachView();
+    expect(w.hasLiveWork).toBe(true);
+    expect(() => w.present()).toThrow("The selected chat changed");
+    await expect(w.dispatch({ type: "stop", chatId: id })).rejects.toThrow(
+      "Invalid chat"
+    );
+    peer.emit({ type: "text", text: "first reply" });
+    peer.emit({ type: "permission", permission: review });
+    w.attachView();
+    expect(w.present()).toMatchObject({
+      chatId: id,
+      status: "running",
+      permissions: [review],
+    });
+    expect(w.present().messages.at(-1)?.text).toBe("first reply");
+    await w.dispatch({ ...answer, chatId: id });
+    peer.emit({ type: "permissionClosed", id: review.id });
+    w.detachView();
+    one.resolve("completed");
+    await setImmediate();
+    expect(peer.prompt.mock.calls.map(([text]) => text)).toEqual([
+      "Start",
+      "Continue",
+    ]);
+    expect(w.hasLiveWork).toBe(true);
+    w.openHome("grida");
+    w.attachView();
+    expect(w.index()).toMatchObject({
+      grida: true,
+      chats: [{ id, running: true }],
+    });
+    await w.handoff({ type: "open", id });
+    expect(w.present().messages.map((m) => m.text)).toEqual([
+      "Start",
+      "first reply",
+      "Continue",
+      "",
+    ]);
+    w.detachView();
+    peer.emit({ type: "text", text: "second reply" });
+    two.resolve("completed");
+    await setImmediate();
+    expect(w.hasLiveWork).toBe(false);
+    expect(w.index().chats[0].unread).toBe(true);
+    expect(host.publish.mock.calls.at(-1)?.[0].status).toBe("idle");
+    w.attachView();
+    expect(w.present().chats[0].unread).toBe(false);
+    expect(w.present().messages.at(-1)?.text).toBe("second reply");
+    expect(launch).toHaveBeenCalledOnce();
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a late decision after a switch and returns to a running chat during startup", async () => {
+    const { w, host } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    const opening = Promise.withResolvers<string>();
+    peer.start.mockReturnValueOnce(opening.promise);
+    const id = w.view().chatId;
+    await send(w, "First");
+    await w.dispatch({ type: "new", agent: "claude" });
+    const other = w.view().chatId;
+    expect(w.index().chats.find((row) => row.id === id)).toMatchObject({
+      running: true,
+    });
+    opening.resolve("a");
+    await setImmediate();
+    peer.emit({ type: "permission", permission: review });
+    await w.dispatch({ type: "open", id });
+    const check = Promise.withResolvers<void>();
+    host.check.mockReturnValueOnce(check.promise);
+    const action = w.dispatch({ ...answer, chatId: id });
+    await w.dispatch({ type: "open", id: other });
+    await w.dispatch({ type: "open", id });
+    check.resolve();
+    await expect(action).rejects.toThrow("Approval expired");
+    expect(peer.answer).not.toHaveBeenCalled();
+    await w.dispatch({ type: "stop", chatId: id });
+    expect(peer.cancel).toHaveBeenCalledOnce();
+    turn.resolve("cancelled");
+    await setImmediate();
+    expect(w.view().messages.at(-1)?.stopped).toBe(true);
+    expect(peer.prompt).toHaveBeenCalledOnce();
+  });
+
+  it("starts a new Home request once while a background prompt finishes", async () => {
+    const { w, launch } = fixture();
+    const first = agent();
+    const turn = first.pending();
+    const original = w.view().chatId;
+    await send(w, "Already running");
+    w.detachView();
+    w.openHome({ agent: "claude", text: "From Home", choices: [] });
+    const next = agent();
+    w.attachView();
+    w.present();
+    w.present();
+    await setImmediate();
+    first.emit({ type: "text", text: "Background output" });
+    turn.resolve("completed");
+    await setImmediate();
+    expect(next.prompt).toHaveBeenCalledExactlyOnceWith(
+      "From Home",
+      expect.any(String)
+    );
+    expect(w.view().messages.map((m) => m.text)).toEqual(["From Home", ""]);
+    expect(w.view().chats.find((c) => c.id === original)).toMatchObject({
+      unread: true,
+    });
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it("closes every session on workspace revocation and ignores subsequent events", async () => {
+    const { w, host, open } = fixture();
+    const first = agent(),
+      second = agent();
+    const a = first.pending(),
+      b = second.pending();
+    await send(w, "First");
+    await w.dispatch({ type: "new", agent: "claude" });
+    await send(w, "Second");
+    await w.close();
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(second.close).toHaveBeenCalledOnce();
+    const saved = readFileSync(host.file, "utf8");
+    first.emit({ type: "text", text: "late" });
+    second.emit({ type: "text", text: "late" });
+    a.resolve("completed");
+    b.resolve("completed");
+    await setImmediate();
+    expect(readFileSync(host.file, "utf8")).toBe(saved);
+    const restored = open();
+    expect(restored.index().chats.every((c) => c.uncertain && !c.running)).toBe(
+      true
+    );
+    expect(first.prompt).toHaveBeenCalledOnce();
+    expect(second.prompt).toHaveBeenCalledOnce();
   });
 });
 describe("local follow-ups", () => {
@@ -298,7 +532,7 @@ describe("local follow-ups", () => {
     await expect(enqueue(w, "over limit")).rejects.toThrow("Cannot queue");
     expect(w.view().draft).toBe("over limit");
     expect(w.view().queue?.items).toHaveLength(20);
-    await w.dispatch({ type: "stop" });
+    await w.dispatch({ type: "stop", chatId: w.view().chatId });
     turn.resolve("cancelled");
     await setImmediate();
     expect(peer.prompt).toHaveBeenCalledTimes(1);
@@ -376,7 +610,7 @@ describe("local follow-ups", () => {
     const id = w.view().queue!.items[0].id;
     await changeQueue(w, { type: "edit", id });
     await changeQueue(w, { type: "write", id, text: "unfinished" });
-    await w.dispatch({ type: "stop" });
+    await w.dispatch({ type: "stop", chatId: w.view().chatId });
     turn.resolve("cancelled");
     await setImmediate();
     expect(w.view().queue?.held).toBe(true);
@@ -772,9 +1006,9 @@ describe("AcpWorkspace", () => {
     await expect(w.dispatch(changeAgent)).rejects.toThrow("Agent busy");
     expect(w.view().agent).toBe(original);
     await expect(w.dispatch(command)).rejects.toThrow("Unconfirmed draft");
-    await expect(w.dispatch({ type: "new", agent: "claude" })).rejects.toThrow(
-      "Agent busy"
-    );
+    await expect(
+      w.dispatch({ type: "archive", id: command.chatId })
+    ).rejects.toThrow("Agent busy");
     await draft(w, "next");
     turn.resolve("completed");
     await setImmediate();
@@ -796,7 +1030,7 @@ describe("AcpWorkspace", () => {
     const ready = Promise.withResolvers<string>();
     peer.start.mockReturnValueOnce(ready.promise);
     await send(w, "request");
-    await w.dispatch({ type: "stop" });
+    await w.dispatch({ type: "stop", chatId: w.view().chatId });
     ready.resolve("late-session");
     peer.emit({ type: "permission", permission: review });
     await setImmediate();
@@ -911,7 +1145,7 @@ describe("AcpWorkspace", () => {
       id: "q1",
       answers: [["A"]],
     });
-    await w.dispatch({ type: "stop" });
+    await w.dispatch({ type: "stop", chatId: w.view().chatId });
     check.resolve();
     await expect(decision).rejects.toThrow("Question expired");
     expect(peer.answerQuestion).not.toHaveBeenCalled();
@@ -927,7 +1161,7 @@ describe("AcpWorkspace", () => {
     await send(w, "edit");
     peer.emit({ type: "permission", permission: review });
     expect(w.view().permissions).toEqual([review]);
-    await w.dispatch(answer);
+    await w.dispatch({ ...answer, chatId: w.view().chatId });
     expect(peer.answer).toHaveBeenCalledExactlyOnceWith(review.id, "yes");
     peer.emit({ type: "permissionClosed", id: review.id });
     expect(w.view().permissions).toEqual([]);
@@ -944,8 +1178,8 @@ describe("AcpWorkspace", () => {
     peer.emit({ type: "permission", permission: review });
     const check = Promise.withResolvers<void>();
     host.check.mockReturnValueOnce(check.promise);
-    const decision = w.dispatch(answer);
-    await w.dispatch({ type: "stop" });
+    const decision = w.dispatch({ ...answer, chatId: w.view().chatId });
+    await w.dispatch({ type: "stop", chatId: w.view().chatId });
     check.resolve();
     await expect(decision).rejects.toThrow("Approval expired");
     expect(peer.answer).not.toHaveBeenCalled();
@@ -953,7 +1187,9 @@ describe("AcpWorkspace", () => {
     turn.resolve("cancelled");
     await setImmediate();
     expect(w.view()).toMatchObject({ status: "idle", permissions: [] });
-    await expect(w.dispatch(answer)).rejects.toThrow("Approval expired");
+    await expect(
+      w.dispatch({ ...answer, chatId: w.view().chatId })
+    ).rejects.toThrow("Approval expired");
   });
 
   it("does not attach a retired peer's updates to the next prompt in the same chat", async () => {
@@ -961,7 +1197,7 @@ describe("AcpWorkspace", () => {
     const old = agent();
     const turn = old.pending();
     await send(w, "first");
-    await w.dispatch({ type: "stop" });
+    await w.dispatch({ type: "stop", chatId: w.view().chatId });
     turn.resolve("cancelled");
     await setImmediate();
     const current = agent();
@@ -1834,7 +2070,7 @@ describe("local model picker", () => {
     await expect(
       w.dispatch({ type: "send", chatId, text: "keep typing" })
     ).rejects.toThrow("Unconfirmed draft");
-    await w.dispatch({ type: "stop" });
+    await w.dispatch({ type: "stop", chatId: w.view().chatId });
     pending.resolve("retired");
     peer.emit({ type: "models", models: { selected: "stale", options: [] } });
     await setImmediate();
@@ -2009,6 +2245,28 @@ describe("local chat branches and transcript", () => {
     expect(w.view()).toMatchObject({ draft: "draft", messages });
   });
 
+  it("leaves the original active if a window reload beats branch confirmation", async () => {
+    const { w, peer, chatId, messages, messageId, launch } = await source();
+    const result = Promise.withResolvers<string>();
+    peer.fork.mockReturnValueOnce(result.promise);
+    const pending = w.dispatch({
+      type: "fork",
+      chatId,
+      messageId,
+      text: "replacement",
+    });
+    await setImmediate();
+    expect(peer.fork).toHaveBeenCalledOnce();
+    w.detachView();
+    w.attachView();
+    result.resolve("unconfirmed");
+    await pending;
+    expect(w.present()).toMatchObject({ chatId, status: "idle", messages });
+    expect(w.index().chats).toHaveLength(1);
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    expect(launch).toHaveBeenCalledOnce();
+  });
+
   it("never substitutes a full fork for a lost point after reopening", async () => {
     const { w, open, chatId, messageId } = await source();
     await w.close();
@@ -2060,7 +2318,7 @@ describe("local chat branches and transcript", () => {
     await expect(w.dispatch({ type: "fork", chatId })).rejects.toThrow(
       "Agent busy"
     );
-    await w.dispatch({ type: "stop" });
+    await w.dispatch({ type: "stop", chatId: w.view().chatId });
     wait.resolve("new-session");
     await pending;
     expect(w.view()).toMatchObject({ chatId, status: "idle", messages });
@@ -2352,6 +2610,52 @@ describe("Local permission modes", () => {
 });
 
 describe("Workspace-owned desktop tools", () => {
+  it("revokes the previous browser view and runs an accepted queued message without borrowing another chat's tools", async () => {
+    const { host } = fixture();
+    const peer = agent();
+    const first = peer.pending(),
+      second = peer.pending();
+    const lease = {
+      ready: () => true,
+      close: vi.fn<() => void>(),
+      invoke: vi.fn<DesktopBrowserToolLease["invoke"]>(),
+    };
+    const browser = vi.fn<() => DesktopBrowserToolLease>(() => lease);
+    const w = new AcpWorkspace({ ...host, browser });
+    onTestFinished(async () => {
+      await w.close();
+    });
+    const id = w.view().chatId;
+    await send(w, "Start");
+    await enqueue(w, "Continue");
+    const tools = peer.start.mock.calls[0][3]!;
+    const show = () =>
+      tools.call(
+        "workbench_show",
+        { target: { kind: "url", url: "https://example.org/" } },
+        new AbortController().signal
+      );
+    const pending = show();
+    await setImmediate();
+    expect(w.view().permissions).toHaveLength(1);
+    await w.dispatch({ type: "new", agent: "claude" });
+    expect((await pending).isError).toBe(true);
+    expect(lease.close).toHaveBeenCalledOnce();
+    expect(w.view().chats.find((c) => c.id === id)?.inputNeeded).toBeFalsy();
+    first.resolve("completed");
+    await setImmediate();
+    expect(peer.prompt.mock.calls.map(([text]) => text)).toEqual([
+      "Start",
+      "Continue",
+    ]);
+    expect(browser).toHaveBeenCalledOnce();
+    expect((await show()).isError).toBe(true);
+    expect(lease.invoke).not.toHaveBeenCalled();
+    await w.dispatch({ type: "open", id });
+    expect(w.view()).toMatchObject({ status: "running", permissions: [] });
+    second.resolve("completed");
+    await setImmediate();
+  });
   it("shares active approvals between chat presentations and cancels them on Stop", async () => {
     const { host } = fixture();
     const peer = agent();
@@ -2393,9 +2697,19 @@ describe("Workspace-owned desktop tools", () => {
     expect(first.title).toBe("Open https://example.org in Grida?");
     expect(invoke).not.toHaveBeenCalled();
     await expect(
-      workspace.dispatch({ type: "answer", id: first.id, option: "always" })
+      workspace.dispatch({
+        type: "answer",
+        chatId: workspace.view().chatId,
+        id: first.id,
+        option: "always",
+      })
     ).rejects.toThrow("Invalid choice");
-    await workspace.dispatch({ type: "answer", id: first.id, option: "allow" });
+    await workspace.dispatch({
+      type: "answer",
+      chatId: workspace.view().chatId,
+      id: first.id,
+      option: "allow",
+    });
     expect((await pending).isError).toBe(false);
     expect(invoke).toHaveBeenCalledOnce();
     expect(peer.answer).not.toHaveBeenCalled();
@@ -2403,11 +2717,16 @@ describe("Workspace-owned desktop tools", () => {
     await setImmediate();
     const second = workspace.view().permissions[0];
     expect(second.id).not.toEqual(first.id);
-    await workspace.dispatch({ type: "stop" });
+    await workspace.dispatch({ type: "stop", chatId: workspace.view().chatId });
     expect(workspace.view().permissions).toHaveLength(0);
     expect((await next).isError).toBe(true);
     await expect(
-      workspace.dispatch({ type: "answer", id: second.id, option: "allow" })
+      workspace.dispatch({
+        type: "answer",
+        chatId: workspace.view().chatId,
+        id: second.id,
+        option: "allow",
+      })
     ).rejects.toThrow("Approval expired");
     expect(invoke).toHaveBeenCalledOnce();
     turn.resolve("cancelled");
@@ -2427,7 +2746,7 @@ describe("Workspace-owned desktop tools", () => {
       await workspace.close();
     });
     await send(workspace, "use a skill");
-    await workspace.dispatch({ type: "stop" });
+    await workspace.dispatch({ type: "stop", chatId: workspace.view().chatId });
     grant.resolve({ tools: [], close });
     await setImmediate();
     expect(launch).not.toHaveBeenCalled();
@@ -2481,7 +2800,12 @@ describe("Workspace-owned desktop tools", () => {
       expect(workspace.view().permissions).toEqual([]);
       expect((await pending).isError).toBe(true);
       await expect(
-        workspace.dispatch({ type: "answer", id: request.id, option: "allow" })
+        workspace.dispatch({
+          type: "answer",
+          chatId: workspace.view().chatId,
+          id: request.id,
+          option: "allow",
+        })
       ).rejects.toThrow("Approval expired");
       peer.emit({ type: "models", models });
       expect((await show()).isError).toBe(true);
@@ -2570,6 +2894,46 @@ describe("Workspace-owned desktop tools", () => {
 });
 
 describe("Project chat tab groups", () => {
+  it("does not overwrite a background completion while waiting for a tab handoff", async () => {
+    const { host } = fixture();
+    const prepare = vi
+      .fn<AcpSelectionHost["workbench"]["prepare"]>()
+      .mockResolvedValue(true);
+    const selection = {
+      workbench: {
+        bind: vi.fn<AcpSelectionHost["workbench"]["bind"]>(),
+        prepare,
+        ready: async () => true,
+        activate: async () => true,
+      },
+      reset: vi.fn<() => void>(),
+    } as unknown as AcpSelectionHost;
+    const peer = agent();
+    const turn = peer.pending();
+    const w = new AcpWorkspace({ ...host, selection });
+    onTestFinished(async () => {
+      await w.close();
+    });
+    const id = w.view().chatId;
+    await send(w, "Start");
+    await w.dispatch({ type: "new", agent: "claude" });
+    const gate = Promise.withResolvers<boolean>();
+    prepare.mockReturnValueOnce(gate.promise);
+    const opening = w.dispatch({ type: "open", id });
+    peer.emit({ type: "text", text: "Completed while waiting" });
+    turn.resolve("completed");
+    await setImmediate();
+    gate.resolve(true);
+    await opening;
+    expect(w.view()).toMatchObject({ chatId: id, status: "idle" });
+    expect(w.view().messages[1].text).toBe("Completed while waiting");
+    expect(w.index().chats.find((c) => c.id === id)).toMatchObject({
+      unread: false,
+    });
+    expect(
+      JSON.parse(readFileSync(host.file, "utf8")).chats[0].outstanding
+    ).toBe(false);
+  });
   it("honors a browser veto and switches tabs only after saving the chat", async () => {
     const { host } = fixture();
     const workbench = {

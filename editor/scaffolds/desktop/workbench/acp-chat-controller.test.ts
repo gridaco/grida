@@ -75,6 +75,26 @@ it("keeps a newer chat when the initial read resolves late and ignores detached 
   expect(controller.read().view?.chatId).toBe("next");
 });
 
+it("restores a live subscription after the initial read failed and scopes lost receipts to the original chat", async () => {
+  const { controller, chat, read, publish, dispatch } = setup();
+  read.reject(new Error("Window was changing"));
+  await expect.poll(() => controller.read().error).toContain("read");
+  publish({ ...chat, status: "running" });
+  expect(controller.read().error).toBeUndefined();
+  const response = Promise.withResolvers<void>();
+  dispatch.mockReturnValueOnce(response.promise);
+  const stopping = controller.dispatch({ type: "stop", chatId: chat.chatId });
+  publish({ ...chat, chatId: "next", status: "running" });
+  response.reject(new Error("Receipt lost"));
+  await stopping;
+  expect(controller.read().error).toBeUndefined();
+  expect(controller.read().pending).toBeUndefined();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "stop",
+    chatId: chat.chatId,
+  });
+});
+
 it("preserves typing over a delayed stream update, then restores the opened chat’s own draft", async () => {
   const { controller, chat, publish, dispatch } = setup();
   publish({ ...chat, status: "running" });
@@ -92,9 +112,10 @@ it("preserves typing over a delayed stream update, then restores the opened chat
   });
   await controller.dispatch({ type: "open", id: "next" });
   await controller.dispatch({ type: "model", chatId: "first", id: "another" });
-  await controller.dispatch({ type: "stop" });
+  await controller.dispatch({ type: "stop", chatId: chat.chatId });
   expect(dispatch.mock.calls.map(([action]) => action.type)).toEqual([
     "draft",
+    "open",
     "stop",
   ]);
   publish({ ...chat, chatId: "next", draft: "Second" });
@@ -139,15 +160,69 @@ it("answers only a current permission with an offered option and never replays a
       },
     ],
   });
-  const answer = { type: "answer", id: "review", option: "deny" } as const;
+  const answer = {
+    type: "answer",
+    chatId: chat.chatId,
+    id: "review",
+    option: "deny",
+  } as const;
   await controller.dispatch({ ...answer, id: "old" });
   await controller.dispatch({ ...answer, option: "other" });
+  await controller.dispatch({ ...answer, chatId: "old" });
   dispatch.mockRejectedValueOnce(new Error("Lost reply"));
   await controller.dispatch(answer);
   expect(controller.read().error).toContain("confirm");
   publish(chat);
   await controller.dispatch(answer);
   expect(dispatch.mock.calls).toEqual([[answer]]);
+});
+
+it.each(["connecting", "running", "stopping"] as const)(
+  "can leave a %s chat without stopping or mutating that turn",
+  async (status) => {
+    const { chat, controller, publish, dispatch } = setup();
+    const running = {
+      id: "first",
+      agent: chat.agent,
+      title: "First",
+      running: true,
+    };
+    const inactive = { id: "other", agent: chat.agent, title: "Second" };
+    const unresolved = { ...inactive, id: "uncertain", uncertain: true };
+    const chats = [running, inactive, unresolved];
+    publish({ ...chat, chats, status });
+    await controller.dispatch({ type: "stop", chatId: "other" });
+    await controller.dispatch({ type: "archive", id: "first" });
+    await controller.dispatch({ type: "open", id: "other" });
+    publish({ ...chat, chats, chatId: "other" });
+    await controller.dispatch({ type: "delete", id: "first" });
+    await controller.dispatch({ type: "archive", id: "uncertain" });
+    await controller.dispatch({ type: "open", id: "first" });
+    publish({ ...chat, chats, status });
+    await controller.dispatch({ type: "new", agent: "claude" });
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+      { type: "open", id: "other" },
+      { type: "open", id: "first" },
+      { type: "new", agent: "claude" },
+    ]);
+  }
+);
+
+it("protects unsaved edits to queued messages when leaving a running chat", async () => {
+  const { chat, controller, publish, dispatch } = setup();
+  publish({
+    ...chat,
+    status: "running",
+    queue: {
+      revision: "a",
+      held: false,
+      items: [{ id: "q", text: "Later" }],
+      editing: { id: "q", text: "⭐".repeat(22000) },
+    },
+  });
+  expect(AcpChatController.canNavigate(controller.read())).toBe(false);
+  await controller.dispatch({ type: "new", agent: "claude" });
+  expect(dispatch).not.toHaveBeenCalled();
 });
 
 it("keeps oversized UTF-8 drafts editable and never sends or silently truncates them", async () => {
@@ -183,7 +258,7 @@ it("keeps typing local while loading controls and blocks Send until the picker i
     chatId: chat.chatId,
     text: "new draft",
   });
-  await controller.dispatch({ type: "stop" });
+  await controller.dispatch({ type: "stop", chatId: chat.chatId });
   expect(dispatch.mock.calls.map(([a]) => a.type)).toEqual([
     "prepare",
     "draft",
@@ -348,7 +423,7 @@ it("keeps a newer action locked when an interrupted fork settles late", async ()
   dispatch.mockReturnValueOnce(receipt.promise);
   const branch = controller.dispatch({ type: "fork", chatId: view.chatId });
   publish({ ...view, status: "connecting" });
-  await controller.dispatch({ type: "stop" });
+  await controller.dispatch({ type: "stop", chatId: chat.chatId });
   publish(view);
   const next = Promise.withResolvers<void>();
   dispatch.mockReturnValueOnce(next.promise);
@@ -412,8 +487,11 @@ it("targets the observed active turn and keeps a newer draft across late receipt
   const pending = controller.dispatch(enqueue);
   await controller.dispatch(enqueue);
   expect(dispatch).toHaveBeenCalledExactlyOnceWith(enqueue);
-  await controller.dispatch({ type: "stop" });
-  expect(dispatch).toHaveBeenLastCalledWith({ type: "stop" });
+  await controller.dispatch({ type: "stop", chatId: chat.chatId });
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "stop",
+    chatId: chat.chatId,
+  });
   publish({ ...chat, draft: "" });
   await controller.dispatch({
     type: "draft",

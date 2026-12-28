@@ -63,6 +63,8 @@ export class AcpChatWindows {
   private disposed = false;
   private lookup?: AbortController;
   private switching = false;
+  private suspended = false;
+  private history?: string;
   private picker?: Pick<AcpView, "chatId" | "agent">;
 
   constructor(
@@ -75,6 +77,7 @@ export class AcpChatWindows {
     ) => Promise<WorkspacePathMatch[]>,
     private readonly directory: {
       check(): Promise<void>;
+      indexChanged?(): void;
       copy(): void;
       scope: NativeFileReference.Scope;
       pickFiles(owner: BrowserWindow): Promise<string[]>;
@@ -92,6 +95,7 @@ export class AcpChatWindows {
   ownsChatWindow(window: BrowserWindow) {
     return (
       !this.disposed &&
+      !this.suspended &&
       this.popup?.window === window &&
       available(this.workspace) &&
       available(this.popup)
@@ -99,7 +103,12 @@ export class AcpChatWindows {
   }
 
   private check(event: IpcMainInvokeEvent, endpoint: Endpoint) {
-    if (this.disposed || !available(this.workspace) || !from(event, endpoint))
+    if (
+      this.disposed ||
+      this.suspended ||
+      !available(this.workspace) ||
+      !from(event, endpoint)
+    )
       throw new Error("Inactive chat window");
   }
 
@@ -130,7 +139,9 @@ export class AcpChatWindows {
     await this.checkProject(() => this.check(event, this.workspace));
     this.check(event, this.workspace);
     if (!this.chat.index) throw new Error("Chat index unavailable");
-    return this.chat.index(true);
+    const index = this.chat.index(true);
+    if (index.grida) this.history = JSON.stringify(index.chats);
+    return index;
   }
   async handoff(
     event: IpcMainInvokeEvent,
@@ -265,13 +276,23 @@ export class AcpChatWindows {
   }
 
   publish(view: AcpView) {
-    if (this.chat.gridaSelected) return;
+    if (this.disposed || this.suspended || !available(this.workspace)) return;
+    if (this.chat.gridaSelected) {
+      // The native chat sees a refresh signal only, never the local transcript.
+      const history = JSON.stringify(view.chats);
+      if (this.history !== history) {
+        this.history = history;
+        this.workspace.window.webContents.send("acp:index-changed");
+        this.directory.indexChanged?.();
+      }
+      return;
+    }
+    this.history = undefined;
     if (
       this.picker &&
       (this.picker.chatId !== view.chatId || this.picker.agent !== view.agent)
     )
       this.picker = undefined;
-    if (this.disposed || !available(this.workspace)) return;
     const owner =
       this.popup && !this.popup.opening ? this.popup : this.workspace;
     if (available(owner)) owner.window.webContents.send("acp:view", view);
@@ -333,7 +354,7 @@ export class AcpChatWindows {
       popup.opening.reject(new Error("Could not open the chat window."));
     }
     if (!popup.window.isDestroyed()) popup.window.destroy();
-    if (this.disposed || !available(this.workspace)) return;
+    if (this.disposed || this.suspended || !available(this.workspace)) return;
     // The latest draft may still be inside the host's publish debounce.
     this.workspace.window.webContents.send(
       "acp:window-state",
@@ -348,6 +369,21 @@ export class AcpChatWindows {
     const owner =
       this.popup && !this.popup.opening ? this.popup : this.workspace;
     if (available(owner)) focus(owner.window);
+  }
+
+  /** Keep an already opened popup in place during a same-project reload.
+   * In-flight IPC and picker results still belong to the departing frame. */
+  suspend() {
+    this.suspended = true;
+    this.lookup?.abort();
+    this.picker = undefined;
+    if (this.popup?.opening) this.release(this.popup);
+  }
+
+  resume() {
+    if (this.disposed || !this.suspended) return;
+    this.suspended = false;
+    if (this.popup) this.publish(this.chat.present());
   }
 
   dispose() {

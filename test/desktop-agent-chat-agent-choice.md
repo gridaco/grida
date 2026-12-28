@@ -3,7 +3,7 @@ id: TC-DESKTOP-AGENT-CHAT-041
 title: Keep the owning agent and draft when moving between workspace chats
 module: desktop
 area: agent-chat
-tags: [chat, workspace, history, pop-out]
+tags: [chat, workspace, history, pop-out, streaming]
 status: untested
 severity: high
 date: 2026-12-27
@@ -20,6 +20,10 @@ covered_by:
   - desktop/scripts/acp-chat-windows.test.ts
   - desktop/scripts/acp-navigation.test.ts
   - desktop/scripts/home/chat-request.test.ts
+  - desktop/scripts/home/desktop-agents.test.ts
+  - desktop/src/main/acp-desktop-tools.test.ts
+  - desktop/src/main/desktop-entry-window.test.ts
+  - editor/scaffolds/desktop/workbench/acp-chat-controller.test.ts
   - editor/scaffolds/desktop/workbench/chat-layout.browser.tsx
   - editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx
   - editor/scaffolds/desktop/workbench/native-chat-subscription.browser.tsx
@@ -99,3 +103,25 @@ project's chats. A fresh composer has no saved conversation selected.
    confirm again and send. Check **Full access** in the new workspace chat,
    one send and no second confirmation. Repeat with Codex. If the setting
    changes before the session opens, the message should remain unsent.
+
+## Running chats
+
+1. In a workspace opened from Home, start a long Claude reply. Reload after
+   the first words appear. Check that the earlier words remain and the reply
+   continues under the same user message.
+2. Open a new Codex chat and start another long reply. Switch to Grida and
+   check that both chats show activity. Reopen either one and check that
+   messages and tools from the other chat never appear there.
+3. Pop out a running chat. Reload the workspace, reload the pop-out and
+   close the pop-out. Check that the same chat continues in the workspace.
+4. Close the workspace while a reply is streaming. Keep Grida running.
+   Reopen the project from Home with an empty composer. Check for progress
+   made while closed and exactly one copy of the prompt and reply. A reply
+   completed in the background should stay unread until opened.
+5. Leave a tool approval pending and queue a follow-up. Switch chats and
+   check the input indicator. Return, reload and answer the request once.
+   Check the follow-up runs once in that chat. Stop one of two running
+   chats and check that the other continues.
+6. Repeat with the agents reversed. Quit the app mid-reply and reopen the
+   workspace. Check that no prompt is sent automatically. Sign out or forget
+   a test workspace and check that its live turns cannot be reattached.

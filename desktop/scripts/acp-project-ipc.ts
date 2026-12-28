@@ -141,11 +141,7 @@ export function registerProjectChat(host: {
       returnNativeChatToMainWindow(event, choose);
     } else {
       const view = chat.view();
-      if (
-        view.preparing ||
-        (view.status !== "idle" && view.status !== "uncertain")
-      )
-        throw new Error("Chat is running");
+      if (view.preparing) throw new Error("Chat is preparing");
       source.windows.returnToMain(event);
       choose();
     }

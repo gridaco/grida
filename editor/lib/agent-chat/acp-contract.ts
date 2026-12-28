@@ -74,6 +74,9 @@ export type AcpView = {
     draftOnly?: boolean;
     archived?: boolean;
     unread?: boolean;
+    running?: boolean;
+    inputNeeded?: boolean;
+    uncertain?: boolean;
   }[];
   chatId: string;
   agent: AcpAgent;
@@ -150,8 +153,8 @@ export type AcpAction =
   | { type: "archive" | "restore" | "unread" | "delete"; id: string }
   | { type: "draft" | "send"; text: string; chatId: string }
   | { type: "answerQuestion"; chatId: string; id: string; answers: string[][] }
-  | { type: "answer"; id: string; option: string }
-  | { type: "stop" }
+  | { type: "answer"; chatId: string; id: string; option: string }
+  | { type: "stop"; chatId: string }
   | { type: "refresh"; installationsOnly?: boolean };
 /** Metadata only. Listing the other chats must never launch a CLI or load a session. */
 export type AcpIndex = Pick<
@@ -237,6 +240,7 @@ export type ChatDestination = {
 };
 export type ChatNavigation = {
   index(): Promise<AcpIndex>;
+  onIndexChange?(listener: () => void): () => void;
   listGrida(archived?: boolean): Promise<GridaChatSummary[]>;
   choose(target: ChatDestination): Promise<void>;
 };
@@ -246,6 +250,7 @@ export type AcpBridge = {
     | {
         role: "workspace";
         index?(): Promise<AcpIndex>;
+        onIndexChange?(listener: () => void): () => void;
         listGrida?(archived?: boolean): Promise<GridaChatSummary[]>;
         onChoose?(fn: (target: ChatDestination) => void): () => void;
         handoff?(target: AcpHandoff): Promise<AcpIndex>;

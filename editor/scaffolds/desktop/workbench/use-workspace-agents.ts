@@ -19,7 +19,9 @@ type Route = {
   session?: string | null;
   detach?: { agent: ChatAgent; id: string | null };
 };
-type Listing = Partial<Pick<ChatNavigation, "index" | "listGrida">>;
+type Listing = Partial<
+  Pick<ChatNavigation, "index" | "onIndexChange" | "listGrida">
+>;
 
 /** Metadata refreshes never attach to a conversation. A newer navigation or
  * unmount wins over an in-flight history request. */
@@ -38,6 +40,7 @@ function useAgentHistory(placement: Listing | undefined) {
   const generation = useRef(0);
   const historyRetry = useRef<number>(undefined);
   const moving = useRef(false);
+  const indexChanged = useRef(false);
   const local = route?.index.grida === false;
   const starting = route?.index.gridaStarting;
   const missing =
@@ -93,14 +96,22 @@ function useAgentHistory(placement: Listing | undefined) {
     );
   }, [placement, loadHistory]);
   useEffect(() => {
+    // A Grida pane receives only a signal that the local catalog changed.
+    // Subscribe before reading, and recheck events racing a window handoff.
+    const unsubscribe = placement?.onIndexChange?.(() => {
+      if (moving.current) indexChanged.current = true;
+      else refresh();
+    });
     refresh();
     window.addEventListener("focus", refresh);
     return () => {
+      unsubscribe?.();
+      indexChanged.current = false;
       window.removeEventListener("focus", refresh);
       window.clearTimeout(historyRetry.current);
       generation.current++;
     };
-  }, [refresh]);
+  }, [placement, refresh]);
   useEffect(() => {
     if (!starting && !missing && !error) return;
     const timer = window.setInterval(
@@ -144,10 +155,16 @@ function useAgentHistory(placement: Listing | undefined) {
           );
       } finally {
         moving.current = false;
-        if (current()) setChanging(false);
+        if (current()) {
+          setChanging(false);
+          if (indexChanged.current) {
+            indexChanged.current = false;
+            refresh();
+          }
+        }
       }
     },
-    [loadHistory]
+    [loadHistory, refresh]
   );
   const archives = useCallback(async () => {
     if (!placement?.index || !placement.listGrida)

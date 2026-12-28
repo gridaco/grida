@@ -39,7 +39,7 @@ import { NativeDesktopProfile } from "../src/main/native-desktop-profile";
 import { WorkspaceFileWorkers } from "../src/main/workspace-file-worker";
 import { servicesSidecarClient } from "../src/main/services-sidecar-client";
 import { disposeAllWorkspaceWatches } from "../src/main/workspace-watcher-host";
-import { createChatProject } from "./acp-project";
+import { createChatSession } from "./acp-project";
 import type { AcpWorkspace } from "../src/main/acp-workspace";
 import type { DesktopBrowserTools } from "../src/main/desktop-browser-tools";
 import type { AcpChatWindows } from "./acp-chat-windows";
@@ -356,22 +356,28 @@ async function start() {
         BUNDLED_RENDERER_BASE_URL +
           workspaceWindowPath({ workspace_id: workspace.id });
       location = directory;
-      const project = createChatProject({
-        window,
-        url,
-        displayName: grant.root === scratch ? playgroundName : workspace.name,
-        grant,
-        file: path.join(history, key + ".json"),
-        bundle: __dirname,
-        workers,
-        video: video?.film,
-        current: () => active === project,
-        availability,
-        followUp: () =>
-          personalization.personalizationSnapshot.followUpBehavior ?? "queue",
-        browserTools: () => browserTools,
-        resolveGrant: () => catalog.fileGrant(workspace.id),
-      });
+      const { project } = createChatSession(
+        {
+          displayName: grant.root === scratch ? playgroundName : workspace.name,
+          grant,
+          file: path.join(history, key + ".json"),
+          bundle: __dirname,
+          workers,
+          authorized: () => !stopping && !window.isDestroyed(),
+          availability,
+          followUp: () =>
+            personalization.personalizationSnapshot.followUpBehavior ?? "queue",
+          browserTools: () => browserTools,
+        },
+        {
+          window,
+          url,
+          video: video?.film,
+          current: (owner) =>
+            active === owner && !stopping && role(window) === "main",
+          resolveGrant: () => catalog.fileGrant(workspace.id),
+        }
+      );
       active = project;
       await window.loadURL(url);
       window.show();
@@ -444,10 +450,13 @@ async function start() {
       void choose();
     }
   });
-  contents.on("render-process-gone", () => void revoke());
+  function detachDocument() {
+    active?.windows.suspend();
+    active?.chat.detachView();
+  }
+  contents.on("render-process-gone", detachDocument);
   contents.on("did-start-navigation", (details) => {
-    if (details.isMainFrame && !details.isSameDocument)
-      active?.chat.detachProject();
+    if (details.isMainFrame && !details.isSameDocument) detachDocument();
     // A reload of the same bundled workspace retains the current grant.
     // Leave it immediately on any other main-frame navigation.
     if (
@@ -457,6 +466,12 @@ async function start() {
       !changing
     )
       void revoke();
+  });
+  contents.on("did-navigate", (_event, url) => {
+    if (active && url === active.url) {
+      active.chat.attachView();
+      active.windows.resume();
+    }
   });
   contents.on("did-finish-load", () => {
     if (!active && !changing && !stopping && location) void open(location);

@@ -1392,21 +1392,23 @@ app.on("ready", async () => {
       await rendererMigration;
     },
     clear_hosted_session: async () => {
-      localAgents?.clear();
       nativeEditorMcp?.revoke();
-      await Promise.all([
+      // A failed service cleanup must not let a new account enter while
+      // another service is still retiring work from the previous account.
+      const outcomes = await Promise.allSettled([
+        localAgents?.clear(),
         workbenchServices.clearGateway(),
         nativeDesktopAgent?.clearAccount(),
-        nativeExternalRuns?.close().catch(() => {
-          console.error(
-            "[grida] external agent shutdown could not be verified"
-          );
-        }),
+        nativeExternalRuns?.close(),
       ]);
+      if (outcomes.some((outcome) => outcome.status === "rejected"))
+        console.error("[grida] account cleanup could not be verified");
     },
     on_role_change: (role) => {
       if (role !== "main") {
-        localAgents?.clear();
+        void localAgents?.clear().catch(() => {
+          console.error("[grida] local agent shutdown could not be verified");
+        });
         browserHost?.closeAll();
         videoEditor?.close();
       }
@@ -1569,8 +1571,10 @@ app.on("ready", async () => {
       ...nativeWorkspaceChatIpc(native, profile.resourcesPath),
       resolve_welcome_chat_workspace: (workspaceId) =>
         native.welcomeWorkspace(workspaceId),
-      forget_native_workspace: (workspaceId) =>
-        native.forgetWorkspace(workspaceId),
+      forget_native_workspace: (workspaceId) => {
+        const removal = native.forgetWorkspace(workspaceId);
+        return localAgents?.forget(workspaceId, removal) ?? removal;
+      },
       resolve_native_deck: workspaceCatalog
         ? workspaceCatalog.rootDeck.bind(workspaceCatalog)
         : ordinaryNativeChat
@@ -1709,7 +1713,6 @@ app.on("activate", () => {
 });
 
 app.once("will-quit", () => {
-  localAgents?.close();
   // A dirty window can cancel quit. Keep shared services available until
   // Electron confirms that all windows have closed.
   desktopUpdates?.stopBackgroundChecks();
@@ -1725,7 +1728,8 @@ app.on("will-quit", (event) => {
   }
   entryWindow?.beginShutdown();
   if (
-    (!nativeDesktopAgent &&
+    (!localAgents &&
+      !nativeDesktopAgent &&
       !nativeEditorMcp &&
       !nativeExternalRuns &&
       !chatMedia &&
@@ -1743,6 +1747,7 @@ app.on("will-quit", (event) => {
   }
   event.preventDefault();
   nativeQuitDrain ??= Promise.allSettled([
+    localAgents?.close(),
     browserHistory
       ?.flush()
       .catch(() => console.warn("[grida] browser history could not be saved")),

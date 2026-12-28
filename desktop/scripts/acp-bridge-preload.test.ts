@@ -166,6 +166,31 @@ it("keeps placement and pop-out controls on the workspace and strips IPC events"
   expect(invoke).toHaveBeenLastCalledWith("acp:pick-files", "current");
 });
 
+it.each(["workspace", "chat"] as const)(
+  "signals a history refresh without projecting another chat's state into the %s",
+  (role) => {
+    route(role === "chat" ? windowUrl : base + id);
+    expect(exposeChat(role)).toBe(true);
+    const placement = expose.mock.calls[0][1].window;
+    const history =
+      placement?.role === "workspace" ? placement : placement?.navigation;
+    const changed = vi.fn<() => void>();
+    const stop = history?.onIndexChange?.(changed);
+    expect(on).toHaveBeenCalledExactlyOnceWith(
+      "acp:index-changed",
+      expect.any(Function)
+    );
+    const listener = on.mock.calls[0][1];
+    listener({ sender: "private" }, { messages: ["private"] });
+    expect(changed).toHaveBeenCalledExactlyOnceWith();
+    stop?.();
+    expect(removeListener).toHaveBeenCalledExactlyOnceWith(
+      "acp:index-changed",
+      listener
+    );
+  }
+);
+
 it("exposes the Videos chat only on an exact main-frame project URL", () => {
   const film =
     base + "video=1&project=aee61adc-55c4-4a30-b607-94526d8279f3&" + id;
@@ -246,6 +271,7 @@ it("exposes only history and navigation to a native pop-out and strips the works
   expect(exposeNativeNavigation()).toBe(true);
   expect(expose).toHaveBeenCalledExactlyOnceWith("gridaChatNavigation", {
     index: expect.any(Function),
+    onIndexChange: expect.any(Function),
     listGrida: expect.any(Function),
     choose: expect.any(Function),
   });

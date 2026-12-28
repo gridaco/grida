@@ -20,8 +20,16 @@ it("isolates approval decisions between the overview and a reset example", async
   const scene = scenes.find((s) => s.input === "approval")!;
   const view = scenario(scene);
   const second = scenario(scene);
-  const permission = (await view.read()).permissions[0];
-  await view.dispatch({ type: "answer", id: permission.id, option: "no" });
+  const {
+    permissions: [permission],
+    chatId,
+  } = await view.read();
+  await view.dispatch({
+    type: "answer",
+    chatId,
+    id: permission.id,
+    option: "no",
+  });
   expect((await view.read()).messages.at(-1)?.text).toBe("Declined.");
   expect((await second.read()).permissions).toEqual([permission]);
   expect((await second.read()).status).toBe("running");
@@ -40,7 +48,7 @@ it("steers a waiting message and resumes only the other row after Stop", async (
   expect(
     TranscriptActivity.project((await example.read()).messages[1]).at(-1)
   ).toMatchObject({ message: { role: "user", text: first.text } });
-  await example.dispatch({ type: "stop" });
+  await example.dispatch({ type: "stop", chatId });
   const held = (await example.read()).queue!;
   expect(held.items).toEqual([next]);
   expect(held.held).toBe(true);

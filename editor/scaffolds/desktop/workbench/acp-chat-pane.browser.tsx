@@ -229,12 +229,16 @@ it("sends with Enter and accepts only the active agent's permission choices", as
   await button("Allow once").click();
   expect(dispatch).toHaveBeenLastCalledWith({
     type: "answer",
+    chatId: "current",
     id: "check",
     option: "allow",
   });
   expect(container.scrollWidth).toBe(container.clientWidth);
   await button("Stop").click();
-  expect(dispatch).toHaveBeenLastCalledWith({ type: "stop" });
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "stop",
+    chatId: "current",
+  });
 });
 
 it("keeps the existing agent on New chat when preferences are unavailable", async () => {
@@ -875,7 +879,7 @@ async function openEarlierProjectOptions() {
   await button("Options for Earlier project").click();
 }
 
-it("keeps Find, Copy and chat search available during a reply without switching or changing chats", async () => {
+it("switches from a running chat through search and shows later activity in the drawer", async () => {
   const copyDirectory = vi
     .fn<NonNullable<AcpBridge["copyWorkingDirectory"]>>()
     .mockResolvedValue();
@@ -895,14 +899,13 @@ it("keeps Find, Copy and chat search available during a reply without switching 
     copyDirectory
   );
   await button("Chat options").click();
-  for (const name of [
-    "Rename",
-    "Mark as unread",
-    "Archive",
-    "Delete local chat",
-    "Open original chat",
-  ]) {
+  for (const name of ["Archive", "Delete local chat"]) {
     await expect.element(menu(name)).toHaveAttribute("aria-disabled", "true");
+  }
+  for (const name of ["Rename", "Mark as unread", "Open original chat"]) {
+    await expect
+      .element(menu(name))
+      .not.toHaveAttribute("aria-disabled", "true");
   }
   await menu("Find in chat").click();
   const find = page.getByRole("textbox", { name: "Find in chat" });
@@ -919,21 +922,76 @@ it("keeps Find, Copy and chat search available during a reply without switching 
     .toBeVisible();
 
   await button("Open chat list").click();
-  await expect.element(button("New chat")).toBeDisabled();
+  await expect.element(button("New chat")).toBeEnabled();
   const previous = chatList.getByRole("option", { name: "Earlier project" });
-  await expect.element(previous).toHaveAttribute("aria-disabled", "true");
+  await expect.element(previous).not.toHaveAttribute("aria-disabled", "true");
   await expect.element(button("Options for Earlier project")).toBeEnabled();
   await button("Search chats").click();
   const palette = page.getByRole("dialog", { name: "Search chats" });
   await palette.getByPlaceholder("Search chats…").fill("Earlier");
   const match = palette.getByRole("option", { name: "Earlier project" });
-  await expect.element(match).toHaveAttribute("aria-disabled", "true");
+  await expect.element(match).not.toHaveAttribute("aria-disabled", "true");
   await userEvent.keyboard("{Enter}");
-  await expect.element(palette).toBeVisible();
-  expect(dispatch).not.toHaveBeenCalled();
-  update({ status: "idle" });
-  await match.click();
+  await expect.element(palette).not.toBeInTheDocument();
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "open", id: "old" });
+  const first = { id: "current", title: "Current", agent: "codex" } as const;
+  const old = { id: "old", title: "Earlier project", agent: "claude" } as const;
+  const other = {
+    chatId: old.id,
+    agent: old.agent,
+    draft: "Earlier draft",
+    messages: [
+      {
+        id: "other-turn",
+        role: "user" as const,
+        text: "Earlier prompt",
+        tools: [],
+      },
+    ],
+  };
+  update({
+    ...other,
+    chats: [{ ...first, running: true, inputNeeded: true }, old],
+  });
+  await expect.element(input).toHaveTextContent("Earlier draft");
+  await button("Open chat list").click();
+  const background = chatList.getByRole("option", { name: "Current" });
+  await expect
+    .element(background.getByRole("status", { name: "Running" }))
+    .toBeVisible();
+  await expect.element(background.getByText("Input needed")).toBeVisible();
+  const spinner = background
+    .getByRole("status", { name: "Running" })
+    .element()
+    .getBoundingClientRect();
+  const badge = background
+    .getByText("Input needed")
+    .element()
+    .getBoundingClientRect();
+  expect(spinner.right).toBeLessThanOrEqual(badge.left);
+  expect(badge.right).toBeLessThanOrEqual(
+    background.element().getBoundingClientRect().right
+  );
+  await button("Options for Current").click();
+  for (const name of ["Archive", "Delete local chat"]) {
+    await expect.element(menu(name)).toHaveAttribute("aria-disabled", "true");
+  }
+  await userEvent.keyboard("{Escape}");
+  update({ ...other, chats: [{ ...first, unread: true }, old] });
+  await expect
+    .element(background.getByRole("img", { name: "Unread" }))
+    .toBeVisible();
+  await expect
+    .element(background.getByRole("status", { name: "Running" }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(background.getByText("Input needed"))
+    .not.toBeInTheDocument();
+  await background.click();
+  expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+    { type: "open", id: "old" },
+    { type: "open", id: "current" },
+  ]);
 });
 
 it("offers chat ID only when the host does not support copying the directory", async () => {
@@ -1054,25 +1112,29 @@ it("keeps a local draft with its owner and opens the preferred agent on New chat
   expect(host.open).toHaveBeenCalledExactlyOnceWith("grida", null, "current");
   expect(dispatch).not.toHaveBeenCalled();
 });
-it("routes a new local chat to the preference without changing history", async () => {
-  const { host, dispatch } = sharedAgentChat(
-    {
-      messages: [{ role: "user", id: "m", text: "Earlier", tools: [] }],
-    },
-    "claude"
-  );
-  await expect
-    .element(page.getByText("Earlier", { exact: true }))
-    .toBeVisible();
-  expect(dispatch).not.toHaveBeenCalled();
-  await button("Open chat list").click();
-  await sidebar.getByRole("button", { name: "New chat" }).click();
-  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
-    type: "new",
-    agent: "claude",
-  });
-  expect(host.open).not.toHaveBeenCalled();
-});
+it.each(["idle", "running"] as const)(
+  "routes a new local chat to the preference while the current chat is %s",
+  async (status) => {
+    const { host, dispatch } = sharedAgentChat(
+      {
+        status,
+        messages: [{ role: "user", id: "m", text: "Earlier", tools: [] }],
+      },
+      "claude"
+    );
+    await expect
+      .element(page.getByText("Earlier", { exact: true }))
+      .toBeVisible();
+    expect(dispatch).not.toHaveBeenCalled();
+    await button("Open chat list").click();
+    await sidebar.getByRole("button", { name: "New chat" }).click();
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "new",
+      agent: "claude",
+    });
+    expect(host.open).not.toHaveBeenCalled();
+  }
+);
 it("starts a blank local draft with the preferred agent automatically", async () => {
   const { host, dispatch } = sharedAgentChat({ chats: [] }, "claude");
   await expect
@@ -1080,8 +1142,11 @@ it("starts a blank local draft with the preferred agent automatically", async ()
     .toEqual([[{ type: "select", agent: "claude" }]]);
   expect(host.open).not.toHaveBeenCalled();
 });
-it("keeps matching session IDs distinct when selecting a different agent through search", async () => {
-  const { host, dispatch } = sharedAgentChat();
+it("keeps matching session IDs distinct when leaving a running chat for Grida through search", async () => {
+  const { host, dispatch } = sharedAgentChat({
+    status: "running",
+    messages: [{ role: "user", id: "m", text: "Earlier", tools: [] }],
+  });
   await button("Open chat list").click();
   await expect
     .element(chatList.getByRole("option", { name: "Local notes" }))
@@ -1873,6 +1938,82 @@ it("keeps the new chat heading stable while typing a command and respects an exp
     .toBeVisible();
 });
 
+it.each(["claude", "codex"] as const)(
+  "reattaches a refreshed %s pane to live work without replay or lost stream updates",
+  async (agent) => {
+    const messages = (text: string): AcpView["messages"] => [
+      request,
+      { id: "reply", role: "assistant", text, tools: [] },
+    ];
+    const initial: AcpView = {
+      workspace: "Project",
+      agents: [{ agent, available: true }],
+      chats: [{ id: "chat", agent, title: "Review", running: true }],
+      chatId: "chat",
+      agent,
+      status: "running",
+      turnId: request.id,
+      draft: "",
+      messages: messages("Partial reply"),
+      permissions: [],
+    };
+    const delayed = Promise.withResolvers<AcpView>();
+    const listeners = new Set<(view: AcpView) => void>();
+    const dispatch = vi.fn<AcpBridge["dispatch"]>(async () => {});
+    let refreshed = false;
+    const bridge: AcpBridge = {
+      read: async () => (refreshed ? delayed.promise : initial),
+      dispatch,
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    };
+    const container = document.createElement("div");
+    container.style.cssText = "width:320px;height:640px";
+    document.body.append(container);
+    root = createRoot(container);
+    root.render(<AcpChatPane bridge={bridge} />);
+    await expect.element(page.getByText("Partial reply")).toBeVisible();
+    await expect.element(button("Stop")).toBeEnabled();
+    root.render(null);
+    await expect.poll(() => listeners.size).toBe(0);
+    refreshed = true;
+    root.render(<AcpChatPane bridge={bridge} />);
+    await expect.poll(() => listeners.size).toBe(1);
+    const publish = (view: AcpView) =>
+      listeners.forEach((notify) => notify(view));
+    const latest = {
+      ...initial,
+      draft: "Next question",
+      messages: messages("More arrived"),
+    };
+    publish(latest);
+    await expect.element(page.getByText("More arrived")).toBeVisible();
+    delayed.resolve(initial);
+    await delayed.promise;
+    await expect.element(input).toHaveTextContent("Next question");
+    await expect.element(button("Send")).toBeEnabled();
+    await expect
+      .element(page.getByText("Partial reply"))
+      .not.toBeInTheDocument();
+    publish({
+      ...latest,
+      status: "idle",
+      turnId: undefined,
+      messages: messages("Complete reply"),
+    });
+    await expect.element(page.getByText("Complete reply")).toBeVisible();
+    await expect.element(button("Stop")).not.toBeInTheDocument();
+    await expect.element(input).toHaveTextContent("Next question");
+    expect(dispatch.mock.calls.filter(([a]) => a.type !== "refresh")).toEqual(
+      []
+    );
+  }
+);
+
 it("pops out an unsent or running local chat without resending or stopping it", async () => {
   const popOut = vi.fn<(chatId: string) => Promise<void>>(async () => {});
   const { dispatch, update } = setup(
@@ -1969,6 +2110,7 @@ it("keeps streaming, approvals, history and drafts available in the detached cha
   await button("Allow access").click();
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({
     type: "answer",
+    chatId: "current",
     id: "review",
     option: "yes",
   });
@@ -2122,9 +2264,23 @@ it("answers a local question with the native survey while another review stays a
   await button("Allow once").click();
   expect(dispatch).toHaveBeenLastCalledWith({
     type: "answer",
+    chatId: "current",
     id: "ask",
     option: "yes",
   });
+});
+
+it("never carries an unfinished answer into another chat with the same request ID", async () => {
+  const { dispatch, update } = setup({
+    status: "running",
+    questions: [{ id: "q", questions: [{ question: "Which clip?" }] }],
+  });
+  const answer = page.getByPlaceholder("Type your answer…");
+  await answer.fill("Opening");
+  update({ agent: "claude", chatId: "old", draft: "Second chat" });
+  await expect.element(input).toHaveTextContent("Second chat");
+  await expect.element(answer).toHaveValue("");
+  expect(dispatch).not.toHaveBeenCalled();
 });
 
 it("lets a local question accept a write-in or skip without editing the composer", async () => {

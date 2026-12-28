@@ -1119,6 +1119,13 @@ actions.
   use the same [project binding](desktop/scripts/acp-project.ts) and
   [chat IPC](desktop/scripts/acp-project-ipc.ts). Only the originating window
   can supply editor context. A detached local chat gets a narrow preload.
+  Main retains accepted turns by account, workspace, directory identity and
+  video scope. Reloading or closing a window revokes its frame and tools.
+  A replacement must pass the project and sender checks again before it can
+  read the current chat or answer a pending request. Background activity
+  invalidates the chat list without broadcasting transcripts. The
+  [lifetime tests](desktop/scripts/home/desktop-agents.test.ts) cover stale
+  answers, navigation during admission and reconnecting without replay.
 - Both unpackaged development entries use the same [agent preference
   handlers](desktop/scripts/acp-agent-preferences.ts) and [preload](desktop/scripts/acp-bridge-preload.ts).
   Main verifies the live main frame, bundled URL and native role. Onboarding,
@@ -2959,6 +2966,10 @@ interrupted. Account cookies remain in the default session.
   The [tests](desktop/scripts/acp-agent-preferences.test.ts) also cover
   workspace navigation and role changes before a queued write. Choosing an
   agent neither completes onboarding nor changes the account session.
+  Signing out or forgetting a workspace revokes the corresponding live chats.
+  The [lifetime tests](desktop/scripts/home/desktop-agents.test.ts) check
+  that a departing frame loses access immediately and a new attachment
+  cannot reuse the history until shutdown or removal finishes.
 - [desktop/src/main/desktop-preferences.ts](desktop/src/main/desktop-preferences.ts) — non-secret, versioned native onboarding authority; owns the durable one-time renderer-migration marker, writes are serialized and atomic, future schemas are read-only, and no generic renderer preferences capability exists (pinned by `desktop-preferences.test.ts`).
 - [desktop/src/main/desktop-entry-window.ts](desktop/src/main/desktop-entry-window.ts) — exact entry-window ownership, serialized role transitions, one-time fixed-surface onboarding migration, callback re-probe, role-aware blocked-navigation recovery, auxiliary-window admission, and close-before-sign-out ordering (pinned by `desktop-entry-window.test.ts`).
 - [desktop/src/main/ipc-handlers.ts](desktop/src/main/ipc-handlers.ts) + [desktop/src/main/ipc-admission.ts](desktop/src/main/ipc-admission.ts) — exact sender/role/path/channel validation for the one native account-sign-out transition and narrow sign-in/onboarding IPC capability sets (pinned by `ipc-admission.test.ts`).
@@ -5478,7 +5489,11 @@ actual privileged top-level Workbench document.
    Background pages stay outside workbench presentation. Scope loss,
    global data clearing and guest teardown retire their authority. Native Act
    and the opt-in authenticated MCP export route calls to exact Main-owned
-   targets. Browser tools receive opaque page or tab handles and bounded domain
+   targets. [Local agent tools](desktop/src/main/acp-desktop-tools.ts) revoke
+   the browser lease when a chat leaves the view, even if the turn continues.
+   [Tests](desktop/src/main/acp-desktop-tools.test.ts) cover pending actions
+   and the exact tab selected for a close request.
+   Browser tools receive opaque page or tab handles and bounded domain
    results. The private debugger resolves actual guest contents, and document,
    frame and viewport guards limit interaction and capture to the requested
    live page. Main marks trusted automation input for the exact guest through

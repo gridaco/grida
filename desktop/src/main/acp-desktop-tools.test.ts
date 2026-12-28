@@ -227,12 +227,58 @@ describe("Desktop tools for local chat", () => {
       return true;
     });
     expect(
-      (await call("workbench_close_tab", { tabId: randomUUID() })).isError
+      (await call("workbench_close_browser_tab", { tabId: randomUUID() }))
+        .isError
     ).toBe(true);
+    expect(review).toHaveBeenCalledOnce();
+    expect(lease.reviewPage).toHaveBeenCalledOnce();
     tools.close();
     expect(lease.close).toHaveBeenCalledOnce();
     expect((await call("browser_help")).isError).toBe(true);
     expect(lease.invoke).not.toHaveBeenCalled();
+  });
+  it("withdraws view tools on a chat switch without stopping the peer's turn", async () => {
+    const { tools, lease, call, review, controller, deliver, targetId } =
+      fixture();
+    review.mockImplementationOnce(async (_title, signal) => {
+      tools.detachView();
+      expect(signal.aborted).toBe(true);
+      return true;
+    });
+    expect(
+      (await call("workbench_close_browser_tab", { tabId: randomUUID() }))
+        .isError
+    ).toBe(true);
+    expect(lease.reviewPage).toHaveBeenCalledOnce();
+    expect(review.mock.calls[0][0]).toBe(
+      "Close the page at https://example.org?"
+    );
+    expect(controller.signal.aborted).toBe(false);
+    expect(lease.close).toHaveBeenCalledOnce();
+    expect(
+      (
+        await call("svg_set_selection_opacity", {
+          revision: targetId,
+          opacity: 0.25,
+        })
+      ).isError
+    ).toBe(true);
+    expect(
+      (
+        await call("workbench_show", {
+          target: { kind: "file", path: "readme.md" },
+        })
+      ).isError
+    ).toBe(true);
+    expect(review).toHaveBeenCalledOnce();
+    expect(lease.invoke).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
+    tools.end();
+    // A queued turn in a background chat cannot bind the new visible chat.
+    tools.begin(new AbortController().signal, undefined, undefined, false);
+    expect((await call("browser_help")).isError).toBe(true);
+    tools.close();
+    expect(lease.close).toHaveBeenCalledOnce();
   });
   it("only edits the selection captured on Send with approval and its matching revision", async () => {
     const { tools, call, review, deliver, targetId } = fixture();

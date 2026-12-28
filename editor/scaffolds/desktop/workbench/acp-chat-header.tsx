@@ -216,7 +216,7 @@ export function AcpChatHeader({
   function actions(row: Row, afterClose: (action: () => void) => void) {
     if (!active) return null;
     const { id } = row;
-    const uncertain = id === chatId && active.status === "uncertain";
+    const canRemove = !readOnly && AcpChatController.canRemove(active, id);
     return (
       <>
         {id === chatId && popOut && (
@@ -307,7 +307,7 @@ export function AcpChatHeader({
           </DropdownMenuItem>
         ) : (
           <DropdownMenuItem
-            disabled={readOnly || uncertain}
+            disabled={!canRemove}
             onSelect={() => afterClose(() => void archive(id))}
           >
             <ArchiveIcon aria-hidden />
@@ -315,7 +315,7 @@ export function AcpChatHeader({
           </DropdownMenuItem>
         )}
         <DropdownMenuItem
-          disabled={readOnly || uncertain}
+          disabled={!canRemove}
           onSelect={() => afterClose(() => begin("delete", row))}
         >
           <Trash2Icon aria-hidden />
@@ -341,10 +341,12 @@ export function AcpChatHeader({
         selected: current?.draftOnly ? null : chatId,
         hasUnreadChats: chats.some((chat) => !chat.archived && chat.unread),
       }}
-      activityFor={(id) => ({
-        running: id === chatId && !!active && AcpChatController.busy(active),
-        inputNeeded: id === chatId && inputNeeded,
-      })}
+      activityFor={(id) => {
+        if (id === chatId && active)
+          return { running: AcpChatController.busy(active), inputNeeded };
+        const row = rows.get(id);
+        return { running: !!row?.running, inputNeeded: !!row?.inputNeeded };
+      }}
       disabled={!active || !!editing}
       readOnly={readOnly}
       onChatSelected={focusComposer}

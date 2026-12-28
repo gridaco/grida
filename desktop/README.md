@@ -718,6 +718,19 @@ chat stays in the workspace. Saved Grida conversations keep a separate unsent
 draft in each window. A new Grida draft moves with the chat, as do drafts in
 Claude and Codex.
 
+You can leave Claude or Codex running while you use another chat. The chat
+list shows which conversations are running, need input or have unread
+replies. Reopen a chat to catch up, answer a request or press **Stop**.
+Queued messages stay with that chat.
+
+With `just desktop`, you can also reload the workspace or pop-out, or close
+the workspace and reopen it from Home while Grida is still running. Leave
+the Home composer empty to return to your chat. Sending a new prompt from
+Home starts a separate chat. Closing a window releases its editor and browser
+access. Work already sent to the agent can continue. Quitting Grida, signing
+out or forgetting the workspace ends that work. Reopening an interrupted
+chat never resends its prompt automatically.
+
 Model and effort choices load automatically for the active chat.
 A read-only options request can
 start the selected CLI without opening a conversation or sending a prompt.
