@@ -228,14 +228,14 @@ export class AcpChatController {
       if (
         action.chatId !== view.chatId ||
         (action.type === "mode" && action.agent !== view.agent) ||
-        AcpChatController.archived(view) ||
-        !!view.queue?.items.length ||
-        view.status !== "idle" ||
-        view.preparing
+        !AcpChatController.canConfigure(view)
       )
         return;
       if (action.type === "prepare") {
-        if (!view.agents.some((a) => a.agent === view.agent && a.available))
+        if (
+          view.status !== "idle" ||
+          !view.agents.some((a) => a.agent === view.agent && a.available)
+        )
           return;
       } else {
         const choices = view[AcpSettings.field(action.type)];
@@ -339,7 +339,8 @@ export class AcpChatController {
         )
           return;
       } else {
-        if (!queue.items.some((item) => item.id === change.id)) return;
+        const item = queue.items.find((item) => item.id === change.id);
+        if (!item) return;
         if (change.type === "apply" || change.type === "cancel") {
           if (queue.editing?.id !== change.id) return;
           if (
@@ -354,7 +355,8 @@ export class AcpChatController {
         if (change.type === "edit" && queue.editing) return;
         if (
           change.type === "steer" &&
-          (!view.canSteer ||
+          (item.plan ||
+            !view.canSteer ||
             !view.turnId ||
             view.turnId !== change.turnId ||
             view.status !== "running" ||
@@ -390,7 +392,7 @@ export class AcpChatController {
       )
         return;
     } else if (
-      busy ||
+      (busy && !AcpSettings.isAction(action)) ||
       ((action.type === "fork" || action.type === "select") &&
         AcpChatController.hasOversizeDraft(view))
     )
@@ -405,8 +407,8 @@ export class AcpChatController {
       this.edit = undefined;
       this.submitting = view;
     }
-    // Stop can overtake a fork or follow-up. Its late receipt must not unlock
-    // a newer operation, even when the same chat is still selected.
+    // Stop can overtake a fork, setting or follow-up. A late receipt must
+    // not unlock a newer operation, even in the same chat.
     const request = ++this.request;
     this.update({
       pending: action.type,
@@ -425,6 +427,7 @@ export class AcpChatController {
       while (
         action.type === "effort" &&
         this.lifetime === lifetime &&
+        this.request === request &&
         this.queuedEffort
       ) {
         const next = this.queuedEffort;
@@ -432,7 +435,7 @@ export class AcpChatController {
         const latest = this.snapshot.view;
         if (
           latest?.chatId !== next.chatId ||
-          latest.status !== "idle" ||
+          !AcpChatController.canConfigure(latest) ||
           latest.error ||
           !latest.effort?.options.some((o) => o.id === next.id) ||
           latest.effort.selected === next.id
@@ -500,9 +503,28 @@ export namespace AcpChatController {
   export function canStopPending(pending: Snapshot["pending"]) {
     return (
       !pending ||
+      AcpSettings.keys.some((key) => key === pending) ||
       pending === "fork" ||
       pending === "queue" ||
       pending === "enqueue"
+    );
+  }
+
+  /** Settings belong to the next message. Editing a queued message shows
+   * its captured choices and only allows changes to the text. */
+  export function canConfigure(
+    view: Pick<
+      AcpView,
+      "chatId" | "chats" | "queue" | "status" | "turnId" | "preparing"
+    >
+  ) {
+    return (
+      (view.status === "idle" ||
+        (view.status === "running" && !!view.turnId)) &&
+      !view.preparing &&
+      !view.queue?.editing &&
+      !view.queue?.steeringId &&
+      !archived(view)
     );
   }
 
@@ -566,6 +588,7 @@ export namespace AcpChatController {
   }
 
   export function delivery(view: AcpView) {
+    if (view.queueOnly) return "queue";
     // Main acknowledges an unsupported or late correction by queueing it once
     // and explaining the fallback. Preserve the caller's intent until then.
     return view.followUp ?? "queue";

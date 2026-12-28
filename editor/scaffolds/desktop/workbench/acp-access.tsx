@@ -20,6 +20,7 @@ export type AcpSettingsView = Pick<
   | "queue"
   | "workspace"
   | "status"
+  | "turnId"
   | "models"
   | "loadingModels"
   | "preparing"
@@ -150,12 +151,7 @@ export function useAcpAccess(
 ) {
   const [review, setReview] = useState<Review>();
   const { mode, agent, chatId } = view;
-  const busy =
-    !!view.queue?.items.length ||
-    view.status !== "idle" ||
-    !!state.pending ||
-    !!view.preparing ||
-    AcpChatController.archived(view);
+  const busy = !AcpChatController.canConfigure(view) || !!state.pending;
   const reviewing =
     review &&
     !busy &&

@@ -1,6 +1,7 @@
 import {
   ACP_QUEUE_LIMIT,
-  type AcpQueue,
+  type AcpQueue as ViewQueue,
+  type AcpSettings,
   type AcpQueueChange,
 } from "./acp-contract";
 
@@ -9,7 +10,9 @@ import {
  */
 export namespace AcpFollowUps {
   const encoder = new TextEncoder();
-  type Row = AcpQueue["items"][number];
+  type Row = ViewQueue["items"][number] & { settings?: AcpSettings.Selection };
+  /** Only the session owner retains settings. The view gets a plan marker. */
+  export type AcpQueue = Omit<ViewQueue, "items"> & { items: Row[] };
 
   function validText(text: string) {
     return (
@@ -56,7 +59,11 @@ export namespace AcpFollowUps {
     );
   }
 
-  export function append(queue: AcpQueue | undefined, text: string): AcpQueue {
+  export function append(
+    queue: AcpQueue | undefined,
+    text: string,
+    settings?: AcpSettings.Selection
+  ): AcpQueue {
     if (
       !runnable(text) ||
       queue?.editing ||
@@ -67,7 +74,10 @@ export namespace AcpFollowUps {
     return {
       revision: crypto.randomUUID(),
       held: queue?.held ?? false,
-      items: [...(queue?.items ?? []), { id: crypto.randomUUID(), text }],
+      items: [
+        ...(queue?.items ?? []),
+        { id: crypto.randomUUID(), text, ...(settings && { settings }) },
+      ],
     };
   }
 
@@ -120,14 +130,19 @@ export namespace AcpFollowUps {
         }
         break;
       case "edit":
-        if (!queue.editing) return { ...queue, revision, editing: { ...item } };
+        if (!queue.editing)
+          return {
+            ...queue,
+            revision,
+            editing: { id: item.id, text: item.text },
+          };
         break;
       case "cancel":
         if (editing) return { ...queue, revision, editing: undefined };
         break;
       case "write":
         if (editing && validText(change.text))
-          return { ...queue, editing: { ...item, text: change.text } };
+          return { ...queue, editing: { id: item.id, text: change.text } };
         break;
       case "apply":
         if (editing && runnable(change.text)) {

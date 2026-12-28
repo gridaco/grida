@@ -46,6 +46,13 @@ models and effort immediately while the agent refreshes its choices. The
 [composer](./controls.md#start-from-home) accepts changes only from current
 options. A cached selection never changes the session or the next message.
 
+For **Queueing**, **Steering** and **Permissions**, Claude and Codex let you
+change settings during a reply. Each [waiting message](./controls.md#queue-work-for-later)
+keeps its model, access and other choices across edits, moves and reloads.
+Steering uses the active turn’s settings. An unavailable explicit choice
+holds the message for review. A saved message cannot grant elevated access
+on a new connection.
+
 For **Task input** and **Saved chats**, pressing Send in a Claude or Codex
 workspace chat immediately moves the message into the transcript. You can
 write the next draft while the agent connects. The pending message follows

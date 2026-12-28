@@ -505,11 +505,22 @@ it("shows the last model while rechecking and replaces stale options without clo
     },
   });
   await expect.element(modelPicker).toHaveTextContent("Old model");
+  const running = { status: "running" as const, turnId: "active" };
+  update({ ...running, models: { ...models, selected: "b" } });
+  await expect.element(modelPicker).toHaveTextContent("Other model");
+  const editing = { id: "queued", text: "Later" };
+  update({
+    ...running,
+    models,
+    queue: { revision: "r1", items: [editing], editing, held: false },
+  });
+  await expect.element(modelPicker).toHaveTextContent("Old model");
+  await expect.element(modelPicker).toBeDisabled();
   const loading = { loadingModels: true, models: undefined, effort: undefined };
   update({ ...loading, agent: "claude" });
-  await expect.element(modelPicker).not.toHaveTextContent("Old model");
+  await expect.element(modelPicker).not.toHaveTextContent("Other model");
   update({ ...loading, draft: "Keep typing" });
-  await expect.element(modelPicker).toHaveTextContent(/Old model\s*High/);
+  await expect.element(modelPicker).toHaveTextContent(/Other model\s*High/);
   await expect.element(modelPicker).toHaveAttribute("aria-busy", "true");
   await expect.element(button("Send")).toBeEnabled();
   await modelPicker.click();
@@ -672,10 +683,18 @@ it.each(["codex", "claude"] as const)(
     await expect.element(input).toHaveTextContent("Keep typing");
     update({
       status: "running",
+      turnId: "1",
       mode: { ...mode, selected: id },
       messages: [{ id: "1", role: "user", text: "Hi", tools: [] }],
     });
-    await expect.element(confirmed).toBeDisabled();
+    await confirmed.click();
+    await page.getByRole("button", { name: /^Auto\b/ }).click();
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "mode",
+      chatId: "current",
+      agent,
+      id: mode.selected,
+    });
     await expect.element(button("Choose agent")).not.toBeInTheDocument();
     await expect.element(button("Change agent")).not.toBeInTheDocument();
     update({ mode: undefined });
@@ -790,7 +809,7 @@ it("opens and closes the model list without cycling the popover size", async () 
   }
 });
 
-it("uses the loaded agent's effort stops, speed opt-in and searchable model list", async () => {
+it("keeps the agent's model, effort, speed and Ultracode available while replies are queued", async () => {
   const { dispatch, update } = setup({ agent: "claude", draft: "Review" });
   await modelPicker.click();
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({
@@ -798,6 +817,20 @@ it("uses the loaded agent's effort stops, speed opt-in and searchable model list
     chatId: "current",
   });
   const choices = {
+    status: "running" as const,
+    turnId: "active",
+    queue: {
+      revision: "r1",
+      items: [{ id: "queued", text: "Later" }],
+      held: false,
+    },
+    ultracode: {
+      selected: "off",
+      options: [
+        { id: "off", name: "Off" },
+        { id: "on", name: "On" },
+      ],
+    },
     models: {
       selected: "sonnet",
       options: [
@@ -849,6 +882,12 @@ it("uses the loaded agent's effort stops, speed opt-in and searchable model list
     id: "on",
   });
   update({ ...choices, speed: { ...choices.speed, selected: "on" } });
+  await page.getByRole("switch", { name: "Ultracode" }).click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "ultracode",
+    chatId: "current",
+    id: "on",
+  });
   await button("Sonnet").click();
   await button("Back to effort").click();
   await expect.element(slider).toBeVisible();
@@ -876,6 +915,8 @@ it("keeps the last effort when returning to the original stop before confirmatio
     options: ["low", "medium", "high", "ultra"].map((id) => ({ id, name: id })),
   };
   const { dispatch, update } = setup({
+    status: "running",
+    turnId: "active",
     models: { selected: "one", options: [{ id: "one", name: "One" }] },
     effort,
   });

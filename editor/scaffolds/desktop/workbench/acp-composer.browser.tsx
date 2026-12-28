@@ -759,7 +759,7 @@ const removePlan = page.getByRole("button", {
   exact: true,
 });
 
-it("offers Claude Plan alongside Files and restores the prior access on removal", async () => {
+it("offers Claude Plan alongside Files with a held queue and restores the prior access on removal", async () => {
   const mode = {
     selected: "auto",
     options: [...plan.options, { id: "auto", name: "Auto" }],
@@ -770,6 +770,7 @@ it("offers Claude Plan alongside Files and restores the prior access on removal"
       agents: [{ agent: "claude", available: true }],
       mode,
       draft: "Review",
+      queue: { ...waiting, held: true },
     },
     { pickFiles: async () => [] }
   );
@@ -1142,19 +1143,51 @@ it.each([
   }
 );
 
+it("applies /plan to a new follow-up and queues it even when Steer is preferred", async () => {
+  const { dispatch, update } = await setup({
+    ...running,
+    plan,
+    queue: waiting,
+    followUp: "steer",
+    canSteer: true,
+  });
+  await input.fill("/plan Check this");
+  await userEvent.keyboard("{Enter}");
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "plan",
+    chatId: "current",
+    id: "plan",
+  });
+  update({
+    draft: "/plan Check this",
+    plan: { ...plan, selected: "plan" },
+    queueOnly: true,
+  });
+  await expectPrompt("Check this");
+  await send.click();
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "enqueue",
+    chatId: "current",
+    turnId: "last",
+    text: "Check this",
+    delivery: "queue",
+  });
+});
+
 it("renders native queue actions and uses the observed order, turn and item IDs", async () => {
   const { dispatch, update } = await setup({
     ...running,
-    queue: waiting,
+    queue: {
+      ...waiting,
+      items: [waiting.items[0], { ...waiting.items[1], plan: true }],
+    },
     canSteer: true,
   });
   await expect
     .element(page.getByText("First follow-up", { exact: true }))
     .toBeVisible();
-  await page
-    .getByRole("button", { name: "Steer", exact: true })
-    .first()
-    .click();
+  await expect.element(page.getByText("Plan · Next follow-up")).toBeVisible();
+  await page.getByRole("button", { name: "Steer", exact: true }).click();
   expect(dispatch).toHaveBeenLastCalledWith({
     type: "queue",
     chatId: "current",

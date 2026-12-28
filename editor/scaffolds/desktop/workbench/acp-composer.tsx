@@ -83,7 +83,6 @@ export function AcpComposer({
   const edit = queue?.editing;
   const draft = edit?.text ?? view.draft;
   const followUp = status === "running" && !!turnId;
-  const issue = AcpChatController.followUpIssue(view);
   const { dispatch, searchPaths, pickFiles } = controller;
   const { access, confirmation } = useAcpAccess(controller, state, view);
   const busy = AcpChatController.busy(view);
@@ -98,13 +97,22 @@ export function AcpComposer({
   const previous = messages.findLast((m) => m.role === "user");
   const plan = planMode(view);
   const unprepared = !view.models && !view.plan && !view.mode && !view.commands;
-  const canChangePlan =
-    !queue?.items.length &&
-    !AcpChatController.archived(view) &&
-    !busy &&
+  const canPreparePlan =
     status === "idle" &&
+    unprepared &&
+    view.agents.some((entry) => entry.agent === agent && entry.available);
+  const planAvailable = !!plan || (agent === "codex" && canPreparePlan);
+  const canChangePlan =
+    AcpChatController.canConfigure(view) &&
     !state.pending &&
     !AcpChatController.tooLong(draft);
+  // /plan sets up the next message locally. It must never be steered into
+  // the current turn, or submitted as text by a queued edit.
+  const planCommandPending =
+    !edit && (!!plan || canPreparePlan) && planRemainder(draft) !== undefined;
+  const issue = planCommandPending
+    ? undefined
+    : AcpChatController.followUpIssue(view);
   const requestedPlan = useRef<{
     source: AcpView;
     text?: string;
@@ -180,6 +188,7 @@ export function AcpComposer({
 
   const offerFork =
     !!view.canFork && !!messages.length && !followUp && !queue?.items.length;
+  const offerPlan = !!plan && !edit;
   const catalog = useMemo<ComposerCatalog>(() => {
     const commands = (view.commands ?? [])
       .filter(
@@ -197,14 +206,14 @@ export function AcpComposer({
         title: "fork",
         description: "Continue this chat in a new branch",
       });
-    if (plan && !followUp && !queue?.items.length)
+    if (offerPlan)
       commands.unshift({
         id: "plan",
         title: "plan",
         description: planCommand.description,
       });
     return { commands, mentions: [], searchMentions: mentions };
-  }, [view.commands, plan, offerFork, mentions, followUp, queue?.items.length]);
+  }, [view.commands, offerPlan, offerFork, mentions]);
 
   // The Plan command can arrive before the preview. Never submit a typed
   // command or consume a superseding edit while waiting for confirmation.
@@ -243,28 +252,27 @@ export function AcpComposer({
     else void dispatch({ type: "prepare", chatId });
   }
 
-  const canPreparePlan =
-    unprepared &&
-    view.agents.some((entry) => entry.agent === agent && entry.available);
-  const planAvailable = !!plan || (agent === "codex" && canPreparePlan);
   const streamingOnly = busy && !edit && (!followUp || !!issue);
-  const canSubmit = edit
-    ? !state.pending &&
-      !state.error &&
-      !issue &&
-      !queue?.steeringId &&
-      !view.preparing &&
-      (status === "idle" || status === "running") &&
-      !AcpChatController.tooLong(draft)
-    : followUp
-      ? AcpChatController.canEnqueue(state)
-      : AcpChatController.canSubmit(state) && !forkWarning;
+  const canSubmit = planCommandPending
+    ? canChangePlan && !state.error
+    : edit
+      ? !state.pending &&
+        !state.error &&
+        !issue &&
+        !queue?.steeringId &&
+        !view.preparing &&
+        (status === "idle" || status === "running") &&
+        !AcpChatController.tooLong(draft)
+      : followUp
+        ? AcpChatController.canEnqueue(state)
+        : AcpChatController.canSubmit(state) && !forkWarning;
 
   return (
     <div
       onKeyDownCapture={(event) => {
         if (
           !edit &&
+          status === "idle" &&
           event.key === "/" &&
           !draft &&
           !view.commands &&
@@ -406,20 +414,19 @@ export function AcpComposer({
             return;
           }
           if (latest.draft.trim() !== prompt) return;
-          if (followUp) {
+          const text =
+            plan || canPreparePlan ? planRemainder(latest.draft) : undefined;
+          if (text !== undefined) enablePlan(text, latest);
+          else if (followUp) {
             await dispatch({
               type: "enqueue",
               chatId,
               turnId,
               text: latest.draft,
-              delivery: AcpChatController.delivery(view),
+              delivery: AcpChatController.delivery(latest),
             });
             return;
-          }
-          const text =
-            plan || canPreparePlan ? planRemainder(latest.draft) : undefined;
-          if (text !== undefined) enablePlan(text, latest);
-          else if (forkCommand.test(prompt)) {
+          } else if (forkCommand.test(prompt)) {
             if (prompt !== "/fork") return;
             void dispatch({ type: "fork", chatId, command: true });
           } else void dispatch({ type: "send", chatId, text: latest.draft });

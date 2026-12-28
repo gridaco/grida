@@ -85,6 +85,18 @@ turn finishes normally, the next waiting message starts automatically when
 there is room to run it. Each waiting message keeps the model and effort you
 selected when you sent it. Plan messages show **Plan** on the row.
 
+In a Claude or Codex chat, you can change the model, effort, access and
+other available options while a reply runs. For example, queue a review
+with read-only access, then choose a different mode for your next message.
+The current turn continues with its original permissions. Moving the review
+or editing its text keeps it read-only.
+
+Desktop checks each waiting message’s choices with the agent before it runs.
+If the agent no longer offers an option you chose, the queue pauses. You
+can remove that message and send it again with an available option. After
+reconnecting, you may need to confirm Full access or a custom permission
+profile again before resuming.
+
 Hover or focus a waiting message to read its full text, including line breaks.
 Every message keeps its queue icon. An attached image also shows a leading
 thumbnail when its preview is available.

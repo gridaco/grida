@@ -1240,6 +1240,11 @@ actions.
   section changes and rejected writes. The [follow-up rules](editor/lib/agent-chat/acp-follow-ups.ts)
   bound waiting work and preserve independent message identities. Main
   checks the current chat, observed turn and queue revision before acting.
+  [Turn settings](desktop/src/main/acp-turn-settings.ts) bind each waiting
+  message to its choices. Only the idle session can apply those settings.
+  Main rechecks the live offers and the exact permission description before
+  dispatch. A saved choice is never proof of consent to elevate access.
+  Full access and custom profile confirmations expire with the connection.
   The [client](desktop/src/main/acp-client.ts) uses negotiated steering
   with an explicit idle response. A missing receipt cannot trigger a second
   dispatch. Queued work starts without a later editor selection. Restart

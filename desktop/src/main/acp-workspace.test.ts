@@ -820,6 +820,147 @@ describe("local follow-ups", () => {
     expect(peer.prompt).toHaveBeenCalledTimes(3);
   });
 
+  it("applies each queued choice at handoff, preserving the latest draft across edits and reordering", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    const first = peer.pending(),
+      second = peer.pending(),
+      third = peer.pending();
+    await send(w, "start");
+    const { chatId } = w.view();
+    const live = { model: "a", effort: "high", speed: "normal", mode: "agent" };
+    const picker = (selected: string, ...ids: string[]) => ({
+      selected,
+      options: ids.map((id) => ({ id, name: id })),
+    });
+    const report = () =>
+      peer.emit({
+        type: "models",
+        models: picker(live.model, "a", "b"),
+        effort: picker(live.effort, "high", "low"),
+        speed: picker(live.speed, "normal", "fast"),
+        mode: picker(live.mode, "agent", "read-only"),
+      });
+    report();
+    peer.setChoice.mockImplementation(async (key, id) => {
+      Object.assign(live, { [key]: id });
+      report();
+    });
+    await enqueue(w, "original");
+    await w.dispatch({ type: "model", chatId, id: "b" });
+    await w.dispatch({ type: "effort", chatId, id: "low" });
+    await w.dispatch({ type: "speed", chatId, id: "fast" });
+    await w.dispatch({ type: "mode", agent: "codex", chatId, id: "read-only" });
+    await enqueue(w, "later");
+    const id = w.view().queue!.items[1].id;
+    await w.dispatch({ type: "effort", chatId, id: "high" });
+    await changeQueue(w, { type: "move", id, position: 0 });
+    await changeQueue(w, { type: "edit", id });
+    expect(w.view().effort?.selected).toBe("low");
+    await changeQueue(w, { type: "apply", id, text: "edited" });
+    expect(w.view().effort?.selected).toBe("high");
+    await enqueue(w, "correction", "steer");
+    expect(peer.steer).toHaveBeenCalledTimes(1);
+    expect(peer.setChoice).not.toHaveBeenCalled();
+    first.resolve("completed");
+    await setImmediate();
+    expect(peer.prompt).toHaveBeenLastCalledWith("edited", id);
+    expect(peer.setChoice.mock.calls).toEqual([
+      ["model", "b"],
+      ["effort", "low"],
+      ["speed", "fast"],
+      ["mode", "read-only"],
+    ]);
+    expect(w.view().effort?.selected).toBe("high");
+    second.resolve("completed");
+    await setImmediate();
+    expect(peer.prompt.mock.calls[2][0]).toBe("original");
+    expect(live).toEqual({
+      model: "a",
+      effort: "high",
+      speed: "normal",
+      mode: "agent",
+    });
+    expect(w.view().models?.selected).toBe("b");
+    third.resolve("completed");
+    await setImmediate();
+    await send(w, "next draft");
+    expect(live).toEqual({
+      model: "b",
+      effort: "high",
+      speed: "fast",
+      mode: "read-only",
+    });
+    expect(peer.prompt.mock.calls[3][0]).toBe("next draft");
+  });
+
+  it.each([true, false])(
+    "rechecks the new model's effort choices at handoff (explicit %s)",
+    async (explicit) => {
+      const { w } = fixture();
+      const peer = agent();
+      const first = peer.pending();
+      await send(w, "start");
+      const { chatId, models } = w.view();
+      peer.emit({
+        type: "models",
+        models: models!,
+        effort: {
+          selected: "high",
+          options: [
+            { id: "high", name: "High" },
+            { id: "low", name: "Low" },
+          ],
+        },
+      });
+      await w.dispatch({ type: "model", chatId, id: "b" });
+      if (explicit) await w.dispatch({ type: "effort", chatId, id: "low" });
+      await enqueue(w, "next");
+      first.resolve("completed");
+      await setImmediate();
+      expect(peer.setChoice).toHaveBeenCalledExactlyOnceWith("model", "b");
+      expect(w.view().queue?.held ?? false).toBe(explicit);
+      expect(w.view().error?.includes("Low") ?? false).toBe(explicit);
+      expect(peer.prompt).toHaveBeenCalledTimes(explicit ? 1 : 2);
+    }
+  );
+
+  it("sends a new plan as its own turn even when Steer was requested", async () => {
+    const { w } = fixture();
+    const peer = agent();
+    const first = peer.pending();
+    await send(w, "start");
+    const { chatId, models, turnId } = w.view();
+    const report = (selected: string) =>
+      peer.emit({
+        type: "models",
+        models: models!,
+        plan: {
+          selected,
+          options: [
+            { id: "default", name: "Default" },
+            { id: "plan", name: "Plan" },
+          ],
+        },
+      });
+    report("default");
+    peer.setChoice.mockImplementation(async (_, id) => report(id));
+    await w.dispatch({ type: "plan", chatId, id: "plan" });
+    expect(w.view().queueOnly).toBe(true);
+    await enqueue(w, "plan a change", "steer");
+    const row = w.view().queue!.items[0];
+    expect(row.plan).toBe(true);
+    await expect(
+      changeQueue(w, { type: "steer", id: row.id, turnId: turnId! })
+    ).rejects.toThrow("Cannot steer");
+    expect(peer.steer).not.toHaveBeenCalled();
+    expect(peer.setChoice).not.toHaveBeenCalled();
+    first.resolve("completed");
+    await setImmediate();
+    expect(peer.setChoice).toHaveBeenCalledExactlyOnceWith("plan", "plan");
+    expect(peer.prompt).toHaveBeenLastCalledWith("plan a change", row.id);
+  });
+
   it("holds Stop across restart, retains an edit and resumes exactly once", async () => {
     const { w, open } = fixture();
     const first = agent();
@@ -841,6 +982,7 @@ describe("local follow-ups", () => {
     expect(resumed.prompt).not.toHaveBeenCalled();
     await changeQueue(other, { type: "resume" });
     await setImmediate();
+    expect(resumed.setChoice).toHaveBeenCalledExactlyOnceWith("model", "a");
     expect(resumed.prompt).toHaveBeenCalledExactlyOnceWith("original", id);
     expect(other.view().queue).toBeUndefined();
   });
@@ -983,9 +1125,12 @@ describe("local follow-ups", () => {
     await setImmediate();
     expect(w.view().queue?.held).toBe(true);
     expect(peer.prompt).toHaveBeenCalledTimes(1);
-    await expect(
-      w.dispatch({ type: "model", chatId, id: "b" })
-    ).rejects.toThrow("Connect first");
+    await w.dispatch({ type: "model", chatId, id: "b" });
+    await changeQueue(w, { type: "resume" });
+    await setImmediate();
+    expect(w.view().queue?.held).toBe(true);
+    expect(w.view().error).toContain("Alpha");
+    expect(peer.prompt).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -2914,6 +3059,56 @@ describe("Local permission modes", () => {
     expect(peer.prompt).not.toHaveBeenCalled();
   });
 
+  it("requires fresh consent before a queued elevated mode can change a reconnected session", async () => {
+    const { w, open } = fixture();
+    const first = agent();
+    const running = first.pending();
+    await send(w, "start");
+    const id = "agent-full-access";
+    const choices = (selected: string) => ({
+      type: "models" as const,
+      models,
+      mode: { selected, options: [option("agent"), option(id)] },
+    });
+    first.emit(choices("agent"));
+    const full = {
+      type: "mode",
+      chatId: w.view().chatId,
+      agent: "codex",
+      id,
+    } as const;
+    await expect(w.dispatch(full)).rejects.toThrow("Confirm");
+    await w.dispatch({ ...full, confirmed: true });
+    await enqueue(w, "requires confirmation");
+    expect(first.setChoice).not.toHaveBeenCalled();
+    await w.dispatch({ type: "stop", chatId: full.chatId });
+    running.resolve("cancelled");
+    await setImmediate();
+    await w.close();
+    const resumed = agent();
+    resumed.start.mockImplementationOnce(async () => {
+      resumed.emit(choices("agent"));
+      return "session";
+    });
+    const other = open();
+    await changeQueue(other, { type: "resume" });
+    await setImmediate();
+    expect(other.view().error).toMatch(/Confirm .* again/);
+    expect(other.view().mode?.selected).toBe("agent");
+    expect(other.view().queue?.held).toBe(true);
+    expect(resumed.prompt).not.toHaveBeenCalled();
+    expect(resumed.setChoice).not.toHaveBeenCalled();
+    resumed.setChoice.mockImplementationOnce(async (_, selected) =>
+      resumed.emit(choices(selected))
+    );
+    await other.dispatch({ ...full, confirmed: true });
+    await changeQueue(other, { type: "resume" });
+    await setImmediate();
+    expect(resumed.setChoice).toHaveBeenCalledExactlyOnceWith("mode", id);
+    expect(resumed.prompt).toHaveBeenCalledTimes(1);
+    expect(other.view().queue).toBeUndefined();
+  });
+
   it("keeps permission changes out of running turns and blocks Send until a requested change resolves", async () => {
     const { w } = fixture();
     const peer = agent();
@@ -2949,13 +3144,15 @@ describe("Local permission modes", () => {
     await changing;
     const pending = peer.pending();
     await send(w, "Only once");
-    await expect(w.dispatch({ ...change, id: "agent" })).rejects.toThrow(
-      "Agent busy"
-    );
+    await w.dispatch({ ...change, id: "agent" });
     expect(peer.setChoice).toHaveBeenCalledExactlyOnceWith("mode", change.id);
-    expect(w.view().mode?.selected).toBe(change.id);
+    expect(w.view().mode?.selected).toBe("agent");
     pending.resolve("completed");
     await setImmediate();
+    peer.setChoice.mockImplementationOnce(async (_key, id) => report(id));
+    await send(w, "next");
+    expect(peer.setChoice).toHaveBeenLastCalledWith("mode", "agent");
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
   });
 });
 

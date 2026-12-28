@@ -47,6 +47,14 @@ export namespace AcpSettings {
   }
   export type Snapshot = Partial<Record<ReturnType<typeof field>, AcpModels>>;
 
+  /** Only the selected options travel with a waiting message. No agent
+   * catalog or permission confirmation is persisted. */
+  export type Selection = Partial<Record<Key, AcpModels["options"][number]>> & {
+    beforePlan?: "auto" | "acceptEdits";
+    /** Inherited controls may disappear when the agent switches models. */
+    inherited?: ("effort" | "speed" | "ultracode")[];
+  };
+
   /** Home transports these controls as booleans, the session uses option IDs. */
   export const toggles = {
     plan: { agent: "codex", on: "plan", off: "default" },
@@ -90,7 +98,7 @@ export type AcpMessage = TranscriptActivity.Record & {
 export const ACP_QUEUE_LIMIT = 20;
 export type AcpQueue = {
   revision: string;
-  items: { id: string; text: string }[];
+  items: { id: string; text: string; plan?: boolean }[];
   held: boolean;
   editing?: { id: string; text: string };
   steeringId?: string;
@@ -107,6 +115,8 @@ export type AcpView = AcpSettings.Snapshot & {
   /** The observed prompt is the only eligible target for a correction. */
   turnId?: string;
   canSteer?: boolean;
+  /** A newly requested plan must start its own turn. */
+  queueOnly?: boolean;
   followUp?: "queue" | "steer";
   queue?: AcpQueue;
   queueNotice?: string;

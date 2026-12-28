@@ -7,7 +7,7 @@ tags: [chat, workspace, history, pop-out, streaming, notifications]
 status: untested
 severity: high
 date: 2026-12-27
-updated: 2026-12-28
+updated: 2026-12-29
 automatable: true
 covered_by:
   - desktop/scripts/desktop-local.test.ts
@@ -153,6 +153,22 @@ project's chats. A fresh composer has no saved conversation selected.
    Compare a confirmed refusal with a disconnect before confirmation. Only
    the latter needs review. Reopen each chat and check that the outcome
    remains clear without another send.
+
+## Settings while a reply runs
+
+1. With each local agent, start a slow reply. Change model, effort and
+   access while it runs. Queue a message. Change the choices again and
+   queue a second message. The running reply should continue uninterrupted.
+2. Reorder the messages, edit the first one's text, then reload the window.
+   Verify that the edit shows the original settings, each message runs once
+   with its own choices and the composer keeps the last choices you made.
+3. With a different choice selected, steer a correction. Check that it
+   reaches the current turn with its original settings. Choose Plan while
+   the agent is acting. Check that the Plan request stays in the queue.
+4. Stop with a message waiting and reopen the project. Resume with an
+   unavailable model or a mode requiring fresh confirmation. Check that
+   the message stays in the queue until the choice is available and the
+   required confirmation has been given.
 
 ## Model discovery on return
 

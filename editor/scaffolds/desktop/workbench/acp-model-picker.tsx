@@ -44,6 +44,7 @@ function useModelPreview(
   preparing: boolean
 ) {
   const { chatId, agent, models, effort } = view;
+  const canRemember = AcpChatController.canConfigure(view);
   const loading =
     available &&
     !models &&
@@ -59,7 +60,8 @@ function useModelPreview(
       saved.current = undefined;
       return;
     }
-    if (view.status !== "idle") return;
+    // A queued edit previews its own choices. Keep the next draft's defaults.
+    if (!canRemember) return;
     const stop = effort?.options.find(({ id }) => id === effort.selected);
     const label =
       effort && stop && stop.id !== "default" && effort.options.length > 1
@@ -70,7 +72,7 @@ function useModelPreview(
     if (saved.current === signature) return;
     saved.current = signature;
     AcpModelCache.remember(storage, agent, chatId, models, label);
-  }, [agent, chatId, available, models, effort, view.status]);
+  }, [agent, chatId, available, models, effort, canRemember]);
   return cached;
 }
 
@@ -113,10 +115,7 @@ export function AcpModelPicker({
       </ModelPickerPopover>
     );
   }
-  const busy =
-    !!view.queue?.items.length ||
-    view.status !== "idle" ||
-    AcpChatController.archived(view);
+  const busy = !AcpChatController.canConfigure(view);
   const disabled = busy || !!state.pending || !!preparing;
   const error =
     state.error ??
@@ -177,7 +176,8 @@ export function AcpModelPicker({
   const editing = settings && !showModels;
   const prepare = () => void controller.dispatch({ type: "prepare", chatId });
   const changeEffort = (id: string) => {
-    if (id === current || (disabled && state.pending !== "effort")) return;
+    if (id === current || busy || (disabled && state.pending !== "effort"))
+      return;
     setRequestedEffort(id);
     void controller.dispatch({ type: "effort", id, chatId });
   };
@@ -192,7 +192,7 @@ export function AcpModelPicker({
         setAllModels(false);
         // Keep the list (and any search) open as live choices replace it.
         setShowModels(!!cached);
-        if (!models && !disabled) prepare();
+        if (!models && !disabled && view.status === "idle") prepare();
       }}
       loading={preparing || !!cached}
       disabled={busy || (!!state.pending && !preparing && !open)}
@@ -339,7 +339,7 @@ export function AcpModelPicker({
           <span className="min-w-0 wrap-anywhere text-destructive">
             {error}
           </span>
-          {!models && (
+          {!models && view.status === "idle" && (
             <Button
               type="button"
               size="xs"

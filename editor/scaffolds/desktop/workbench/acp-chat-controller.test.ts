@@ -344,7 +344,7 @@ it("keeps typing local while loading controls and blocks Send until the picker i
     "stop",
   ]);
 });
-it("only configures the current idle agent with an offered permission mode", async () => {
+it("limits new message settings to the selected chat's offered choices and editable draft", async () => {
   const { controller, chat, dispatch, publish, disconnect } = setup();
   const current = {
     ...chat,
@@ -366,7 +366,28 @@ it("only configures the current idle agent with an offered permission mode", asy
   await controller.dispatch({ ...change, agent: "claude" });
   await controller.dispatch({ ...change, id: "removed" });
   await controller.dispatch({ ...change, chatId: "other" });
-  publish({ ...current, status: "running" });
+  const queue = {
+    revision: "r1",
+    items: [{ id: "one", text: "First" }],
+    held: true,
+  };
+  for (const status of [
+    "connecting",
+    "running",
+    "stopping",
+    "uncertain",
+  ] as const) {
+    publish({ ...current, status });
+    await controller.dispatch(change);
+  }
+  publish({ ...current, queue: { ...queue, editing: queue.items[0] } });
+  await controller.dispatch(change);
+  publish({
+    ...current,
+    status: "running",
+    turnId: "turn",
+    queue: { ...queue, steeringId: "one" },
+  });
   await controller.dispatch(change);
   publish({
     ...current,
@@ -377,9 +398,17 @@ it("only configures the current idle agent with an offered permission mode", asy
   await controller.dispatch(change);
   await controller.dispatch({ type: "prepare", chatId: chat.chatId });
   expect(dispatch).not.toHaveBeenCalled();
-  publish(current);
-  await controller.dispatch(change);
-  expect(dispatch).toHaveBeenCalledExactlyOnceWith(change);
+  for (const status of ["idle", "running"] as const) {
+    publish({
+      ...current,
+      status,
+      turnId: status === "running" ? "turn" : undefined,
+      queue,
+    });
+    await controller.dispatch(change);
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(change);
+    dispatch.mockClear();
+  }
   disconnect();
 });
 
@@ -410,6 +439,29 @@ it("serializes a drag, applies its last position and blocks sends in between", a
     { type: "effort", chatId: "first", id: "high" },
     { type: "effort", chatId: "first", id: "low" },
   ]);
+});
+
+it("lets Stop interrupt a settings write without applying a stale drag after it", async () => {
+  const { chat, controller, publish, dispatch } = setup();
+  publish({
+    ...chat,
+    status: "running",
+    turnId: "turn",
+    effort: {
+      selected: "low",
+      options: ["low", "high", "max"].map((id) => ({ id, name: id })),
+    },
+  });
+  const gate = Promise.withResolvers<void>();
+  dispatch.mockReturnValueOnce(gate.promise);
+  const change = { type: "effort", chatId: chat.chatId, id: "high" } as const;
+  const pending = controller.dispatch(change);
+  await controller.dispatch({ ...change, id: "max" });
+  const stop = { type: "stop", chatId: chat.chatId } as const;
+  await controller.dispatch(stop);
+  gate.resolve();
+  await pending;
+  expect(dispatch.mock.calls).toEqual([[change], [stop]]);
 });
 
 it("only offers verified turn boundaries and keeps the source draft isolated when a fork opens", async () => {
@@ -598,6 +650,12 @@ it("refuses a stale queue revision, unavailable steering and unsafe transfers", 
     revision: "r1",
   };
   const steer = { type: "steer" as const, id: "one", turnId: "now" };
+  await controller.dispatch({ ...action, change: steer });
+  publish({
+    ...running,
+    canSteer: true,
+    queue: { ...queue, items: [{ ...queue.items[0], plan: true }] },
+  });
   await controller.dispatch({ ...action, change: steer });
   publish({ ...running, canSteer: true });
   await controller.dispatch({

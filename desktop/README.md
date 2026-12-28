@@ -769,10 +769,13 @@ leaves the correction in the queue for a separate turn.
 
 For Claude and Codex, follow-ups accept text and inline workspace file
 references. Clear an active editor selection before sending a follow-up.
-Send frame comments
-and session commands separately when the agent is idle. The development
-app keeps up to 20 waiting messages per chat and locks the model and access
-controls while work is queued.
+Send frame comments and session commands separately when the agent is idle.
+The development app keeps up to 20 waiting messages per chat.
+
+You can change the model, effort, access and other available options while
+a reply runs. Each [queued message](../docs/agent/controls.md#queue-work-for-later)
+keeps the choices you made when you sent it. **Steer** uses the running
+turn’s settings. A new Plan request always gets its own turn.
 
 Use the microphone next to Send to dictate in the workspace or popped-out
 chat. On first use it opens [Voice settings](../docs/agent/desktop-settings.md#voice-dictation).

@@ -39,7 +39,7 @@ export function AcpComposerQueue({
     async readQueuedText(id) {
       return items.find((item) => item.id === id)?.text ?? "";
     },
-    canSteerQueued: () => canSteer,
+    canSteerQueued: (item) => item.steerable === true,
     async steerQueued(id) {
       if (turnId) await change({ type: "steer", id, turnId });
     },
@@ -68,10 +68,11 @@ export function AcpComposerQueue({
           offset: 0,
           previousOffset: null,
           nextOffset: null,
-          items: items.map(({ id, text }) => ({
+          items: items.map(({ id, text, plan }) => ({
             inputId: id,
             preview: text,
-            steerable: canSteer,
+            operatingRegime: plan ? "plan" : undefined,
+            steerable: canSteer && !plan,
           })),
         }}
       />

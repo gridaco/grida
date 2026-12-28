@@ -31,6 +31,7 @@ import {
 } from "./acp-client";
 import { AcpOutgoing } from "../../../editor/lib/agent-chat/acp-outgoing";
 import { AcpFollowUps } from "../../../editor/lib/agent-chat/acp-follow-ups";
+import { AcpTurnSettings } from "./acp-turn-settings";
 import { AcpQuota } from "./acp-quota";
 import { AcpProcess, type AcpInstall } from "./acp-process";
 import { AcpDesktopTools } from "./acp-desktop-tools";
@@ -45,7 +46,8 @@ type Chat = {
   draft: string;
   outgoing?: AcpView["outgoing"];
   messages: AcpMessage[];
-  queue?: AcpView["queue"];
+  queue?: AcpFollowUps.AcpQueue;
+  nextSettings?: AcpSettings.Selection;
   peer?: string;
   canFork?: boolean;
   forkBefore?: string[];
@@ -218,6 +220,7 @@ function load(file: string): { chats: Chat[]; grida?: boolean } {
         typeof c.id === "string" &&
         typeof c.draft === "string" &&
         AcpOutgoing.valid(c.outgoing) &&
+        AcpTurnSettings.valid(c.nextSettings, c.agent) &&
         (c.title === undefined ||
           (typeof c.title === "string" && Array.from(c.title).length <= 256)) &&
         validTime(c.updatedAtMs) &&
@@ -236,6 +239,9 @@ function load(file: string): { chats: Chat[]; grida?: boolean } {
         Array.isArray(c.messages) &&
         (c.queue === undefined ||
           (AcpFollowUps.valid(c.queue) &&
+            c.queue.items.every((item) =>
+              AcpTurnSettings.valid(item.settings, c.agent)
+            ) &&
             c.messages.at(-1)?.role === "assistant")) &&
         c.messages.every(validMessage)
     ) ||
@@ -668,7 +674,12 @@ export class AcpWorkspace {
           chat.outgoing?.length
         )
           throw new Error("Start a new chat");
-        await this.activate({ ...chat, agent: action.agent, peer: undefined });
+        await this.activate({
+          ...chat,
+          agent: action.agent,
+          peer: undefined,
+          nextSettings: undefined,
+        });
         return;
       case "new": {
         if (!this.session.canSwitch) throw new Error("Agent busy");
@@ -802,6 +813,8 @@ class ChatSession {
   private queueNotice?: string;
   private completedTurn?: string;
   private followUpSettings?: string;
+  // Confirmation belongs to this live connection, never the saved catalog.
+  private readonly reviewedModes = new Set<string>();
 
   private forking = false;
   constructor(
@@ -1145,8 +1158,32 @@ class ChatSession {
           )
       : this.control.agents();
   }
+  private draftSettings() {
+    return AcpTurnSettings.draft(
+      this.chat.nextSettings,
+      this.preview ?? this.settings,
+      this.chat.agent,
+      this.reviewedModes
+    );
+  }
+
+  private composerSettings() {
+    const queue = this.chat.queue;
+    const editing = queue?.editing;
+    const selection = editing
+      ? queue.items.find((item) => item.id === editing.id)?.settings
+      : this.draftSettings();
+    return {
+      ...AcpTurnSettings.project(this.preview ?? this.settings, selection),
+      beforePlan: selection ? selection.beforePlan : this.beforePlan,
+    };
+  }
+
   view(): AcpView {
-    const { id: chatId, agent, draft, messages } = this.chat;
+    const { id: chatId, agent, draft, messages, queue } = this.chat;
+    const composer = this.composerSettings();
+    const plan =
+      composer.plan?.selected === "plan" || composer.mode?.selected === "plan";
     return {
       ...(this.host.film && {
         film: {
@@ -1158,7 +1195,15 @@ class ChatSession {
       turnId: this.turnId,
       canSteer: this.canSteer,
       followUp: this.host.followUp(),
-      queue: this.chat.queue,
+      queueOnly: plan && this.toolRestriction !== "plan",
+      queue: queue && {
+        ...queue,
+        items: queue.items.map(({ id, text, settings }) => ({
+          id,
+          text,
+          ...(AcpTurnSettings.plan(settings) && { plan: true }),
+        })),
+      },
       queueNotice: this.queueNotice,
       chatId,
       readState: {
@@ -1182,16 +1227,12 @@ class ChatSession {
       permissions: this.permissions,
       ...(this.questions.length && { questions: this.questions }),
       selectionLabel:
-        this.toolRestriction === "plan" ||
-        this.connection?.client.hasMcpTools === false
+        plan || this.connection?.client.hasMcpTools === false
           ? undefined
           : this.selection?.label,
       loadingModels: !!this.probe && !this.preview,
       quota: this.quota,
-      ...(this.preview ?? {
-        ...this.settings,
-        beforePlan: this.beforePlan,
-      }),
+      ...composer,
       preparing: this.preparing,
       commands: this.commands,
       ...(this.suggestions.length && { suggestions: this.suggestions }),
@@ -1222,6 +1263,7 @@ class ChatSession {
     this.permissions = [];
     this.questions = [];
     this.settings = {};
+    this.reviewedModes.clear();
     this.beforePlan = undefined;
     this.usage = undefined;
     this.setQuota();
@@ -1434,7 +1476,7 @@ class ChatSession {
     if (this.followUpSettings && this.settingsKey() !== this.followUpSettings) {
       this.holdQueue();
       this.queueNotice =
-        "Agent settings changed. Resume to use the current settings.";
+        "Agent settings changed. Resume to check the queued settings.";
       this.save();
       this.publish();
       return;
@@ -1474,9 +1516,16 @@ class ChatSession {
         this.view().selectionLabel
       )
         throw new Error("Unconfirmed follow-up");
-      next = AcpFollowUps.append(previous, draft);
+      const settings =
+        this.draftSettings() ??
+        AcpTurnSettings.capture(this.settings, this.beforePlan);
+      next = AcpFollowUps.append(previous, draft, settings);
       if (action.delivery === "steer") {
-        if (this.canSteer && action.turnId === this.turnId)
+        if (
+          this.canSteer &&
+          action.turnId === this.turnId &&
+          !this.view().queueOnly
+        )
           next.steeringId = next.items.at(-1)!.id;
         else
           notice =
@@ -1489,7 +1538,11 @@ class ChatSession {
         throw new Error("Queue changed");
       if (
         change.type === "steer" &&
-        (!this.canSteer || change.turnId !== this.turnId)
+        (!this.canSteer ||
+          change.turnId !== this.turnId ||
+          AcpTurnSettings.plan(
+            previous.items.find((item) => item.id === change.id)?.settings
+          ))
       )
         throw new Error("Cannot steer this turn");
       resume = change.type === "resume";
@@ -1699,6 +1752,7 @@ class ChatSession {
           this.save();
         }
         this.status = "idle";
+        if (chat.queue || chat.nextSettings) void this.previewModels();
         this.publish();
       } else if (this.status === "running") {
         this.status = "stopping";
@@ -1767,6 +1821,7 @@ class ChatSession {
         });
       return;
     }
+    if (AcpSettings.isAction(action)) return this.configure(action);
     if (
       this.configuring ||
       this.preparing ||
@@ -1787,69 +1842,99 @@ class ChatSession {
       void this.start(chat, this.generation);
       return;
     }
-    if (AcpSettings.isAction(action)) {
-      if (
-        action.chatId !== chat.id ||
-        chat.queue ||
-        (!this.connection && !this.preview) ||
-        this.status !== "idle" ||
-        chat.archived
-      )
-        throw new Error("Connect first");
-      const field = AcpSettings.field(action.type);
-      const options = (this.preview ?? this.settings)[field];
-      const selected = options?.options.find(
-        (option) => option.id === action.id
-      );
-      if (!selected) throw new Error("Unavailable choice");
-      if (action.type === "mode") {
-        if (action.agent !== chat.agent) throw new Error("Inactive agent");
-        const kind = AcpAccessMode.kind(chat.agent, selected.id);
-        if (!kind) throw new Error("Unavailable choice");
-        if (kind !== "standard" && action.confirmed !== true)
-          throw new Error("Confirm this access change first.");
-        if (
-          kind === "profile" &&
-          (action.profile?.name !== selected.name ||
-            action.profile.description !== selected.description)
-        )
-          throw new Error("Permission profile changed.");
-      }
-      this.configuring = true;
-      this.error = undefined;
-      const revision = this.generation;
-      const current = () => !this.closed && this.generation === revision;
-      try {
-        // The setup reply is authoritative. A preview can be out of date by
-        // the time the user changes a session setting.
-        await this.connect(chat, current);
-        const owner = this.connection;
-        if (!current() || !owner || !this.sessionId) return;
-        await this.applyChoice({ type: action.type, selected });
-      } catch (error) {
-        if (current()) {
-          if (!this.sessionId) this.disconnect();
-          this.error =
-            error instanceof ClientError
-              ? error.message
-              : "Could not apply this choice. Try again.";
-        }
-      } finally {
-        this.configuring = false;
-        this.publish();
-      }
+    if (action.type === "refresh") {
+      if (this.status === "idle")
+        this.refreshAgents(action.installationsOnly === true);
       return;
     }
-    switch (action.type) {
-      case "refresh":
-        if (this.status === "idle")
-          this.refreshAgents(action.installationsOnly === true);
-        return;
+    throw new Error("Unsupported action");
+  }
 
-      default:
-        throw new Error("Unsupported action");
+  private async configure(action: AcpSettings.Action) {
+    const chat = this.chat;
+    if (
+      this.configuring ||
+      this.preparing ||
+      this.steering ||
+      (this.status !== "idle" && this.status !== "running") ||
+      chat.queue?.editing ||
+      (this.status === "running" && !this.turnId)
+    )
+      throw new Error("Agent busy");
+    if (
+      action.chatId !== chat.id ||
+      (!this.connection && !this.preview) ||
+      chat.archived
+    )
+      throw new Error("Connect first");
+    const field = AcpSettings.field(action.type);
+    const options = (this.preview ?? this.settings)[field];
+    const selected = options?.options.find((option) => option.id === action.id);
+    if (!selected) throw new Error("Unavailable choice");
+    if (action.type === "mode") {
+      if (action.agent !== chat.agent) throw new Error("Inactive agent");
+      const kind = AcpAccessMode.kind(chat.agent, selected.id);
+      if (!kind) throw new Error("Unavailable choice");
+      if (kind !== "standard" && action.confirmed !== true)
+        throw new Error("Confirm this access change first.");
+      if (
+        kind === "profile" &&
+        (action.profile?.name !== selected.name ||
+          action.profile.description !== selected.description)
+      )
+        throw new Error("Permission profile changed.");
+    }
+    // Do not reconfigure the session under accepted work. Project the
+    // next choices onto the composer and capture them at submission.
+    if (this.status === "running" || chat.queue || chat.nextSettings) {
+      const previous = chat.nextSettings;
+      const base =
+        this.draftSettings() ??
+        AcpTurnSettings.capture(this.preview ?? this.settings, this.beforePlan);
+      chat.nextSettings = AcpTurnSettings.change(base, action.type, selected);
+      if (!this.save()) {
+        chat.nextSettings = previous;
+        this.publish();
+        throw new ClientError(saveFailure);
+      }
+      if (action.type === "mode" && action.confirmed)
+        this.reviewedModes.add(AcpTurnSettings.modeKey(selected));
+      if (this.status === "idle") this.error = undefined;
+      this.publish();
+      return;
+    }
+    this.configuring = true;
+    this.error = undefined;
+    const revision = this.generation;
+    const current = () => !this.closed && this.generation === revision;
+    try {
+      // The setup reply is authoritative. A preview can be out of date by
+      // the time the user changes a session setting.
+      await this.connect(chat, current);
+      const owner = this.connection;
+      if (!current() || !owner || !this.sessionId) return;
+      await this.applyChoice({ type: action.type, selected });
+      if (
+        action.type === "mode" &&
+        action.confirmed &&
+        current() &&
+        this.connection === owner
+      )
+        this.reviewedModes.add(AcpTurnSettings.modeKey(selected));
+    } catch (error) {
+      if (current()) {
+        if (!this.sessionId) this.disconnect();
+        this.error =
+          error instanceof ClientError
+            ? error.message
+            : "Could not apply this choice. Try again.";
+      }
+    } finally {
+      this.configuring = false;
+      this.publish();
     }
   }
+
   private async applyChoice({ type, selected }: Choice) {
     const owner = this.connection;
     if (!owner || !this.sessionId)
@@ -2076,6 +2161,8 @@ class ChatSession {
       const placement = this.control.placement();
       const attached = () =>
         this.visible && placement === this.control.placement();
+      const draftSettings =
+        !queuedId && text !== undefined ? this.draftSettings() : undefined;
       const withSelection =
         !homeChoices &&
         !comment &&
@@ -2117,8 +2204,44 @@ class ChatSession {
       for (const choice of homeChoices ?? []) {
         await this.applyChoice(choice);
         if (!current() || !this.connection) return;
+        // Home has already confirmed this exact option for this session.
+        if (choice.type === "mode")
+          this.reviewedModes.add(AcpTurnSettings.modeKey(choice.selected));
       }
       if (text === undefined) return;
+      const queued = queuedId
+        ? chat.queue?.items.find((row) => row.id === queuedId)
+        : undefined;
+      if (queuedId && !queued)
+        throw new ClientError("The queued message changed.");
+      const settings = queued ? queued.settings : draftSettings;
+      if (settings) {
+        const owner = this.connection;
+        try {
+          await AcpTurnSettings.apply(
+            settings,
+            chat.agent,
+            this.reviewedModes,
+            () =>
+              current() && owner === this.connection
+                ? this.settings
+                : undefined,
+            (type, selected) => this.applyChoice({ type, selected })
+          );
+        } catch (error) {
+          if (!current()) return;
+          if (this.connection !== owner) throw error;
+          // A missing offer is a refusal before execution. Leave the row or
+          // draft intact and the live catalog available for correction.
+          this.error =
+            error instanceof ClientError
+              ? error.message
+              : "Could not apply the message settings.";
+          if (!queued) chat.nextSettings = undefined;
+          return;
+        }
+        if (!current() || this.connection !== owner) return;
+      }
       if (
         capture &&
         (!attached() ||
@@ -2152,6 +2275,16 @@ class ChatSession {
         chat.queue = AcpFollowUps.take(waiting, queuedId);
         this.followUpSettings = this.settingsKey();
       }
+      const preferred = chat.nextSettings;
+      if (
+        !chat.queue &&
+        settings &&
+        preferred &&
+        (!queued || AcpTurnSettings.same(preferred, settings))
+      ) {
+        chat.nextSettings = undefined;
+        if (settings.mode?.id === "plan") this.beforePlan = settings.beforePlan;
+      }
       const outgoing = chat.outgoing;
       if (outgoingId) AcpOutgoing.remove(chat, outgoingId);
       const userId =
@@ -2162,7 +2295,11 @@ class ChatSession {
       const createdAtMs = chat.updatedAtMs;
       const { models } = this.settings;
       const model = models?.options.find(
-        (m) => m.id === (models.resolvedDefaultId ?? models.selected)
+        (m) =>
+          m.id ===
+          (models.selected === "default"
+            ? (models.resolvedDefaultId ?? models.selected)
+            : models.selected)
       )?.name;
       const replyId = randomUUID();
       chat.messages.push(
@@ -2191,6 +2328,7 @@ class ChatSession {
         chat.peer = previousSession;
         chat.updatedAtMs = updatedAtMs;
         chat.queue = waiting;
+        chat.nextSettings = preferred;
         chat.outgoing = outgoing;
         chat.outstanding = false;
         return;
@@ -2279,6 +2417,8 @@ class ChatSession {
         if (text !== undefined && !advanceQueue) this.holdQueue();
         if (!this.save()) this.holdQueue();
         this.settle(status);
+        if (confirmed === "cancelled" && (chat.queue || chat.nextSettings))
+          void this.previewModels();
         if (advanceQueue && AcpFollowUps.next(chat.queue)) this.drainQueue();
         else this.publish();
         // A settings change can hold the queue instead of launching another
