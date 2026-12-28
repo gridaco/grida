@@ -10,6 +10,9 @@ import { ChatAgents } from "@/scaffolds/desktop/workbench/chat-agents";
 import { useDetachedAgents } from "@/scaffolds/desktop/workbench/use-workspace-agents";
 import type { AcpBridge, ChatNavigation } from "../src/acp-contract";
 import { AcpVideoInput } from "./acp-video-input";
+import { reply_images } from "@/kits/agent-chat/reply-images";
+import { workspaceMediaUrl } from "../src/bridge/workspace-media";
+import { DesktopReplyImages } from "./reply-images";
 
 const bridge = (window as Window & { gridaAcpDev?: AcpBridge }).gridaAcpDev;
 const navigation =
@@ -27,6 +30,12 @@ export function renderLocalChatWindow() {
   const voice = bridge.window.voice;
   const root = document.getElementById("root");
   if (!root) throw new Error("Missing chat window root");
+  // The dedicated preload admits a single workspace ID. Resolve relative
+  // images without giving the pop-out the project root or a filesystem bridge.
+  const id = new URL(location.href).searchParams.get("id");
+  const resolveImage = id
+    ? reply_images.workspaceResolver("", (path) => workspaceMediaUrl(id, path))
+    : undefined;
   createRoot(root).render(
     <ThemeProvider disableTransitionOnChange={false}>
       <ChatWindowFrame testId="acp-chat-window">
@@ -34,10 +43,14 @@ export function renderLocalChatWindow() {
           value={voice ? ComposerVoice.fromTransport(voice) : null}
         >
           <DetachedAgents>
-            <AcpChatPane
-              bridge={bridge}
-              bindController={AcpVideoInput.popup(bridge)}
-            />
+            <DesktopReplyImages>
+              <reply_images.Workspace value={resolveImage}>
+                <AcpChatPane
+                  bridge={bridge}
+                  bindController={AcpVideoInput.popup(bridge)}
+                />
+              </reply_images.Workspace>
+            </DesktopReplyImages>
           </DetachedAgents>
         </ComposerVoiceHostContext>
       </ChatWindowFrame>

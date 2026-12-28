@@ -39,8 +39,9 @@ messages.map((m, i) => (
   description, and product label. The domain and **Open** action are available
   immediately. Inline links use the favicon from the shared page snapshot
   when available. A surface can omit the service to render ordinary links.
-  Desktop supplies a workspace image resolver for assistant Markdown. Relative
-  raster paths and in-workspace file URLs display inline and open fullscreen.
+  Desktop supplies the workspace image resolver before choosing the chat
+  agent. Relative raster paths display inline and open fullscreen, including
+  in Videos and pop-outs. In-workspace file URLs require a known project root.
   Unavailable files retain their alt text. Each image is a live reference to the
   workspace, so reopening a chat loads the current file.
   Desktop also supplies the web sources from its image policy. Images from

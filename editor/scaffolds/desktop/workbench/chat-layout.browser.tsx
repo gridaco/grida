@@ -13,7 +13,8 @@ import { AcpChatPane } from "./acp-chat-pane";
 import { EmptyChatAgent } from "./empty-chat-agent";
 import { ChatAgents, type ChatAgent, names } from "./chat-agents";
 import { useDetachedAgents, useWorkspaceAgents } from "./use-workspace-agents";
-import { GridaAgentPane, type AgentPaneProps } from "./agent-pane";
+import { AgentPane, GridaAgentPane, type AgentPaneProps } from "./agent-pane";
+import { WorkspaceChatHost } from "./workspace-chat-host";
 import {
   DESKTOP_BRIDGE_PROTOCOL,
   type DesktopNativeChat,
@@ -154,14 +155,15 @@ it("keeps the previous check on a failed save and disables missing agents", asyn
 async function renderProject(
   { workspace, native }: ReturnType<typeof projectBridge>,
   bridge: AcpBridge,
-  width: number
+  width: number,
+  mediaUrl?: (id: string, path: string) => string
 ) {
   vi.stubGlobal("grida", {
     protocol: DESKTOP_BRIDGE_PROTOCOL,
     caps: { native: {} },
     window: {},
     nativeChat: native,
-    workspaces: { list: async () => [workspace] },
+    workspaces: { list: async () => [workspace], media_url: mediaUrl },
   });
   const props: AgentPaneProps = {
     workspace,
@@ -188,11 +190,15 @@ async function renderProject(
     "height:640px;--chat-content-end-inset:20px;width:" + width + "px";
   document.body.append(container);
   root = createRoot(container);
-  root.render(<Project />);
+  root.render(
+    <WorkspaceChatHost value={{ Pane: Project, placement: native }}>
+      <AgentPane {...props} />
+    </WorkspaceChatHost>
+  );
   return container;
 }
 
-it("shows the saved default as the first agent in a new workspace", async () => {
+function codexProject(initial: "grida" | "codex") {
   const project = projectBridge();
   preferences("codex");
   const draft: AcpView = {
@@ -213,7 +219,7 @@ it("shows the saved default as the first agent in a new workspace", async () => 
   const bridge: AcpBridge = {
     window: {
       role: "workspace",
-      index: async () => ({ ...draft, grida: true }),
+      index: async () => ({ ...draft, grida: initial === "grida" }),
       handoff,
       popOut: async () => {},
       getWindowState: async () => ({ poppedOut: false, canReturn: false }),
@@ -223,6 +229,39 @@ it("shows the saved default as the first agent in a new workspace", async () => 
     read: async () => draft,
     dispatch: async () => {},
   };
+  return { project, draft, bridge, opening, handoff };
+}
+
+it("resolves local agent reply images through the Videos workspace", async () => {
+  const { project, draft, bridge } = codexProject("codex");
+  draft.film = { projectId: "video", channel: "test" };
+  draft.messages = [
+    {
+      id: "reply",
+      role: "assistant",
+      tools: [],
+      text: "![Preview](./exports/sample.gif)\n\n![Outside](../outside.gif)",
+    },
+  ];
+  const media = vi.fn<(id: string, path: string) => string>(
+    () =>
+      "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+  );
+  await renderProject(project, bridge, 360, media);
+  await expect
+    .element(page.getByRole("img", { name: "Preview" }))
+    .toBeVisible();
+  await expect
+    .element(page.getByText("Image unavailable: Outside"))
+    .toBeVisible();
+  expect(media).toHaveBeenCalledWith(
+    project.workspace.id,
+    "exports/sample.gif"
+  );
+});
+
+it("shows the saved default as the first agent in a new workspace", async () => {
+  const { project, draft, bridge, opening, handoff } = codexProject("grida");
   await renderProject(project, bridge, 360);
   await vi.waitFor(() =>
     expect(handoff).toHaveBeenCalledExactlyOnceWith({

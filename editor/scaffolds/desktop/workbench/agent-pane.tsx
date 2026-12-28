@@ -1,8 +1,5 @@
 /**
- * Workspace agent pane — the native agent's chat over the user's workspace.
- *
- * Mounts native chat and the external-agent panel when Desktop offers one.
- * The host supplies the startup session or first message for this workspace.
+ * Workspace chat supplies the same file context to every agent.
  */
 
 "use client";
@@ -70,9 +67,23 @@ export type AgentPaneProps = {
 
 export function AgentPane(props: AgentPaneProps) {
   const host = useContext(WorkspaceChatHost);
-  if (!props.nativeOnly && host)
-    return <host.Pane key={props.workspace.id} {...props} />;
-  return <GridaAgentPane {...props} />;
+  const { id, root } = props.workspace;
+  const resolveImage = useMemo(
+    () =>
+      reply_images.workspaceResolver(root, (path) =>
+        workspaces.mediaUrl(id, path)
+      ),
+    [id, root]
+  );
+  return (
+    <reply_images.Workspace value={resolveImage}>
+      {!props.nativeOnly && host ? (
+        <host.Pane key={id} {...props} />
+      ) : (
+        <GridaAgentPane {...props} />
+      )}
+    </reply_images.Workspace>
+  );
 }
 
 export function GridaAgentPane({
@@ -104,13 +115,6 @@ export function GridaAgentPane({
   const persistenceKey = persistenceScope
     ? `${workspaceId}/${persistenceScope}`
     : workspaceId;
-  const resolveImage = useMemo(
-    () =>
-      reply_images.workspaceResolver(workspaceRoot, (path) =>
-        workspaces.mediaUrl(workspaceId, path)
-      ),
-    [workspaceId, workspaceRoot]
-  );
   return (
     <div className={cn("flex h-full flex-col bg-background", className)}>
       {!nativeOnly && chat && bridge?.nativeExternalAgent && (
@@ -138,38 +142,36 @@ export function GridaAgentPane({
         </p>
       )}
       {chat && (
-        <reply_images.Workspace value={resolveImage}>
-          <NativeAgentPaneGate
-            key={workspaceId}
-            bridge={chat}
-            selectionKey={persistenceKey}
-            draftScope={
-              windowDraft
-                ? windowDraft.scope
-                  ? `${workspaceId}/${windowDraft.scope}`
-                  : workspaceId
-                : persistenceKey
-            }
-            windowDraft={windowDraft}
-            workspaceId={workspaceId}
-            workingDirectory={workspaceRoot}
-            initialSession={initialSession}
-            initialProfileId={initialProfileId}
-            onInitialSessionOpened={onInitialSessionOpened}
-            editorSurfaces={surfaceHost}
-            sideChatPlacement={sideChatPlacement}
-            subagentPlacement={subagentPlacement}
-            firstMessage={firstMessage}
-            firstRequestGuidance={firstRequestGuidance}
-            allowChatWindow={allowChatWindow}
-            showMainChat={showMainChat}
-            autofocus={autofocus}
-            showBackgroundProcesses={showBackgroundProcesses}
-            bindCapturedInput={bindCapturedInput}
-            onProjectOnly={onProjectOnly}
-            onProcessesChange={onProcessesChange}
-          />
-        </reply_images.Workspace>
+        <NativeAgentPaneGate
+          key={workspaceId}
+          bridge={chat}
+          selectionKey={persistenceKey}
+          draftScope={
+            windowDraft
+              ? windowDraft.scope
+                ? `${workspaceId}/${windowDraft.scope}`
+                : workspaceId
+              : persistenceKey
+          }
+          windowDraft={windowDraft}
+          workspaceId={workspaceId}
+          workingDirectory={workspaceRoot}
+          initialSession={initialSession}
+          initialProfileId={initialProfileId}
+          onInitialSessionOpened={onInitialSessionOpened}
+          editorSurfaces={surfaceHost}
+          sideChatPlacement={sideChatPlacement}
+          subagentPlacement={subagentPlacement}
+          firstMessage={firstMessage}
+          firstRequestGuidance={firstRequestGuidance}
+          allowChatWindow={allowChatWindow}
+          showMainChat={showMainChat}
+          autofocus={autofocus}
+          showBackgroundProcesses={showBackgroundProcesses}
+          bindCapturedInput={bindCapturedInput}
+          onProjectOnly={onProjectOnly}
+          onProcessesChange={onProcessesChange}
+        />
       )}
     </div>
   );

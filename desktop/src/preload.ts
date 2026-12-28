@@ -16,6 +16,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { exposeViewer } from "@nothing-sdk/editor/electron-preload";
 import { composerVoiceBridge } from "./bridge/composer-voice";
+import { workspaceMediaUrl } from "./bridge/workspace-media";
 import { FileReferenceRequest } from "./bridge/file-reference-request";
 import { SelectedImageRequest } from "./bridge/selected-image-request";
 import { AttachmentBatchRequest } from "./bridge/attachment-batch-request";
@@ -1841,18 +1842,8 @@ const bridge: DesktopBridge = {
         relPath,
         "bytes"
       ),
-    // The streamable media `src` for the read-only viewer, so large media is
-    // not inlined as base64. Pure string build: a `grida-workspace://` URL
-    // the main-process protocol handler resolves by proxying to the
-    // sidecar's streamed `/workspaces/file` route.
-    // No credentials cross into the renderer (GRIDA-SEC-004). Constant host +
-    // both ids in the path so host canonicalization can't lowercase the id;
-    // keep in lockstep with `main/workspace-media-protocol.ts`.
-    media_url: (workspaceId, relPath) =>
-      `grida-workspace://workspace/${encodeURIComponent(workspaceId)}/${relPath
-        .split("/")
-        .map(encodeURIComponent)
-        .join("/")}`,
+    // GRIDA-SEC-004 — Main streams media without exposing credentials.
+    media_url: workspaceMediaUrl,
     write_file: (workspaceId, relPath, content, expectedMtime) =>
       ipcRenderer.invoke(
         IPC_CHANNELS.WORKSPACE_WRITE,

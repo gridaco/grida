@@ -7,7 +7,7 @@ tags: [agent-chat, local, subagents, transcript, history]
 status: untested
 severity: high
 date: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-28
 automatable: partial
 covered_by:
   - desktop/src/main/acp-workspace.test.ts
@@ -17,6 +17,9 @@ covered_by:
   - editor/lib/agent-chat/transcript-activity.test.ts
   - editor/scaffolds/desktop/workbench/acp-tool-activity.browser.tsx
   - editor/scaffolds/desktop/workbench/acp-chat-pane.browser.tsx
+  - editor/scaffolds/desktop/workbench/chat-layout.browser.tsx
+  - editor/kits/agent-chat/reply-images.test.tsx
+  - desktop/src/main/workspace-media-protocol.test.ts
 ---
 
 ## Behavior
@@ -39,6 +42,10 @@ turn's details are collapsed. Reopening never runs the commands a second time.
 4. Quit the app and reopen the same folder. Check the earlier turn again,
    including any preview. No task should be sent again. Repeat with the
    other agent. Record unavailable capabilities separately.
+5. In Videos, have each agent include an existing project GIF in its reply
+   using a relative Markdown image path. Check the inline image and open
+   it fullscreen. Repeat after reloading, popping out and returning the chat.
+   A path outside the project should remain unavailable.
 
 ## Notes
 

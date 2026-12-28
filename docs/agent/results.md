@@ -57,6 +57,16 @@ Files without a supported preview, including PDFs, SVGs and HTML, remain file
 cards. Folder cards have no media preview or total size. An older Desktop
 build without retained-image reading support also keeps the file card.
 
+## Preview an image from the project
+
+In Desktop, an agent can include a project image in a reply. For example,
+a relative link to a GIF in the project's exports folder can appear as an
+inline animation. Select the image to open it fullscreen. Relative image
+paths also work in a popped-out chat.
+
+The preview reads the current file. If you move or delete it, the chat can
+show **Image unavailable**. Restore it at the same path and reopen the chat.
+
 ## Inspect an image the agent viewed
 
 Expand a turn's activity and its **Viewed image** action to see the captured
