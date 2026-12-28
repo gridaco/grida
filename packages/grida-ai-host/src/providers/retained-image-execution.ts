@@ -3,7 +3,8 @@ import type { ImageClient } from "@grida/ai";
 export type RetainedImageRequest = Readonly<{
   operationId: string;
   modelId: string;
-  bindingId: string;
+  /** Null requests receipt recovery only. It never authorizes a new call. */
+  bindingId: string | null;
   provider: "openrouter";
   prompt: string;
   size?: string;

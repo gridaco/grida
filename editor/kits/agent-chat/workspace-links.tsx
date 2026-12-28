@@ -62,14 +62,32 @@ export namespace workspace_links {
     return "/" + parts.join("/");
   }
 
-  /** The path a marked link carries, after rendering. */
-  export function marked(href: string | undefined): string | null {
+  /** Preserve the original destination so media validation can check the
+   * file URL authority and encoded segments before URL normalization. */
+  export function reference(href: string | undefined): string | null {
     if (!href?.startsWith(ORIGIN)) return null;
     try {
       return decodeURIComponent(href.slice(ORIGIN.length));
     } catch {
       return null;
     }
+  }
+
+  /** Decode a Markdown destination once. Mention parsing needs the encoded form. */
+  export function filePath(raw: string) {
+    if (/^file:/i.test(raw)) return path(raw);
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      // A literal percent is valid in a file name.
+      return raw;
+    }
+  }
+
+  /** The path a marked link carries, after rendering. */
+  export function marked(href: string | undefined): string | null {
+    const raw = reference(href);
+    return raw === null ? null : path(raw);
   }
 
   type Element = {
@@ -100,7 +118,9 @@ export namespace workspace_links {
     return (tree: Element) =>
       rewriteLinks(tree, (href) => {
         const target = path(href);
-        return target === null ? null : ORIGIN + encodeURIComponent(target);
+        return target === null || !href.isWellFormed()
+          ? null
+          : ORIGIN + encodeURIComponent(href.trim());
       });
   }
 
@@ -145,6 +165,8 @@ export namespace workspace_links {
     return <Link {...props} />;
   }
 
+  const style = "wrap-anywhere font-medium text-primary underline";
+
   /** The link renderer for agent replies. */
   export function Link({
     href,
@@ -161,7 +183,6 @@ export namespace workspace_links {
     const preview = usePagePreview(
       target === null && !isDownload ? href : undefined
     );
-    const style = "wrap-anywhere font-medium text-primary underline";
     if (target === null) {
       const icon = chatWebLinkIcon(href);
       const link = (
@@ -200,18 +221,34 @@ export namespace workspace_links {
     }
     if (!open) return <span>{children}</span>;
     return (
-      <a
+      <FileLink
         {...props}
         href={href}
         title={target}
-        className={className ?? style}
-        onClick={(event) => {
-          event.preventDefault();
-          open(target);
-        }}
+        className={className}
+        onOpen={() => open(filePath(reference(href)!) ?? target)}
       >
         {children}
-      </a>
+      </FileLink>
+    );
+  }
+
+  /** Local destinations are actions. The reserved href must never navigate. */
+  export function FileLink({
+    onOpen,
+    className,
+    ...props
+  }: ComponentProps<"a"> & { onOpen: () => void }) {
+    return (
+      <a
+        {...props}
+        className={className ?? style}
+        onAuxClick={(event) => event.preventDefault()}
+        onClick={(event) => {
+          event.preventDefault();
+          onOpen();
+        }}
+      />
     );
   }
 

@@ -7,13 +7,11 @@ const { values } = parseArgs({
 import assert from "node:assert/strict";
 import { ggTripoContractFixture } from "../../packages/grida-ai/src/testing/gg-contract.ts";
 import { expectedFaultRequest, projectRequest } from "./catalogue-request.mjs";
+import { installedOperations } from "./catalogue-vectors.mjs";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 const repository = fileURLToPath(new URL("../../", import.meta.url));
-const require = createRequire(import.meta.url);
-const api = require(path.join(repository, "packages/grida-ai/dist/index.cjs"));
-const operations = new api.MediaOperations();
+const { api, operations } = installedOperations();
 const wires = JSON.parse(
   fs.readFileSync(
     path.join(

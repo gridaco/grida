@@ -2,6 +2,7 @@ const { writeFile } = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { app, BrowserWindow } = require("electron");
+require("../scripts/hidden-electron.cjs")(app);
 
 const profile = process.argv[2];
 app.setPath("userData", profile);

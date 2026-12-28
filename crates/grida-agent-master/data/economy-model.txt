@@ -1,1 +1,0 @@
-openai/gpt-6-luna

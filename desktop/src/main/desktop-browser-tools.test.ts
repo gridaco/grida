@@ -420,3 +420,39 @@ it("pins the native browser capability and closes the lease with its endpoint", 
     result: { error: "owner_revoked" },
   });
 });
+
+it.each(["workbench", "background"] as const)(
+  "expires %s page review on the same URL even before navigation finishes",
+  (kind) => {
+    const contents = Object.assign(new EventEmitter(), {
+      mainFrame: {},
+      isDestroyed: () => false,
+    });
+    const host = {
+      automationWorkspace: liveWorkspace,
+      resolveAutomationPage: () => ({
+        current: () => true,
+        contents: () => contents,
+        snapshot: () => ({ url: "https://example.org/a?private=true" }),
+      }),
+    };
+    const tools = new DesktopBrowserTools(
+      host as unknown as DesktopBrowserHost
+    );
+    const { event } = workbench();
+    const lease = tools.lease(event.sender, event.senderFrame!, () => {});
+    expect(tools.publish(event, snapshot, null)).toBe(true);
+    const review = lease.reviewPage!(
+      kind === "workbench" ? { kind, tabId: pageId } : { kind, pageId }
+    )!;
+    expect(review.origin).toBe("https://example.org");
+    expect(review.current()).toBe(true);
+    contents.emit("did-start-navigation", { isMainFrame: false });
+    expect(review.current()).toBe(true);
+    contents.emit("did-start-navigation", { isMainFrame: true });
+    expect(review.current()).toBe(false);
+    review.release();
+    expect(contents.listenerCount("did-start-navigation")).toBe(0);
+    lease.close();
+  }
+);

@@ -2277,6 +2277,37 @@ it("opens transcript links only in the active Workbench scope", async () => {
   }
 });
 
+it("starts an explicit new Grida draft without previewing or opening the previously selected chat", async () => {
+  const { bridge } = fixture();
+  const memory = {
+    getItem: () => JSON.stringify({ selected: "chat-a", sessions: ["chat-a"] }),
+    setItem: () => {},
+  };
+  const history = vi.fn<
+    NonNullable<DesktopNativeChat["retainedTranscriptPage"]>
+  >(async () => null);
+  bridge.retainedTranscriptPage = history;
+  const load = vi.spyOn(bridge, "load");
+  const controller = new NativeChatController(bridge, memory, "project");
+  controller.keepDrafts(durableDrafts(), "workspace", {
+    sessionId: null,
+    preferDraft: true,
+  });
+  try {
+    controller.prepareSavedHistory(null, false);
+    controller.connect(null);
+    await controller.opened();
+    expect(history).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+    expect(controller.read().selected).toBeNull();
+    await controller.select("chat-a");
+    expect(controller.read().selected).toBe("chat-a");
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally {
+    controller.disconnect();
+  }
+});
+
 it("restores a saved draft's modes and retry before the chat attaches", async () => {
   const { bridge, controller } = fixture();
   const drafts = durableDrafts();
@@ -10602,7 +10633,7 @@ it("shows a dropped .mov as a video card with its poster frame and duration", as
   }
 });
 
-it("keeps the video card when the chat is reopened", async () => {
+it("keeps video posters and offers audio or video playback for project references after reopening", async () => {
   const { controller, transcripts } = referenceFixture();
   try {
     const preview = {
@@ -10618,6 +10649,18 @@ it("keeps the video card when the chat is reopened", async () => {
         text: "Cut the first two seconds.",
         attachments: [
           { name: "clip.mov", mimeType: "video/quicktime", size: 9, preview },
+          {
+            name: "clip.mov",
+            mimeType: "video/quicktime",
+            size: 9,
+            preview,
+            workspacePath: "cuts/clip.mov",
+          },
+          {
+            name: "voice.webm",
+            mimeType: "audio/webm",
+            workspacePath: "audio/voice.webm",
+          },
         ],
       },
     ]);
@@ -10628,6 +10671,18 @@ it("keeps the video card when the chat is reopened", async () => {
       data: {
         files: [
           { name: "clip.mov", poster: POSTER, caption: "0:13 · 1920×1080" },
+          {
+            name: "clip.mov",
+            poster: POSTER,
+            caption: "0:13 · 1920×1080",
+            mimeType: "video/quicktime",
+            workspacePath: "cuts/clip.mov",
+          },
+          {
+            name: "voice.webm",
+            mimeType: "audio/webm",
+            workspacePath: "audio/voice.webm",
+          },
         ],
       },
     });

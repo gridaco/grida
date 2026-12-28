@@ -1,4 +1,7 @@
-//! Embed the agent resources declared by reviewed built-in extensions.
+//! Embed Models and the agent resources declared by reviewed built-in extensions.
+
+#[path = "../../scripts/ai-catalogue/models.rs"]
+mod models;
 
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -62,6 +65,7 @@ fn system_instructions(root: &Path, path: &Path) -> String {
 }
 
 fn main() {
+    models::embed();
     let mut catalog = String::from("&[\n");
     for package in ["browser", "desktop-fx", "desktop-film", "desktop-python"] {
         append_extension(

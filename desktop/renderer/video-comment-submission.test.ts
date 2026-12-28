@@ -9,21 +9,73 @@ const target = {
   target: "chat-scope",
 };
 const comment = { text: "", label: "Frame 7", context: "Captured target" };
+type Destination = ReturnType<
+  ConstructorParameters<typeof VideoCommentSubmission>[0]
+>;
 
 function fixture() {
-  let destination: typeof target | undefined = target;
+  let destination: Destination = target;
   const deliver =
     vi.fn<ConstructorParameters<typeof VideoCommentSubmission>[1]>();
   const submission = new VideoCommentSubmission(() => destination, deliver);
   return {
     submission,
     deliver,
-    setDestination(next?: typeof target) {
+    setDestination(next?: Destination) {
       destination = next;
       submission.refreshDestination();
     },
   };
 }
+
+it("uses the original turn and the final note when dictation finishes", async () => {
+  const { submission, deliver, setDestination } = fixture();
+  const original = { ...target, turnId: "original" };
+  setDestination(original);
+  const submit = submission.captureSubmit();
+  setDestination({ ...target, turnId: "next" });
+  const dictated = { ...comment, text: "Trim this frame" };
+  deliver
+    .mockRejectedValueOnce(new Error("Send failed"))
+    .mockResolvedValueOnce();
+
+  expect(submit(dictated)).toBeUndefined();
+  await Promise.resolve();
+  const { id } = submission.read()!;
+  submission.retry(id);
+  await Promise.resolve();
+  expect(deliver).toHaveBeenCalledTimes(2);
+  for (const [payload, requestId, destination] of deliver.mock.calls) {
+    expect(payload).toEqual(dictated);
+    expect(requestId).toBe(id);
+    expect(destination).toEqual(original);
+  }
+});
+
+it.each([
+  { ...target, projectId: "other-film" },
+  { ...target, workspaceId: "other-workspace" },
+  { ...target, window: "pop-out" },
+  { ...target, target: "other-chat" },
+  undefined,
+])("refuses to redirect dictation when the destination becomes %o", (next) => {
+  const { submission, deliver, setDestination } = fixture();
+  const submit = submission.captureSubmit();
+  setDestination(next);
+  expect(submit(comment)).toMatch("Chat changed");
+  expect(deliver).not.toHaveBeenCalled();
+  expect(submission.read()).toBeNull();
+});
+
+it("does not send dictation to a chat that appeared after Send", () => {
+  const { submission, deliver, setDestination } = fixture();
+  setDestination();
+  const submit = submission.captureSubmit();
+  setDestination(target);
+  expect(submit(comment)).toMatch("Chat is not ready");
+  expect(deliver).not.toHaveBeenCalled();
+  expect(submission.read()).toBeNull();
+});
 
 it("takes ownership synchronously and frees the slot on acceptance", async () => {
   const { submission, deliver } = fixture();
@@ -53,7 +105,7 @@ it("takes ownership synchronously and frees the slot on acceptance", async () =>
 it("retries the same captured input and ID after the authoring surface is gone", async () => {
   const { submission, deliver } = fixture();
   const image = new File(["frame"], "frame.jpg");
-  const draft = { ...comment, image };
+  const draft = { ...comment, text: "Keep this note", image };
   deliver.mockRejectedValueOnce(new Error("Send failed"));
 
   expect(submission.trySubmit(draft)).toBeUndefined();
@@ -62,6 +114,7 @@ it("retries the same captured input and ID after the authoring surface is gone",
   const failed = submission.read()!;
   expect(failed).toMatchObject({
     status: "failed",
+    text: "Keep this note",
     message: "Send failed",
     canRetry: true,
   });
@@ -74,7 +127,7 @@ it("retries the same captured input and ID after the authoring surface is gone",
   await Promise.resolve();
   expect(deliver).toHaveBeenCalledTimes(2);
   for (const [payload, id, destination] of deliver.mock.calls) {
-    expect(payload).toEqual({ ...comment, image });
+    expect(payload).toEqual({ ...comment, text: "Keep this note", image });
     expect(payload.image).toBe(image);
     expect(id).toBe(failed.id);
     expect(destination).toEqual(target);
@@ -109,6 +162,9 @@ it("refuses unknown destinations and fences retry against a different scope", as
   expect(submission.read()).toBeNull();
 
   setDestination(target);
+  expect(submission.trySubmit({ ...comment, context: "" })).toMatch("target");
+  expect(submission.read()).toBeNull();
+  expect(deliver).not.toHaveBeenCalled();
   deliver.mockRejectedValueOnce(new Error("Send failed"));
   submission.trySubmit(comment);
   await Promise.resolve();

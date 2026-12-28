@@ -7,6 +7,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 
+import { modelsDirectory } from "../ai-catalogue/release.mjs";
+
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const destination = path.join(root, "packages/grida-cli");
@@ -119,6 +121,10 @@ export async function generateNotices(check = false) {
       if (!texts.has(normalized)) texts.set(normalized, new Set());
       texts.get(normalized).add(label);
     };
+    include(
+      await readFile(path.join(modelsDirectory(), "LICENSE"), "utf8"),
+      "Grida Models V2 — https://github.com/gridaco/models"
+    );
     for (const license of recognized)
       include(license.text, `${license.id}: ${license.crates.join(", ")}`);
     for (const extra of supplemental)

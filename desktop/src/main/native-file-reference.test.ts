@@ -194,6 +194,27 @@ describe("NativeFileReference.preview", () => {
 });
 
 describe("NativeFileReference.link", () => {
+  it("projects only the exact workspace-relative media path on replay", async () => {
+    const clip = await NativeFileReference.resolve(
+      path.join(cwd, "nested", "clip.mov"),
+      scope()
+    );
+    const link = NativeFileReference.link(clip, {
+      mimeType: "video/quicktime",
+    });
+    const replay = (uri: string, relative: string) =>
+      NativeFileReference.replayedMediaPath(cwd, link.name, uri, {
+        [NativeFileReference.detailsKey]: { workspacePath: relative },
+      });
+    expect(replay(link.uri, "nested/clip.mov")).toBe("nested/clip.mov");
+    expect(replay(link.uri, "other/clip.mov")).toBeUndefined();
+    expect(replay(link.uri, "other/../nested/clip.mov")).toBeUndefined();
+    expect(replay(link.uri, clip.path)).toBeUndefined();
+    expect(
+      replay("file:///external/clip.mov", "nested/clip.mov")
+    ).toBeUndefined();
+  });
+
   it("is the ACP link the host records", () => {
     expect(
       NativeFileReference.link(

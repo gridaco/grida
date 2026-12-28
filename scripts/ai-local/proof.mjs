@@ -21,6 +21,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
+import { modelsDirectory, releaseRecord } from "../ai-catalogue/release.mjs";
 import { npmCli } from "../npm.mjs";
 
 const execute = promisify(execFile);
@@ -28,7 +29,8 @@ const repository = fileURLToPath(new URL("../../", import.meta.url));
 const require = createRequire(path.join(repository, "package.json"));
 const guard = fileURLToPath(new URL("./network.cjs", import.meta.url));
 const forbidden =
-  /^(?:@grida\/(?!ai$|ai-models$)|@app\/|@agentclientprotocol\/|grida$|electron$|next$|react(?:-dom)?$|hono$|@hono\/|drizzle-orm$)/;
+  /^(?:@grida\/(?!ai$)|@app\/|@agentclientprotocol\/|grida$|electron$|next$|react(?:-dom)?$|hono$|@hono\/|drizzle-orm$)/;
+const modelAssets = ["manifest.json", "models.json", "agents.json"];
 const names = ["grida-ai"];
 const reportPath = path.join(repository, ".cache/ai-local/result.json");
 
@@ -74,7 +76,17 @@ async function sourceHashes() {
   const result = {};
   for (const name of names) {
     const root = path.join(repository, "packages", name);
+    const models = modelsDirectory();
     for (const filename of [
+      releaseRecord,
+      ...["LICENSE", ...modelAssets].map((name) => path.join(models, name)),
+      path.join(repository, "data/ai/models.version"),
+      ...(await files(path.join(repository, "data/ai"))).filter(
+        (file) => file.endsWith(".json") || path.basename(file) === "LICENSE"
+      ),
+      ...(await files(path.join(repository, "scripts/ai-catalogue"))).filter(
+        (file) => !file.endsWith(".test.mjs")
+      ),
       path.join(root, "package.json"),
       path.join(root, "tsdown.config.mts"),
       path.join(root, "tsconfig.json"),
@@ -86,6 +98,48 @@ async function sourceHashes() {
     }
   }
   return result;
+}
+
+// Only the generated seed can reference the selected cache. Packed code and
+// declarations must work without a checkout or upstream package.
+export function assertSdkImport(root, filename, specifier, models) {
+  const reader = path.relative(root, filename).split(path.sep).join("/");
+  if (reader === "src/catalogue/generated/seed.ts") {
+    const prefix = path
+      .relative(path.dirname(filename), models)
+      .split(path.sep)
+      .join("/");
+    if (modelAssets.some((file) => specifier === `${prefix}/${file}`)) return;
+  }
+  if (!specifier.startsWith(".")) {
+    const dependency = specifier.startsWith("@")
+      ? specifier.split("/").slice(0, 2).join("/")
+      : specifier.split("/")[0];
+    assert(
+      !path.isAbsolute(specifier) &&
+        !isBuiltin(specifier) &&
+        !forbidden.test(dependency),
+      `Forbidden SDK import: ${specifier}`
+    );
+    return;
+  }
+  if (
+    specifier === "../../../data/ai/native-inputs.json" &&
+    [
+      "src/media-inputs.ts",
+      "src/tripo-inputs.ts",
+      "src/rigging-inputs.ts",
+    ].includes(reader)
+  )
+    return;
+  const target = path.relative(
+    root,
+    path.resolve(path.dirname(filename), specifier)
+  );
+  assert(
+    !target.startsWith("..") && !path.isAbsolute(target),
+    "Import escapes the SDK package"
+  );
 }
 
 async function installed(name, source) {
@@ -176,7 +230,22 @@ async function main() {
       pathToFileURL(require.resolve("typescript")).href
     );
     const packed = new Map();
+    // This proof invokes tsdown directly. Prepare the same ignored TypeScript
+    // inputs as a normal SDK build before hashing and auditing the source tree.
+    report.phase = "generate SDK catalogue";
+    await run(
+      ["--require", guard, "scripts/ai-catalogue/generate.mjs"],
+      repository
+    );
     const snapshots = await sourceHashes();
+    for (const file of ["installed.ts", "seed.ts"])
+      assert(
+        Object.hasOwn(
+          snapshots,
+          path.join("packages/grida-ai/src/catalogue/generated", file)
+        ),
+        `Missing generated SDK module: ${file}`
+      );
     const userConfig = path.join(owned, "npm-user-config");
     const globalConfig = path.join(owned, "npm-global-config");
     await writeFile(userConfig, "", { mode: 0o600 });
@@ -189,6 +258,10 @@ async function main() {
       await mkdir(staging, { recursive: true, mode: 0o700 });
       const manifest = JSON.parse(
         await readFile(path.join(source, "package.json"), "utf8")
+      );
+      assert(
+        !Object.hasOwn(manifest.devDependencies ?? {}, "@grida/ai-models"),
+        "Build the SDK from the prepared Models release"
       );
       await cp(
         path.join(source, "package.json"),
@@ -265,6 +338,8 @@ async function main() {
         name: manifest.name,
         version: manifest.version,
         integrity: metadata.integrity,
+        bytes: metadata.size,
+        unpackedBytes: metadata.unpackedSize,
       });
     }
 
@@ -376,20 +451,31 @@ async function main() {
     report.dependencies = instances;
 
     let audited = 0;
+    let auditedRuntime = 0;
     for (const name of names) {
       const source = path.join(repository, "packages", name);
       const packageName = JSON.parse(
         await readFile(path.join(source, "package.json"), "utf8")
       ).name;
+      const installedPackage = path.join(runtime, "node_modules", packageName);
+      const models = modelsDirectory();
+      assert.deepEqual(
+        await readFile(path.join(installedPackage, "dist", "LICENSE.models")),
+        await readFile(path.join(models, "LICENSE")),
+        "Packed SDK must include the upstream Models licence"
+      );
       const candidates = [
         ...(await files(path.join(source, "src"))),
-        ...(await files(
-          path.join(runtime, "node_modules", packageName, "dist")
-        )),
+        ...(await files(path.join(installedPackage, "dist"))),
       ];
       for (const filename of candidates) {
+        const root = filename.startsWith(source + path.sep)
+          ? source
+          : installedPackage;
+        const runtimeFile =
+          root === installedPackage && /\.[cm]?js$/.test(filename);
         if (
-          !/\.[cm]?tsx?$/.test(filename) ||
+          (!runtimeFile && !/\.[cm]?tsx?$/.test(filename)) ||
           /\.(?:test|spec)\./.test(filename)
         )
           continue;
@@ -398,32 +484,14 @@ async function main() {
           true,
           true
         ).importedFiles) {
-          const specifier = imported.fileName;
-          const dependency = specifier.startsWith("@")
-            ? specifier.split("/").slice(0, 2).join("/")
-            : specifier.split("/")[0];
-          assert(
-            !isBuiltin(specifier) && !forbidden.test(dependency),
-            "Host import in source/declarations"
-          );
-          if (specifier.startsWith(".")) {
-            const relative = path.relative(source, filename);
-            if (!relative.startsWith(".."))
-              assert(
-                !path
-                  .relative(
-                    source,
-                    path.resolve(path.dirname(filename), specifier)
-                  )
-                  .startsWith(".."),
-                "Source escapes the SDK package"
-              );
-          }
+          assertSdkImport(root, filename, imported.fileName, models);
         }
-        audited++;
+        if (runtimeFile) auditedRuntime++;
+        else audited++;
       }
     }
     report.audited_source_and_declaration_files = audited;
+    report.audited_runtime_files = auditedRuntime;
     await cp(
       fileURLToPath(new URL("./gg-fixture.mjs", import.meta.url)),
       path.join(runtime, "gg-fixture.mjs")
@@ -474,8 +542,19 @@ async function main() {
 import { ImageClient, VideoClient, MusicClient, SoundEffectClient, TextToSpeechClient, ThreeDClient, ProviderHttp, GridaGatewaySessionStore, ModelCatalogStore, MediaOperations } from "@grida/ai";
 import { byokProvidersFor } from "@grida/ai/providers";
 import { models } from "@grida/ai/catalogue";
-import { catalog } from "@grida/ai/catalogue";
+import { catalog, bundledModelCatalogue, VisualModels } from "@grida/ai/catalogue";
+import type { ModelCatalogueSnapshot } from "@grida/ai/model-catalogue";
+type InstalledImageId = keyof typeof catalog.definitions.image.members;
+const installedImage: InstalledImageId = "openai/gpt-image-2";
+// @ts-expect-error Installed membership stays finite while client IDs remain open.
+const unknownImage: InstalledImageId = "fixture/future-image";
+const futureImage: models.image.ImageModelId = "fixture/future-image";
+const futureVideo: models.video.VideoModelId = "fixture/future-video";
+const seed: ModelCatalogueSnapshot = bundledModelCatalogue();
+const runtime_catalogue: VisualModels.Read = async () => seed;
 declare const http: ProviderHttp;
+new ImageClient({ http, keys: { get: () => null }, runtime_catalogue });
+new VideoClient({ http, keys: { get: () => null }, runtime_catalogue });
 const snapshot: catalog.snapshot.Snapshot = catalog.snapshot.seed();
 const parsed: catalog.snapshot.Snapshot | null = catalog.snapshot.parse(snapshot);
 const view: catalog.snapshot.View = catalog.snapshot.view(snapshot);

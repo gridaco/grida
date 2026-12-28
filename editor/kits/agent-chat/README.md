@@ -39,15 +39,37 @@ messages.map((m, i) => (
   description, and product label. The domain and **Open** action are available
   immediately. Inline links use the favicon from the shared page snapshot
   when available. A surface can omit the service to render ordinary links.
-  Desktop supplies a workspace image resolver for assistant Markdown. Relative
-  raster paths and in-workspace file URLs display inline and open fullscreen.
-  Unavailable files retain their alt text. Each image is a live reference to the
-  workspace, so reopening a chat loads the current file.
+  Desktop supplies the workspace media resolver before choosing the chat
+  agent. Markdown image embeds display inline. Project images are live
+  references, and unavailable embeds keep their alt text. In-workspace file
+  URLs require a known project root.
+  Markdown image links preserve their labels and load pixels only on
+  activation. `reply_media.ImageLinkAction` names the routes covered by the
+  exhaustive fixtures in `reply-media.test.tsx` and interaction checks in
+  `chat-layout.browser.tsx` and `native-chat-focus.browser.tsx`.
+  - `host` sends a project path to `workspace_links.Opener`. The workbench
+    chooses the tab. A failed open stays with that host.
+  - `project-preview` opens the project image fullscreen when there is no
+    file opener, including in Videos.
+  - `retained-preview` opens a saved image fullscreen. An exact path
+    fingerprint must match an earlier result in this chat. The reader
+    receives only its content digest.
+  - `unavailable` keeps the label without an action when the host supplies
+    neither a valid file action nor a readable image.
+
+  Project audio and video links keep their file action and add a player below
+  the paragraph. Explicit media embeds render in place. Desktop provides
+  waveform peaks for eligible project tracks and a native context menu
+  across each project player. Video controls fade on idle. The same players
+  handle project file mentions and verified attachment paths. Remote links,
+  shell output and ordinary user text don't cause media loads. Retained tool
+  videos use the video kit with their existing preview handle and URL lifetime.
   Desktop also supplies the web sources from its image policy. Images from
   those sources can display inline. Other web images show their alt text and
   an **Open image** link without loading the image in the transcript.
   Wide tables scroll horizontally. The floating **Copy** button copies the table
   as Markdown.
+
 - **Response cards** → the client supplies a footer for a finished answer.
   `ResponseCards` derives the display data from the retained answer. The
   containing surface supplies the opener for cards, Markdown web links, and
@@ -57,8 +79,9 @@ messages.map((m, i) => (
   it leaves view.
 - **User attachments** → a separate row outside the text bubble. Raster images
   show only a natural-aspect, bounded thumbnail that opens fullscreen; their
-  filename stays in accessible and download metadata. Videos, ordinary files
-  and folders keep individual named cards. A folder carries no access grant or
+  filename stays in accessible and download metadata. Project clips and tracks
+  can play inline. A video with no verified project path keeps its saved poster.
+  Other files and folders keep named cards. A folder carries no access grant or
   invented content size. Missing image previews keep a named fallback.
 - **Workflow references** → numbered links to the selected public showcases,
   presented above the user bubble with their thumbnails when available.
@@ -68,9 +91,9 @@ messages.map((m, i) => (
   completed Library request. The card links to the catalog item and shows a
   verified thumbnail when supplied, or an icon for its type. A hosted preview
   handle uses the Desktop Library preview bridge when its card comes into view.
-- **Reasoning** parts → not rendered. Chain-of-thought tokens are internal
-  transport/session data, not transcript content. While reasoning is the only
-  streamed content, the existing compact `Thinking` indicator remains visible.
+- **Progress** → show public updates and tool summaries. Private reasoning
+  stays hidden. The compact `Thinking` indicator is temporary and leaves no
+  activity row in live or reopened chats.
 - **Tool** parts → a compact `Task` row each; a run of consecutive tool calls
   collapses into one summary `Task` (label from `toolDisplay.summarize`). Known
   Grida tools expand to dedicated bodies (files, grep results, todos, commands,

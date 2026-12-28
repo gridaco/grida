@@ -115,7 +115,12 @@ export function verifyRendererBundle(root) {
 
   for (const asset of emitted) {
     if (!/\.(?:m?js|css)$/.test(asset)) continue;
-    for (const [, name] of read(asset).matchAll(localAssetUrl)) {
+    const contents = read(asset);
+    // The renderer gets resolved routes. The release documents belong to Main
+    // and the sidecar, even when a picker imports shared adapter policy.
+    if (/grida\.co\/schemas\/ai-(?:model-facts|agents)-v2\.json/.test(contents))
+      throw new Error(`Models V2 data in renderer chunk: ${asset}`);
+    for (const [, name] of contents.matchAll(localAssetUrl)) {
       file(name);
     }
   }

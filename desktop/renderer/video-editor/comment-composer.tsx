@@ -1,92 +1,123 @@
 import { isDesktopVoiceReady } from "@grida/desktop-bridge";
-import {
-  ArrowUpIcon,
-  LoaderCircleIcon,
-  MicIcon,
-  SquareIcon,
-} from "lucide-react";
+import { ArrowUpIcon, LoaderCircleIcon } from "lucide-react";
 import { EditorSelectionIndicator } from "@/kits/agent-chat/editor-selection-indicator";
 import {
   DictationActivity,
-  DictationButton,
+  DictationToggle,
   useComposerVoice,
 } from "@/scaffolds/desktop/shared/composer-dictation-controls";
 import { ComposerVoice } from "@/scaffolds/desktop/shared/composer-voice";
 import {
   useId,
   useLayoutEffect,
+  useRef,
+  useState,
   type ComponentProps,
-  type ReactNode,
-  type Ref,
+  type FormEvent,
+  type MouseEvent,
+  type RefObject,
 } from "react";
+import type { VideoCommentDraft } from "./comments";
 
 export function VideoCommentComposer({
   className = "",
-  label,
+  draft,
   error,
   inputRef,
-  text,
-  sendDisabled = true,
-  draftSignal,
-  onTextChange,
+  initialText,
+  onSent,
   ...form
-}: Pick<ComponentProps<"form">, "className" | "hidden" | "onSubmit"> & {
-  label?: ReactNode;
+}: Pick<ComponentProps<"form">, "className" | "hidden"> & {
+  draft?: VideoCommentDraft;
   error?: string;
-  inputRef?: Ref<HTMLTextAreaElement>;
-  text?: string;
-  sendDisabled?: boolean;
-  draftSignal?: AbortSignal;
-  onTextChange?(value: string): void;
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
+  initialText?: string;
+  onSent?(): void;
 }) {
   const labelId = useId();
+  const localInput = useRef<HTMLTextAreaElement>(null);
+  const field = inputRef ?? localInput;
+  const [refusal, setRefusal] = useState<string>();
   const { voice, state: voiceState } = useComposerVoice(
-    sendDisabled ? undefined : ComposerVoice.desktopHost
+    draft ? ComposerVoice.desktopHost : undefined
   );
   const voiceReady =
-    !sendDisabled &&
-    voiceState.supported &&
-    isDesktopVoiceReady(voiceState.settings);
-  const transcribing = voiceState.state.phase === "finishing";
+    draft && voiceState.supported && isDesktopVoiceReady(voiceState.settings);
+  const { sendPending, state } = voiceState;
+  const canStop = state.phase === "starting" || state.phase === "recording";
+  const sendDisabled = !draft || state.phase === "starting";
 
   useLayoutEffect(() => {
-    if (sendDisabled || draftSignal?.aborted) return;
-    draftSignal?.addEventListener("abort", voice.cancel, { once: true });
+    setRefusal(undefined);
+    if (!draft || draft.signal?.aborted) return;
+    draft.signal?.addEventListener("abort", voice.cancel, { once: true });
     return () => {
-      draftSignal?.removeEventListener("abort", voice.cancel);
+      draft.signal?.removeEventListener("abort", voice.cancel);
       voice.cancel();
     };
-  }, [draftSignal, sendDisabled, voice]);
+  }, [draft, voice]);
 
-  function toggleDictation(button: HTMLButtonElement) {
-    if (transcribing) return;
-    if (voiceState.active) {
-      voice.stop();
-      return;
-    }
-    const input = button.form?.elements.namedItem("comment");
-    if (!(input instanceof HTMLTextAreaElement) || draftSignal?.aborted) return;
+  function startDictation(event: MouseEvent<HTMLButtonElement>) {
+    const button = event.currentTarget;
+    const input = field.current;
+    if (!input || draft?.signal?.aborted) return;
+    if (event.detail > 0) input.focus({ preventScroll: true });
     void voice.start(false, (transcript) => {
-      if (!input.isConnected || draftSignal?.aborted) return false;
+      if (!input.isConnected || draft?.signal?.aborted) return false;
       const separator = input.value && !/\s$/.test(input.value) ? " " : "";
       const value = input.value + separator + transcript;
       if (value.length > input.maxLength) return false;
-      if (onTextChange) onTextChange(value);
-      else input.value = value;
+      input.value = value;
       if (document.activeElement === button)
         input.focus({ preventScroll: true });
       return true;
     });
   }
 
+  function requestSend(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const input = field.current;
+    const current = voice.getSnapshot();
+    if (
+      !draft ||
+      draft.signal?.aborted ||
+      !input ||
+      current.sendPending ||
+      current.state.phase === "starting"
+    )
+      return;
+    const submit = draft.prepareSend();
+    const send = () => {
+      if (!input.isConnected || draft.signal?.aborted) return;
+      const message = submit(input.value.trim());
+      if (message === undefined) onSent?.();
+      else setRefusal(message);
+    };
+    if (!current.active) return send();
+    input.focus({ preventScroll: true });
+    voice.stopAndSend(send);
+  }
+
   return (
     <form
       {...form}
-      onSubmitCapture={(event) => {
-        if (voiceState.active) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
+      onSubmit={requestSend}
+      data-dictating={canStop || undefined}
+      onKeyDownCapture={(event) => {
+        if (
+          event.key !== "Escape" ||
+          (!canStop && !event.repeat) ||
+          event.nativeEvent.isComposing ||
+          event.nativeEvent.keyCode === 229 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.shiftKey
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) voice.stop();
       }}
       className={`w-72 max-w-full ${className}`}
       data-role="comment-composer"
@@ -98,14 +129,14 @@ export function VideoCommentComposer({
           <EditorSelectionIndicator
             label={
               <span id={labelId} data-role="comment-target">
-                {label}
+                {draft?.label ?? "Media"}
               </span>
             }
           />
         </div>
         <div className="flex items-end gap-1 pl-2">
           <textarea
-            ref={inputRef}
+            ref={field}
             name="comment"
             data-role="comment-text"
             aria-label="Comment"
@@ -114,16 +145,14 @@ export function VideoCommentComposer({
             rows={1}
             maxLength={4000}
             placeholder="Add an optional comment…"
-            value={text}
-            onChange={
-              onTextChange && ((event) => onTextChange(event.target.value))
-            }
+            defaultValue={initialText}
             onKeyDown={(event) => {
               if (
                 event.defaultPrevented ||
                 event.key !== "Enter" ||
                 event.shiftKey ||
-                event.nativeEvent.isComposing
+                event.nativeEvent.isComposing ||
+                event.nativeEvent.keyCode === 229
               )
                 return;
               event.preventDefault();
@@ -132,52 +161,46 @@ export function VideoCommentComposer({
                 !event.repeat &&
                 !input.readOnly &&
                 !sendDisabled &&
-                !voiceState.active
+                !sendPending
               )
                 input.form?.requestSubmit();
             }}
           />
           {voiceReady && (
-            <DictationButton
-              label={
-                transcribing
-                  ? "Transcribing…"
-                  : voiceState.active
-                    ? "Stop dictation"
-                    : "Dictate"
-              }
-              aria-disabled={transcribing || undefined}
-              className="aria-disabled:opacity-50"
-              onClick={(event) => toggleDictation(event.currentTarget)}
-            >
-              {transcribing ? (
-                <LoaderCircleIcon
-                  aria-hidden="true"
-                  className="size-4 animate-spin motion-reduce:animate-none"
-                />
-              ) : voiceState.active ? (
-                <SquareIcon
-                  aria-hidden="true"
-                  className="size-3 fill-current"
-                />
-              ) : (
-                <MicIcon aria-hidden="true" className="size-4" />
-              )}
-            </DictationButton>
+            <DictationToggle
+              state={voiceState}
+              onStop={voice.stop}
+              onStart={startDictation}
+            />
           )}
           <button
             type="submit"
             data-role="comment-open-chat"
-            aria-label="Send to Chat"
-            title="Send to Chat (Enter)"
-            className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
-            disabled={sendDisabled || voiceState.active}
+            aria-label={sendPending ? "Sending…" : "Send to Chat"}
+            aria-busy={sendPending}
+            aria-disabled={sendPending || undefined}
+            title={sendPending ? "Sending…" : "Send to Chat (Enter)"}
+            className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full bg-primary text-primary-foreground outline-none transition-colors hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-50"
+            disabled={sendDisabled}
           >
-            <ArrowUpIcon aria-hidden="true" className="size-4" />
+            {sendPending ? (
+              <LoaderCircleIcon
+                aria-hidden="true"
+                className="size-4 animate-spin motion-reduce:animate-none"
+              />
+            ) : (
+              <ArrowUpIcon aria-hidden="true" className="size-4" />
+            )}
           </button>
         </div>
         {voiceState.active && (
-          <DictationActivity state={voiceState.state} cancel={voice.cancel} />
+          <DictationActivity
+            state={state}
+            cancel={() => {
+              voice.cancel();
+              field.current?.focus({ preventScroll: true });
+            }}
+          />
         )}
         {voiceState.notice && (
           <p role="status" className="px-2 pb-1 text-xs text-muted-foreground">
@@ -190,7 +213,7 @@ export function VideoCommentComposer({
         role="status"
         className="mt-1.5 rounded-lg border border-border bg-popover px-3 py-1.5 text-xs text-destructive shadow-md empty:hidden"
       >
-        {error}
+        {refusal ?? error}
       </p>
     </form>
   );

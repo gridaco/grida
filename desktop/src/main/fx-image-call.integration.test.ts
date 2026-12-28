@@ -1,11 +1,14 @@
 // GRIDA-SEC-004 / GRIDA-SEC-014 — native media wiring with synthetic provider traffic.
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
+import { ImageClient } from "@grida/ai";
 import { createMediaDaemon } from "@grida/ai-host/media-server";
+import { ModelCatalogueStore } from "@grida/ai-host/model-catalogue";
 import { MediaTransport } from "@grida/ai-host/media-transport";
 import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import { AuthStore, MediaStore, SecretsStore } from "@grida/daemon/server";
@@ -114,20 +117,30 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
           openrouter ? { data: [{ b64_json: png }] } : { images: [png] }
         );
       });
-      const fx = await FxByokImage.open({
-        resourcesPath: fxResources,
-        directory,
-        providerHome: credentialHome,
-        network: async () => ({
-          prepare: (target, headers) => (bytes) =>
-            upstream(target, headers, bytes),
-        }),
+      const catalogue = new ModelCatalogueStore({
+        directory: modelCatalogue,
+        offline: true,
       });
+      const openPanel = () =>
+        FxByokImage.open({
+          resourcesPath: fxResources,
+          directory,
+          providerHome: credentialHome,
+          catalogue: () => catalogue.view(),
+          network: async () => ({
+            prepare: (target, headers) => (bytes) =>
+              upstream(target, headers, bytes),
+          }),
+        });
+      let fx = await openPanel();
       expect(fx).toBeDefined();
-      const execute = vi.fn<FxImageCall["generate"]>(fx!.generate.bind(fx));
+      const execute = vi.fn<FxImageCall["generate"]>((request) =>
+        fx!.generate(request)
+      );
       const execution = {
         generate: execute,
-        allowsFallback: fx!.allowsFallback.bind(fx),
+        allowsFallback: (id: string, signal: AbortSignal) =>
+          fx!.allowsFallback(id, signal),
       };
       const legacy = vi.fn<(url: string) => Promise<Response>>(
         async (url) =>
@@ -147,19 +160,21 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
       const bootstrap = sidecar.waitForBootstrap();
       await host.bootstrap(password, 12345);
       expect(await bootstrap).toMatchObject({ retainedImages: true });
-      daemon = createMediaDaemon({
-        password,
-        user_data_path: path.join(root, "agent"),
-        provider_home: credentialHome,
-        media_root: mediaRoot,
-        model_catalogue: modelCatalogue,
-        http_access: {
-          allowed_origins: [origin],
-          allowed_referer_paths: ["/desktop"],
-        },
-        provider_http: sidecar.providerHttp,
-        retained_image_execution: sidecar.retainedImageExecution,
-      });
+      const openDaemon = () =>
+        createMediaDaemon({
+          password,
+          user_data_path: path.join(root, "agent"),
+          provider_home: credentialHome,
+          media_root: mediaRoot,
+          model_catalogue: modelCatalogue,
+          http_access: {
+            allowed_origins: [origin],
+            allowed_referer_paths: ["/desktop"],
+          },
+          provider_http: sidecar.providerHttp,
+          retained_image_execution: sidecar.retainedImageExecution,
+        });
+      daemon = openDaemon();
       const media = new MediaStore(mediaRoot);
       await daemon.start({ listen: false });
       const secrets = new SecretsStore(new AuthStore(root), credentialHome);
@@ -201,6 +216,81 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
       } finally {
         saving.mockRestore();
       }
+      const panelRequest = execute.mock.calls[0][0];
+      expect(panelRequest).toMatchObject({
+        operationId: panelOperation,
+        provider: "openrouter",
+        modelId: panelModel,
+        bindingId: panelModel,
+        quality: "max",
+      });
+      // A previously selected provider ID must not fall through to a different
+      // mapping. A missing binding is never permission to start a fresh call.
+      for (const [bindingId, kind] of [
+        ["fixture/old-selector", "refused"],
+        [null, "uncertain"],
+      ] as const) {
+        await expect(
+          fx!.generate({
+            ...panelRequest,
+            operationId: "3".repeat(32),
+            bindingId,
+            signal: AbortSignal.timeout(2000),
+          })
+        ).resolves.toMatchObject({ kind });
+      }
+      const digest = (bytes: Uint8Array) =>
+        createHash("sha256").update(bytes).digest("hex");
+      const original = digest(
+        await fs.readFile(
+          path.join(
+            directory,
+            ".fx",
+            "host-calls",
+            panelOperation,
+            "run",
+            "outputs",
+            "image.png"
+          )
+        )
+      );
+      // Retire the binding after another call was planned, but before the
+      // SDK reaches Main's final credential and destination check.
+      const resolve = ImageClient.prototype.resolve;
+      const refresh = vi
+        .spyOn(ImageClient.prototype, "resolve")
+        .mockImplementationOnce(async function (this: ImageClient, input) {
+          const selected = await resolve.call(this, input);
+          return {
+            ...selected,
+            async generate(args) {
+              await retirePanel(modelCatalogue);
+              await catalogue.start();
+              return selected.generate(args);
+            },
+          };
+        });
+      try {
+        await expect(
+          fx!.generate({
+            ...panelRequest,
+            operationId: "4".repeat(32),
+            signal: AbortSignal.timeout(10_000),
+          })
+        ).resolves.toEqual({ kind: "refused", code: "provider_unavailable" });
+      } finally {
+        refresh.mockRestore();
+      }
+      expect(catalogue.view().visual?.image[panelModel]).toBeUndefined();
+      expect(upstream).toHaveBeenCalledOnce();
+      // Reopen the original receipt after retirement without re-admission.
+      await daemon.stop();
+      fx = await openPanel();
+      daemon = openDaemon();
+      await daemon.start({ listen: false });
+      await expect(
+        transport.images.generate(input, "1".repeat(32))
+      ).rejects.toThrow("explicit provider not available");
       const panel = await transport.images.generate(input, panelOperation);
       expect(panel.images[0]).toMatchObject({
         base64: png,
@@ -208,6 +298,11 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
       });
       const id = panel.images[0].stored_media?.id;
       expect(id).toBeDefined();
+      expect(digest((await media.read(id!)).bytes)).toBe(original);
+      expect(execute.mock.calls.at(-1)?.[0]).toMatchObject({
+        operationId: panelOperation,
+        bindingId: null,
+      });
       expect(await transport.images.generate(input, panelOperation)).toEqual(
         panel
       );
@@ -236,14 +331,14 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
       await secrets.set("openrouter", providers.openrouter.key);
       expect(upstream).toHaveBeenCalledOnce();
       expect((await media.list()).map((item) => item.id)).toEqual([id]);
-      const panelRequest = execute.mock.calls.find(
-        ([request]) => request.operationId === panelOperation
-      )?.[0];
-      expect(panelRequest).toMatchObject({
-        provider: "openrouter",
-        modelId: panelModel,
-        quality: "max",
-      });
+      await expect(
+        fx!.generate({
+          ...panelRequest,
+          operationId: "2".repeat(32),
+          signal: AbortSignal.timeout(2000),
+        })
+      ).resolves.toEqual({ kind: "refused", code: "provider_unavailable" });
+      catalogue.dispose();
       const [panelTarget, , panelBytes] = upstream.mock.calls[0];
       expect(panelTarget).toBe(providers.openrouter.imageUrl);
       expect(JSON.parse(panelBytes.toString())).toMatchObject({
@@ -266,7 +361,7 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
       ] as const) {
         await expect(
           fx!.generate({
-            ...panelRequest!,
+            ...panelRequest,
             operationId: "16b66b62d0d9411f953b6de08cd21be6",
             signal: AbortSignal.timeout(1000),
             ...input,
@@ -479,6 +574,33 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
   },
   45_000
 );
+
+async function retirePanel(directory: string) {
+  const version = bundledModelCatalogue().version.replace(/\d+$/, (n) =>
+    String(Number(n) + 1)
+  );
+  const models = JSON.stringify({
+    $schema: "https://grida.co/schemas/ai-model-facts-v2.json",
+    "text.catalog": {},
+  });
+  const agents = JSON.stringify({
+    $schema: "https://grida.co/schemas/ai-agents-v2.json",
+    agents: {},
+  });
+  const file = (value: string) => ({
+    bytes: Buffer.byteLength(value),
+    sha256: createHash("sha256").update(value).digest("hex"),
+  });
+  const manifest = JSON.stringify({
+    schema_version: 2,
+    version: "v" + version,
+    files: { "models.json": file(models), "agents.json": file(agents) },
+  });
+  await fs.writeFile(
+    path.join(directory, "catalogue-v2.json"),
+    JSON.stringify({ version, manifest, models, agents })
+  );
+}
 
 async function stagePublishedFx(programs: string) {
   const manifest = createRequire(import.meta.url).resolve(

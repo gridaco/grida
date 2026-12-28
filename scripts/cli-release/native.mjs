@@ -16,6 +16,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
+import {
+  readReleaseRecord,
+  validateReleaseRecord,
+} from "../ai-catalogue/release.mjs";
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -35,6 +39,16 @@ const integrityOf = (bytes) =>
 /** Grida FX, the one dependency: `grida fx` runs the version grida pins. */
 export const FX = "@grida/fx";
 const LIFECYCLE = ["preinstall", "install", "postinstall", "prepare"];
+
+function checkModels(record) {
+  validateReleaseRecord(record);
+  if (process.env.GRIDA_MODELS_RELEASE !== undefined)
+    assert.deepEqual(
+      record,
+      JSON.parse(process.env.GRIDA_MODELS_RELEASE),
+      "Unexpected Models release"
+    );
+}
 
 /** The exact @grida/fx version a source manifest pins; nothing else may be a dependency. */
 export function fxVersion(sourceManifest) {
@@ -382,6 +396,8 @@ async function fetchDependencies(version, directory, scratch) {
  * them instead of the registry (test fixtures only: publication refuses them).
  */
 export async function prepareNative({ artifacts, out, fxArchives }) {
+  const models = readReleaseRecord();
+  checkModels(models);
   assert(
     path.isAbsolute(artifacts) && path.isAbsolute(out),
     "Use absolute artifact/output directories"
@@ -448,6 +464,23 @@ export async function prepareNative({ artifacts, out, fxArchives }) {
       );
       const bytes = await readFile(binary);
       binaryHeader(bytes, platform);
+      const metadata = JSON.parse(
+        await readFile(
+          path.join(artifacts, platform.target, "artifact.json"),
+          "utf8"
+        )
+      );
+      const digest = sha256(bytes);
+      assert.deepEqual(
+        metadata.models,
+        models,
+        `Mismatched Models release for ${platform.target}`
+      );
+      assert.equal(
+        metadata.binary_sha256,
+        digest,
+        "Native artifact digest mismatch"
+      );
       const filename = bundledBinaryPath(platform);
       await mkdir(path.dirname(path.join(main, filename)), { recursive: true });
       await copyFile(binary, path.join(main, filename));
@@ -456,13 +489,14 @@ export async function prepareNative({ artifacts, out, fxArchives }) {
         platform: platform.id,
         target: platform.target,
         path: filename,
-        binary_sha256: sha256(bytes),
+        binary_sha256: digest,
         binary_bytes: bytes.length,
       });
     }
     const record = await pack(main, archives, scratch, manifest);
     const report = {
       format: 2,
+      models,
       name: manifest.name,
       version: manifest.version,
       package: record,
@@ -496,6 +530,7 @@ export async function verifyNative(out) {
     await readFile(path.join(out, "native-candidate.json"), "utf8")
   );
   assert.equal(report.format, 2);
+  checkModels(report.models);
   const manifest = packageManifest(
     JSON.parse(await readFile(path.join(source, "package.json"), "utf8"))
   );

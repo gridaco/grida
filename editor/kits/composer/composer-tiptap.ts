@@ -21,6 +21,7 @@ import {
   type ResolvedPos,
   type Schema,
 } from "@tiptap/pm/model";
+import { closeHistory } from "@tiptap/pm/history";
 import { TextSelection, type EditorState } from "@tiptap/pm/state";
 import type { Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -575,7 +576,7 @@ export namespace ComposerTiptap {
     moveTriggerIndex: (delta: number) => void;
     submit: () => void;
     suggestion?: { text: string; take(text: string): boolean };
-    onCommandSelect?: (command: ComposerCommand) => boolean;
+    onCommandSelect?: (command: ComposerCommand) => boolean | "retain";
   }): boolean {
     if (isComposing(input.event) || input.editor?.view.composing) {
       return false;
@@ -585,6 +586,10 @@ export namespace ComposerTiptap {
     const triggerItemsCount = trigger?.items.length ?? 0;
 
     const { editor, event, suggestion } = input;
+    if (event.key === "Enter" && event.repeat && !event.shiftKey) {
+      event.preventDefault();
+      return true;
+    }
     if (
       event.key === "Tab" &&
       !event.shiftKey &&
@@ -638,8 +643,7 @@ export namespace ComposerTiptap {
       if (
         !event.shiftKey &&
         (event.key === "Enter" ||
-          ((trigger.kind === "skill" || trigger.kind === "mention") &&
-            event.key === "Tab" &&
+          (event.key === "Tab" &&
             !event.altKey &&
             !event.ctrlKey &&
             !event.metaKey))
@@ -693,7 +697,7 @@ export namespace ComposerTiptap {
     editor: Editor,
     core: ComposerCore,
     index: number,
-    onCommandSelect?: (command: ComposerCommand) => boolean
+    onCommandSelect?: (command: ComposerCommand) => boolean | "retain"
   ): boolean {
     if (editor.isDestroyed || selecting.has(editor)) return false;
     const trigger = core.getSnapshot().trigger;
@@ -704,7 +708,13 @@ export namespace ComposerTiptap {
     try {
       if (trigger.kind === "command") {
         const command = item as ComposerCommand;
-        if (onCommandSelect?.({ ...command }) === true) {
+        const selection = onCommandSelect?.({ ...command });
+        if (selection === "retain") {
+          core.dismissTrigger();
+          editor.commands.focus();
+          return true;
+        }
+        if (selection === true) {
           editor.chain().focus().deleteRange(trigger.range).run();
         } else {
           insertCommand(editor, trigger.range, command);
@@ -843,10 +853,19 @@ export namespace ComposerTiptap {
     mention: ComposerMention,
     sigil: "@" | "$"
   ): void {
+    // Replacing a query is a separate undo step from typing it. Reuse
+    // the existing separator when completing in the middle of a sentence.
+    const separator = editor.state.doc
+      .resolve(range.to)
+      .nodeAfter?.text?.startsWith(" ");
     editor
       .chain()
       .focus()
-      .deleteRange(range)
+      .command(({ tr }) => {
+        closeHistory(tr);
+        return true;
+      })
+      .deleteRange(separator ? { ...range, to: range.to + 1 } : range)
       .insertContent([
         {
           type: "composerMention",

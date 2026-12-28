@@ -4,6 +4,10 @@ Conversational product policy over `agent-kit-runtime`. The master selects model
 input, tools, bounded continuation, and a persistent completion account. Providers,
 execution authority and tool implementations are supplied by its host.
 
+Composer predictions keep the selected model on local connections.
+Hosted predictions read the economy tier (`tiers.nano`) directly from
+[Grida presets](../../data/ai/presets.json), subject to the connection’s offer.
+
 Continuation records retain the prepared request before execution. Publishing
 conversation history and the next continuation is atomic, so restart can reuse
 recorded operations without repeating their effects. Runtime and storage retain

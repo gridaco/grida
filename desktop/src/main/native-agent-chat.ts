@@ -1,4 +1,5 @@
 // GRIDA-SEC-004 — attached native chat controls owned by Electron main.
+import { ChatLifecycle } from "./chat-lifecycle";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -284,7 +285,7 @@ export type NativeAgentChatLaunch = Omit<
   cwd: string;
   /** Main-owned private roots for image custody when no workspace is mounted. */
   protectedPaths?: readonly string[];
-  onLifecycle?: (event: NativeChatLifecycle, current: () => boolean) => void;
+  onLifecycle?: ChatLifecycle.Observer<NativeChatLifecycle>;
   onChatRoute?: (
     source: NativeAgentChat,
     request: NativeChatRoutes.Request,
@@ -292,34 +293,8 @@ export type NativeAgentChatLaunch = Omit<
   ) => Promise<NativeChatRoutes.Reply>;
 };
 
-export type NativeChatCompletionPreview = Readonly<{
-  title: string | null;
-  text: string | null;
-}>;
-
-export type NativeChatLifecycle = Readonly<
-  { sessionId: string; turnId: string } & (
-    | {
-        kind: "settled";
-        session: NativeChatSession;
-        status: NativeChatTurnSummary["status"];
-        readPreview?: () => Promise<NativeChatCompletionPreview>;
-      }
-    | {
-        kind: "automatic_compaction_settled";
-        status: NativeChatTurnSummary["status"];
-      }
-    | { kind: "approval_required"; waitId: string }
-    | {
-        kind: "question_asked";
-        waitId: string;
-        session: NativeChatSession;
-        side: boolean;
-        title: string | null;
-        question: string;
-      }
-  )
->;
+export type NativeChatCompletionPreview = ChatLifecycle.Preview;
+export type NativeChatLifecycle = ChatLifecycle.Event<NativeChatSession>;
 
 export type NativeChatSession = Readonly<{
   id: string;
@@ -3864,6 +3839,7 @@ export class NativeAgentChat {
         ) {
           orderedCapture = capture;
           captureTranscriptUpdate(capture, update, metadata, attribution, {
+            cwd: this.cwd,
             order: this.process.acceptsActivityOrder,
             displayParts: this.process.acceptsMessageContext,
             previews: this.previewProjection(sessionId),
@@ -4059,8 +4035,13 @@ export class NativeAgentChat {
           : { kind, sessionId, turnId, status };
     } else return;
     const detail = "status" in event ? event.status : event.waitId;
-    if (this.rememberLifecycle([sessionId, turnId, kind, detail]))
-      this.onLifecycle?.(event, () => this.ownsSession(session));
+    if (
+      this.onLifecycle &&
+      this.rememberLifecycle([sessionId, turnId, kind, detail])
+    )
+      ChatLifecycle.publish(this.onLifecycle, event, () =>
+        this.ownsSession(session)
+      );
   }
 
   private rememberLifecycle(identity: unknown): boolean {
@@ -4127,7 +4108,9 @@ export class NativeAgentChat {
     );
     const question =
       "questions" in prompt ? prompt.questions[0].question : prompt.question;
-    this.onLifecycle?.(
+    if (!this.onLifecycle) return;
+    ChatLifecycle.publish(
+      this.onLifecycle,
       {
         kind: "question_asked",
         sessionId,
@@ -4315,6 +4298,7 @@ export class TranscriptOutline {
 /** Decode a bounded display page from the providerless, request-correlated replay. */
 export class RetainedTranscriptReplay {
   readonly requestId = randomUUID();
+  private cwd?: string;
   private readonly capture: TranscriptCapture = {
     messages: new Map(),
     bytes: 0,
@@ -4343,11 +4327,12 @@ export class RetainedTranscriptReplay {
       object(notification.update),
       metadata,
       object(metadata[TRANSCRIPT_WINDOW]),
-      { order: false, displayParts: false }
+      { order: false, displayParts: false, cwd: this.cwd }
     );
   }
 
   request(cwd: string, before?: string) {
+    this.cwd = cwd;
     return {
       cwd,
       sessionId: this.sessionId,
@@ -4406,6 +4391,7 @@ function captureTranscriptUpdate(
   metadata: Record<string, unknown> | undefined,
   attribution: Record<string, unknown> | undefined,
   options: {
+    cwd?: string;
     order: boolean;
     displayParts: boolean;
     previews?: PreviewProjection;
@@ -4458,7 +4444,7 @@ function captureTranscriptUpdate(
   }
   if (content.type === "resource_link" && role === "user") {
     const messageId = identity(update.messageId);
-    const entry = attachment(content);
+    const entry = attachment(content, options.cwd);
     const order = NativeActivityOrder.notification(
       metadata,
       attribution,
@@ -4675,8 +4661,10 @@ function captureAttachment(
   delete kept.activityOrder;
   delete kept.activityOrderIncomplete;
   const recorded = previous?.attachments ?? [];
-  // A reference's poster frame counts toward the transcript like text.
-  capture.bytes += entry.preview?.poster?.length ?? 0;
+  // A reference's display metadata counts toward the transcript like text.
+  capture.bytes +=
+    (entry.preview?.poster?.length ?? 0) +
+    Buffer.byteLength(entry.workspacePath ?? "");
   if (
     capture.bytes > MAX_TRANSCRIPT_BYTES ||
     recorded.length >= MAX_MESSAGE_ATTACHMENTS ||
@@ -4700,7 +4688,8 @@ function captureAttachment(
 
 /** Validate one attachment link. Its URI names a host-held asset and is not kept. */
 function attachment(
-  content: Record<string, unknown>
+  content: Record<string, unknown>,
+  cwd?: string
 ): NativeChatMessageAttachment {
   const { name, mimeType, size, _meta } = content;
   if (
@@ -4716,8 +4705,13 @@ function attachment(
   // A reference's preview is shown again after reopening; a malformed one is
   // dropped rather than failing the transcript.
   const preview = NativeFileReference.replayedPreview(_meta);
+  const workspacePath =
+    cwd && typeof mimeType === "string" && /^(?:audio|video)\//.test(mimeType)
+      ? NativeFileReference.replayedMediaPath(cwd, name, content.uri, _meta)
+      : undefined;
   return Object.freeze({
     name,
+    ...(workspacePath && { workspacePath }),
     ...(typeof mimeType === "string" && { mimeType }),
     ...(size !== undefined && size !== null && { size: revision(size) }),
     ...(preview && { preview }),

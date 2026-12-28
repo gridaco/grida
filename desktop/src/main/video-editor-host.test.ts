@@ -15,6 +15,7 @@ import {
   VIDEO_PROJECT_PARAM,
   VIDEO_PROJECT_READY,
 } from "../bridge/video-comment";
+import { openAcpVideoProject } from "../../scripts/acp-video-project";
 import { RecentTarget } from "./recent-target";
 import { VideoEditorHost } from "./video-editor-host";
 
@@ -285,4 +286,69 @@ it("withholds export when the Nothing runtime cannot encode MP4", async () => {
     "doesn’t support MP4 export"
   );
   expect(viewer.startExport).not.toHaveBeenCalled();
+});
+
+async function localFolder(root: string) {
+  const target = await select(root);
+  const id = createHash("sha256").update(root).digest("hex").slice(0, 16);
+  return {
+    workspace: {
+      id,
+      root,
+      name: path.basename(root),
+      opened_at: 1,
+      pinned: false,
+    },
+    grant: { root, identity: target.identity, workspaceId: id, protected: [] },
+  };
+}
+
+it("binds the local agent to the same film as the viewer across a reload and revokes it on folder change", async () => {
+  const { host, window, activate, ready } = fixture();
+  const { workspace, grant } = await localFolder(film);
+  const opened = await openAcpVideoProject(host, window, workspace, grant);
+  if (!opened) throw new Error("Expected a video project");
+  const { projectId, entry } = opened.film;
+  const href = `/desktop/workspace?video=1&project=${projectId}&id=${workspace.id}`;
+  expect(opened.url).toBe("grida-app://desktop" + href);
+  expect(entry).toBe("composition.timeline");
+  for (let i = 0; i < 2; i++) {
+    await expect(activate(href)).resolves.toMatchObject({
+      workspace,
+      projectId,
+      projectRoot: film,
+      chatProjectEntry: entry,
+      chatOpen: true,
+      exportAvailable: true,
+    });
+    await ready(projectId);
+  }
+  expect(native.bindViewer).toHaveBeenCalledTimes(2);
+  host.close();
+  await expect(activate(href)).rejects.toThrow("request denied");
+  const next = await openAcpVideoProject(host, window, workspace, grant);
+  expect(next?.film.projectId).toBeTruthy();
+  expect(next?.film.projectId).not.toBe(projectId);
+});
+
+it("keeps a plain folder in the workbench and rejects a replaced film or mismatched grant", async () => {
+  const { host, window } = fixture();
+  const plain = await localFolder(profile);
+  const openPlain = () =>
+    openAcpVideoProject(host, window, plain.workspace, plain.grant);
+  await expect(openPlain()).resolves.toBeUndefined();
+  await fs.symlink(timeline, path.join(profile, "composition.timeline"));
+  await expect(openPlain()).resolves.toBeUndefined();
+
+  const { workspace, grant } = await localFolder(film);
+  await expect(
+    openAcpVideoProject(host, window, workspace, plain.grant)
+  ).rejects.toThrow("workspace changed");
+  await fs.rename(film, film + "-original");
+  await fs.mkdir(film);
+  await fs.writeFile(timeline, "another timeline");
+  await expect(
+    openAcpVideoProject(host, window, workspace, grant)
+  ).rejects.toThrow("project changed");
+  expect(native.bindViewer).not.toHaveBeenCalled();
 });

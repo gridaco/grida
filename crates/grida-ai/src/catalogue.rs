@@ -3,6 +3,7 @@
 use crate::{Failure, Result, input};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+mod installed;
 
 #[derive(Default, Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -53,8 +54,7 @@ pub struct Catalog {
 impl Catalog {
     pub fn bundled() -> Self {
         Self {
-            operations: serde_json::from_str(include_str!("../data/operations.json"))
-                .expect("validated bundled operation contracts"),
+            operations: installed::operations(),
         }
     }
     /// Restore the public operation contract captured by a standalone Gateway

@@ -465,7 +465,7 @@ describe("models.image.supportsTransparentBackground", () => {
 
   it("declares only verified native transparency and provider exposure", () => {
     // Published fal schemas expose transparent backgrounds for GPT Image 2
-    // and both 2.5 variants. The pinned public Models release includes
+    // and both 2.5 variants. The bundled Models release includes
     // OpenRouter transparency for 2.5. Vercel AI Gateway publishes
     // support for 2.5 but not GPT Image 2 (verified 2026-09-09 KST).
     for (const id of [

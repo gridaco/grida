@@ -1,3 +1,4 @@
+// GRIDA-SEC-016 — browser mounts belong to the current workspace document.
 import { DesktopBrowser, WebPreview } from "@grida/desktop-bridge";
 import { Browser } from "@/lib/desktop/browser";
 import { BrowserPageControls } from "@/lib/desktop/browser-page-controls";
@@ -279,7 +280,7 @@ export class WorkspaceBrowserTabs {
       if (!entry.page) void this.ensurePage(entry.id);
   }
 
-  stop(): void {
+  stop({ leavingDocument = false } = {}): void {
     this.epoch++;
     this.previews.clear();
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
@@ -298,7 +299,7 @@ export class WorkspaceBrowserTabs {
     this.faviconReads.clear();
     for (const controls of this.pageControls.values()) controls.dispose();
     this.pageControls.clear();
-    if (bridge && attachmentId)
+    if (!leavingDocument && bridge && attachmentId)
       void bridge.detach(attachmentId).catch(() => {});
   }
 

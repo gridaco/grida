@@ -220,8 +220,10 @@ export default function VideoWorkspace({
                       projectEntry={state.chatProjectEntry}
                       bridge={bridge}
                       onReady={setReadyProject}
-                      submitComment={
-                        canComment ? host.trySubmitComment : undefined
+                      captureSubmit={
+                        canComment
+                          ? host.commentSubmission.captureSubmit
+                          : undefined
                       }
                     />
                   </Suspense>

@@ -17,7 +17,7 @@ covered_by:
 
 ## Behavior
 
-The whole native agent chat pane — header, transcript and composer — accepts
+The whole workspace chat pane — header, transcript and composer — accepts
 a file or folder dragged from the operating system. While such a drag is over
 the pane, a neutral dashed overlay labelled "Drop to attach" covers it; moving
 across the transcript, header or composer does not make it flicker. The
@@ -26,8 +26,8 @@ cancelled with Escape, and when the window loses focus.
 
 A drop anywhere in the pane takes the same intake as a drop on the composer
 text. Files and folders from the open project appear inline in the draft.
-External files and folders follow the usual attachment checks and appear in the
-attachment strip. A drop on the composer text is handled once. Text drags and
+In Grida, external files and folders follow the usual attachment checks and
+appear in the attachment strip. Claude and Codex use project references. A drop on the composer text is handled once. Text drags and
 transcript image drags keep their existing behavior.
 
 ## Steps
@@ -70,6 +70,13 @@ transcript image drags keep their existing behavior.
       dropping anywhere stages one attachment and starts no work. Dropping
       directly on the editor is also handled once. Leaving, cancelling or
       blurring clears the overlay. Internal gallery-image drags show no overlay.
+
+13. In the Desktop development preview repeat the project drop with **Claude**
+    and **Codex**. Switch chats while a folder lookup is pending.
+    - Expected: one reference for a completed drop, no change to a different
+      draft and no automatic send. Dropping an external file or dropping
+      from the OS into a local pop-out points to **Files** or `@`. Confirm
+      the picker works in the pop-out.
 
 ## Verification
 

@@ -78,6 +78,10 @@ node scripts/cli-contracts/catalogue-media.mjs --check
 node scripts/cli-contracts/catalogue-inputs.mjs --check
 node scripts/cli-contracts/catalogue-errors.mjs --check
 
+# Include the ordered native inventory, using Cargo's current conformance driver.
+cargo build -p grida-cli --locked --features conformance --bin grida-conformance
+node scripts/cli-contracts/catalogue-media.mjs --check --native "${CARGO_TARGET_DIR:-target}/debug/grida-conformance"
+
 cargo test --workspace --all-features --locked
 node --test scripts/cli-contracts/auth-process.test.mjs
 node scripts/cli-contracts/installed.mjs
@@ -120,9 +124,12 @@ Its explicit test DTO keeps internal Rust enums independent of golden JSON and
 supports validation without dispatching commands or acquiring authority.
 
 `checks.mjs` runs ordinary Cargo/Node commands for the shared and installed
-contracts. The three `catalogue-*` commands verify the continuing TS/web consumers
-against the provider fixtures. `catalogue-vectors.mjs` derives the expected
-operation set from the current advertised SDK descriptors. Each operation needs
+contracts. The three catalogue checks use `MediaOperations` with the explicit
+installed V1 snapshot. The full gate passes the freshly built conformance
+driver to `catalogue-media.mjs`. Its `--operations` output comes directly from
+Rust's `Catalog::bundled()`. The check compares every descriptor in order,
+including rigging, provider bindings, input schemas and output contracts.
+The shared provider fixtures also cover each installed operation. Each needs
 a successful wire/result exchange, accepted and rejected inputs, a transport
 failure, provider refusal and cancellation controls. Missing or duplicate
 operations fail. Rust replays the same fixtures without contacting providers.

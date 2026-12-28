@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -12,12 +13,14 @@ import {
 import { ImageIcon } from "lucide-react";
 import { NATIVE_CHAT_GENERATED_VIDEO_MAX_BYTES } from "@grida/desktop-bridge";
 import { FullscreenImagePreview } from "@/kits/image-preview";
+import { VideoPlayer } from "@/kits/video-player";
 
 type Media = "image" | "video";
 
 /** A retained raster display capability, independent from paths and model input. */
 export namespace AttachmentImagePreview {
   export type Loader = (previewId: string) => Promise<Blob>;
+  export type ReadImage = (digest: string) => Promise<Uint8Array>;
   type Snapshot = Readonly<{
     source: string | null;
     status: "idle" | "loading" | "ready" | "unavailable";
@@ -105,17 +108,8 @@ export namespace AttachmentImagePreview {
           return this.loader(this.previewId);
         })
         .then(async (blob) => {
-          if (
-            !(blob instanceof Blob) ||
-            blob.size < 12 ||
-            blob.size > this.maxBytes
-          )
-            throw new Error("attachment_preview_unavailable");
-          const header = new Uint8Array(await blob.slice(0, 24).arrayBuffer());
-          if (
-            !isPreviewHeader(this.media, blob.type, header) ||
-            this.connection !== connection
-          )
+          await verify(blob, this.media, this.maxBytes);
+          if (this.connection !== connection)
             throw new Error("attachment_preview_unavailable");
           const source = this.display.create(blob);
           this.blob = blob;
@@ -148,6 +142,77 @@ export namespace AttachmentImagePreview {
     }
   }
 
+  async function verify(blob: Blob, media: Media, maxBytes: number) {
+    if (
+      !(blob instanceof Blob) ||
+      blob.size < 12 ||
+      blob.size > maxBytes ||
+      !isPreviewHeader(
+        media,
+        blob.type,
+        new Uint8Array(await blob.slice(0, 24).arrayBuffer())
+      )
+    )
+      throw new Error("attachment_preview_unavailable");
+    return blob;
+  }
+
+  const retainedLimit = 6 * 1024 * 1024;
+
+  /** A chat's retained image has the same reader in a tool result and a reply. */
+  export function Retained({
+    digest,
+    mime,
+    name,
+    readImage,
+    linked = false,
+    trigger,
+  }: {
+    digest: string;
+    mime: string;
+    name: string;
+    readImage?: ReadImage;
+    linked?: boolean;
+    trigger?: ComponentProps<typeof FullscreenImagePreview>["trigger"];
+  }) {
+    const load = useCallback(
+      async (id: string) => {
+        if (!readImage) throw Error("Image unavailable");
+        return new Blob([new Uint8Array(await readImage(id))], { type: mime });
+      },
+      [mime, readImage]
+    );
+    const loadOriginal = useCallback(
+      async () => verify(await load(digest), "image", retainedLimit),
+      [load, digest]
+    );
+    if (trigger)
+      return (
+        <FullscreenImagePreview
+          loadImage={loadOriginal}
+          alt={name}
+          title={`Preview ${name}`}
+          downloadName={name}
+          trigger={trigger}
+        />
+      );
+    return linked ? (
+      <Inline
+        previewId={digest}
+        loader={load}
+        fallback={name}
+        className="inline-block max-w-52"
+      />
+    ) : (
+      <View
+        previewId={digest}
+        loader={load}
+        name={name}
+        maxBytes={retainedLimit}
+      />
+    );
+  }
+
   export function View({
     previewId,
     loader,
@@ -161,13 +226,13 @@ export namespace AttachmentImagePreview {
     maxBytes?: number;
     disclosure?: ComponentProps<typeof FullscreenImagePreview>["disclosure"];
   }) {
-    const { preview, state, target } = usePreview<HTMLDivElement>(
+    const { preview, state, target } = usePreview<HTMLSpanElement>(
       previewId,
       loader,
       maxBytes
     );
     return (
-      <div ref={target}>
+      <span ref={target} className="block">
         <FullscreenImagePreview
           loadImage={preview.load}
           alt={name}
@@ -202,7 +267,7 @@ export namespace AttachmentImagePreview {
             </span>
           )}
         </FullscreenImagePreview>
-      </div>
+      </span>
     );
   }
 
@@ -303,7 +368,7 @@ export namespace AttachmentImagePreview {
   }
 }
 
-/** A retained video with the browser's playback controls. */
+/** Play only the verified media returned for this retained result. */
 export function GeneratedVideoPreview({
   previewId,
   loader,
@@ -320,12 +385,9 @@ export function GeneratedVideoPreview({
   return (
     <div ref={target}>
       {state.source ? (
-        <video
-          aria-label="Generated video"
-          className="max-h-96 max-w-full rounded-md bg-black"
-          controls
-          playsInline
-          preload="metadata"
+        <VideoPlayer
+          label="Generated video"
+          className="max-h-96 max-w-xl"
           src={state.source}
           onError={() => preview.failed(state.source!)}
         />

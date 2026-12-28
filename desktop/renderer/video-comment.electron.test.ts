@@ -19,7 +19,7 @@ const source = (relative: string) =>
   fileURLToPath(new URL(relative, import.meta.url));
 
 it.runIf(process.env.GRIDA_DESKTOP_TEST_ELECTRON === "1")(
-  "retries failed Film comments and preserves a Media selection when retargeting",
+  "retries failed Film comments, sends Media dictation on request and preserves selection when retargeting",
   async () => {
     const directory = await mkdtemp(
       path.join(os.tmpdir(), "grida-film-comment-")

@@ -5,6 +5,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { app, protocol, type BrowserWindow } from "electron";
+import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import { NATIVE_WORKSPACE_CHAT_ARGUMENT } from "../src/bridge/contract";
 import {
   BUNDLED_RENDERER_BASE_URL,
@@ -31,6 +32,9 @@ import {
   measureChatSwitch,
   type FixtureChat,
 } from "./benchmark-chat-renderer";
+import configureHiddenElectron from "./hidden-electron.cjs";
+
+configureHiddenElectron(app);
 
 const args = new Map(
   process.argv.slice(2).map((argument) => {
@@ -262,7 +266,7 @@ async function benchmark() {
       { urls: ["http://*/*", "https://*/*"] },
       (_request, respond) => respond({ cancel: true })
     );
-    configureServicesSidecar(profile);
+    configureServicesSidecar({ ...profile, catalogue: bundledModelCatalogue });
     const store = await NativeChatStore.prepareOrdinary({
       workspace: [],
       launch: [],
@@ -439,6 +443,7 @@ async function benchmark() {
       user_data_path: profile.userData,
     });
     registerIpcHandlers({
+      chat_navigation: null,
       profile,
       resolve_ipc_role: (window) => (admitted.has(window) ? "main" : null),
       open_settings: () => {},

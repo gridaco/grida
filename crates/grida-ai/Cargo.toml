@@ -17,6 +17,10 @@ tokio-util = "0.7"
 url = "2"
 time = { version = "0.3", features = ["parsing"] }
 
+[build-dependencies]
+serde_json.workspace = true
+sha2 = "0.11"
+
 [dev-dependencies]
 time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["test-util"] }

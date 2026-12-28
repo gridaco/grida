@@ -11,7 +11,7 @@ export { ProviderHttp, type ProviderHttpTransport } from "./http";
 export {
   ModelCatalogStore,
   type ModelCatalogStoreOptions,
-} from "./model-catalog";
+} from "./catalogue/compat/model-catalog";
 export {
   GridaGatewaySessionStore,
   type GridaGatewaySession,

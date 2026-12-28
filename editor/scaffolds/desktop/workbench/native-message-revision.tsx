@@ -11,7 +11,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@app/ui/components/alert-dialog";
-import { ChatMessageView } from "@/kits/agent-chat";
+import { ChatMessageView, messageRevisionNote } from "@/kits/agent-chat";
 
 /** Presents the host-prepared revision in its user-message position. */
 export function NativeMessageRevision({
@@ -41,7 +41,6 @@ export function NativeMessageRevision({
 }) {
   const [confirming, setConfirming] = useState(false);
   const returnFocus = useRef<HTMLElement | null>(null);
-  const later = draft.subsequentMessages;
   const effortUnavailable = draft.effort === "ultra" && !effortAvailable;
   const submitDisabled =
     effortUnavailable || disconnected || draft.reviewExpired;
@@ -73,12 +72,7 @@ export function NativeMessageRevision({
           },
           note: (
             <>
-              <p>
-                {later > 0
-                  ? `Replaces this and ${later} later ${later === 1 ? "message" : "messages"}.`
-                  : "Replaces this message."}{" "}
-                Completed work isn’t undone.
-              </p>
+              <p>{messageRevisionNote(draft.subsequentMessages)}</p>
               {draft.reviewExpired && (
                 <p>
                   This edit needs a fresh review. Copy your text, then cancel

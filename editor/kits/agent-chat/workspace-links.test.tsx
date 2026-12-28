@@ -18,6 +18,13 @@ function render(markdown: string, open: ((path: string) => void) | null) {
 }
 
 describe("workspace_links", () => {
+  it("opens the same file for a relative link and its file URL, decoding once", () => {
+    expect(workspace_links.filePath("mix%20%2520.mp3")).toBe("mix %20.mp3");
+    expect(workspace_links.filePath("file:///music/mix%20%2520.mp3")).toBe(
+      "/music/mix %20.mp3"
+    );
+  });
+
   it("recognizes workspace paths and leaves web links alone", () => {
     expect(workspace_links.path("make-space-for-wonder.svg")).toBe(
       "make-space-for-wonder.svg"

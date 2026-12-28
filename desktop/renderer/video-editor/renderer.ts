@@ -7,12 +7,12 @@ import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import type { VideoHostBridge } from "../../src/bridge/video-comment";
-import type { VideoWorkspaceController } from "../video-workspace-controller";
+import type { VideoCommentSubmission } from "../video-comment-submission";
 import {
   VIDEO_TIMELINE_RULER_HEIGHT,
   VideoEditorLayout,
 } from "./editor-layout";
-import { mountVideoComments } from "./comments";
+import { mountVideoComments, type OverlayCommentDraft } from "./comments";
 import { mountVideoMediaPane } from "./media-pane";
 import { mountPreviewError } from "./preview-error";
 import { mountPreviewZoom } from "./preview-zoom";
@@ -29,10 +29,8 @@ export function mountVideoEditor(
   projectRoot: string | undefined,
   projectEntry: string | undefined,
   viewer: ViewerBridge | undefined,
-  submitComment: VideoWorkspaceController["trySubmitComment"] | undefined,
-  onCommentDraftChange: (
-    draft: { label: string; signal: AbortSignal } | undefined
-  ) => void,
+  captureSubmit: VideoCommentSubmission["captureSubmit"] | undefined,
+  onCommentDraftChange: (draft: OverlayCommentDraft | undefined) => void,
   onReady: (projectId: string | undefined) => void
 ) {
   function element<T extends HTMLElement = HTMLElement>(role: string): T {
@@ -326,7 +324,7 @@ export function mountVideoEditor(
         mediaResize.observe(stage);
       }
 
-      if (preview.inspect && submitComment) {
+      if (preview.inspect && captureSubmit) {
         comments = mountVideoComments({
           shell,
           session,
@@ -336,7 +334,7 @@ export function mountVideoEditor(
           media,
           contextDismissal,
           editingText: () => editingText,
-          submitComment,
+          captureSubmit,
           onDraftChange: onCommentDraftChange,
           report,
         });

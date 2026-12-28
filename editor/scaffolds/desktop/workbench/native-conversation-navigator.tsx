@@ -18,7 +18,7 @@ type Entries = ReturnType<NativeChatOutline["entries"]>;
 
 /** Keep scroll events out of the chat render path. Reindex the mounted
  * anchors on layout changes, then binary search their actual positions. */
-class ReadingPosition {
+export class ReadingPosition {
   private frame = 0;
   private dirty = true;
   private nodes: HTMLElement[] = [];

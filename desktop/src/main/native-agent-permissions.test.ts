@@ -93,9 +93,6 @@ function useScopedFileReads() {
       const staged = await stage(...args);
       const profile = JSON.parse(fs.readFileSync(staged.profile, "utf8"));
       profile.command.diskRead = false;
-      // macOS /bin/sh reads its selected shell from this system directory.
-      if (process.platform === "darwin")
-        profile.command.runtimePaths.push("/private/var/select");
       const file = path.join(staged.stateDirectory, "scoped-file-reads.json");
       fs.writeFileSync(file, JSON.stringify(profile), { mode: 0o600 });
       return { ...staged, profile: file };
@@ -248,6 +245,17 @@ describe.skipIf(!supported)("Native agent workspace permissions", () => {
       );
       expect(selected.directories[1].write).toBeUndefined();
       expect(selected.command).toEqual(command);
+      expect(selected.allowFullAccess).toBe(true);
+      const confined = await NativeAgentPermissions.stage(
+        test.stateDirectory,
+        { ...test.workspace, additionalReadRoots: [] },
+        undefined,
+        command
+      );
+      const deck = JSON.parse(fs.readFileSync(confined.profile, "utf8"));
+      expect(deck.command.diskRead).toBe(false);
+      expect(deck.allowFullAccess).toBeFalsy();
+      expect(confined.scopedAccess).toBeUndefined();
       expect(selected.protectedPaths).toEqual(test.workspace.protectedPaths);
       expect(scopedAccess?.protectedPaths).toEqual(
         expect.arrayContaining([
@@ -1030,7 +1038,6 @@ it.runIf(Boolean(packaged) && supported)(
   "uses private Desktop stdio to approve an exact Rust read and retry its receipt after restart",
   async () => {
     const test = workspaceFixture();
-    useScopedFileReads();
     const provider = await fixtureProvider(
       readScopedFile("additional", "note.txt")
     );
@@ -1134,7 +1141,6 @@ it.runIf(Boolean(packaged) && supported)(
   "reviews an additional-root read through the guarded Desktop bridge and replays only the exact decision",
   async () => {
     const test = workspaceFixture();
-    useScopedFileReads();
     const provider = await fixtureProvider(
       readScopedFile("additional", "note.txt")
     );

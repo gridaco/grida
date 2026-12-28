@@ -1,6 +1,7 @@
 // GRIDA-SEC-004 / GRIDA-SEC-016 — a disposable same-document Desktop renderer.
 const assert = require("node:assert/strict");
 const { app, BrowserWindow, ipcMain, protocol } = require("electron");
+require("../../scripts/hidden-electron.cjs")(app);
 
 const [preload, userData, origin] = process.argv.slice(2);
 const scheme = new URL(origin).protocol.slice(0, -1);
@@ -40,7 +41,6 @@ const cleanUp = `async (id) => {
 app
   .whenReady()
   .then(async () => {
-    app.dock?.hide();
     protocol.handle(
       scheme,
       () =>

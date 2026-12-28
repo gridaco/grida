@@ -1,13 +1,7 @@
 "use client";
 
-import {
-  mediaModelChoices,
-  newestMediaModels,
-  promptModels,
-  type CurrentGGModel,
-} from "@/lib/desktop/gg-models";
+import type { CurrentGGModel, MediaModelChoice } from "@/lib/desktop/gg-models";
 import { MediaModelAvailability } from "../shared/media-model-availability";
-import { catalog as models } from "@grida/ai/catalogue";
 import {
   Select,
   SelectContent,
@@ -17,9 +11,7 @@ import {
 import { MediaModelPickerTrigger } from "../shared/media-model-picker-trigger";
 
 /**
- * Provider-hidden video-model picker. Lists only the curated
- * (`listed: true`) video models by friendly label — never by provider. The
- * agent host resolves the provider per request from the user's connected key.
+ * Prompt-capable video models. The host resolves the connected provider.
  */
 export function VideoModelPicker({
   value,
@@ -27,22 +19,15 @@ export function VideoModelPicker({
   disabled,
   current,
   providers,
+  listed,
 }: {
   value: string;
   onValueChange: (id: string) => void;
   disabled?: boolean;
   current: readonly CurrentGGModel[] | null;
   providers: MediaModelAvailability.VideoProviderState;
+  listed: readonly MediaModelChoice[];
 }) {
-  const listed = newestMediaModels(
-    mediaModelChoices(
-      providers.visual_models
-        ? promptModels(providers.visual_models)
-        : models.video.listed_models(),
-      current,
-      "video"
-    )
-  );
   return (
     <Select value={value} onValueChange={onValueChange} disabled={disabled}>
       <MediaModelPickerTrigger>

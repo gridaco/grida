@@ -274,13 +274,17 @@ function setup(
     openFromHome: vi.fn<DesktopUpdates["openFromHome"]>(),
   };
   registerIpcHandlers({
+    chat_navigation: null,
     updates,
     profile: {
       mediaRoot: "/fixture/media",
       nativeChat: "ordinary",
       resourcesPath: "/fixture/resources",
     },
-    resolve_ipc_role: () => role,
+    resolve_ipc_role: (window) =>
+      role === "voice-composer" && window !== fixture.window
+        ? "voice-settings"
+        : role,
     open_settings: open,
     open_tools: openTools,
     global_hooks: hooks,
@@ -491,7 +495,20 @@ it("opens a Home recent by id and preserves the editor presentation mode", async
   );
 });
 
-it("keeps Voice writes in Settings and aborts the composer upload when paused", async () => {
+it("limits detached composer settings requests to Voice", () => {
+  const f = setup();
+  f.role("voice-composer");
+  expect(() => f.invoke()).toThrow("denied");
+  expect(() => f.invoke("models")).toThrow("denied");
+  expect(f.open).not.toHaveBeenCalled();
+});
+
+it.each(["main", "voice-composer"] as const)(
+  "keeps Voice writes in Settings and aborts the %s upload when paused",
+  checkVoice
+);
+
+async function checkVoice(role: "main" | "voice-composer") {
   const state = {
     provider: "openrouter" as const,
     useApiKey: true,
@@ -530,6 +547,7 @@ it("keeps Voice writes in Settings and aborts the composer upload when paused", 
       },
     };
   const f = setup(undefined, undefined, owner);
+  f.role(role);
   const navigation = new EventEmitter();
   Object.assign(f.event.sender, {
     on: navigation.on.bind(navigation),
@@ -595,6 +613,7 @@ it("keeps Voice writes in Settings and aborts the composer upload when paused", 
     paused
   );
 
+  if (role === "voice-composer") f.role("voice-settings");
   f.mainFrame.url = "grida-app://desktop/desktop/settings#voice";
   expect(() => f.hook(IPC_CHANNELS.VOICE_TRANSCRIBE, request)).toThrow(
     "denied"
@@ -613,7 +632,7 @@ it("keeps Voice writes in Settings and aborts the composer upload when paused", 
   });
   f.role("onboarding");
   expect(() => f.hook(IPC_CHANNELS.VOICE_SETTINGS_GET)).toThrow("denied");
-});
+}
 
 it("restricts prediction writes to the live Settings frame and broadcasts only to admitted chat surfaces", async () => {
   const state = { enabled: false, revision: 0 };
@@ -817,6 +836,36 @@ it("allows Personalization edits only from the live Settings frame", async () =>
       "personalization_preference_invalid"
     );
   }
+  f.role("follow-up-settings");
+  f.mainFrame.url = "grida-app://desktop/desktop/settings#personalization";
+  const change = { followUpBehavior: "steer" };
+  expect(await f.hook(IPC_CHANNELS.PERSONALIZATION_SET, change)).toEqual(state);
+  expect(owner.setPersonalization).toHaveBeenLastCalledWith(
+    change,
+    expect.any(Function),
+    expect.any(AbortSignal)
+  );
+  owner.setPersonalization.mockClear();
+  for (const other of [{ suggestedPrompts: true }, { webSearch: "disabled" }]) {
+    await expect(
+      f.hook(IPC_CHANNELS.PERSONALIZATION_SET, other)
+    ).rejects.toThrow("denied");
+  }
+  expect(owner.setPersonalization).not.toHaveBeenCalled();
+  owner.setPersonalization.mockImplementationOnce(async (_change, check) => {
+    f.role("voice-settings");
+    check?.();
+    return state;
+  });
+  await expect(
+    f.hook(IPC_CHANNELS.PERSONALIZATION_SET, change)
+  ).rejects.toThrow("denied");
+  expect(() => f.hook(IPC_CHANNELS.PERSONALIZATION_SET, change)).toThrow(
+    "denied"
+  );
+
+  f.role("main");
+  f.mainFrame.url = "grida-app://desktop/desktop/settings";
   owner.setPersonalization.mockImplementationOnce(async (_change, check) => {
     navigation.emit("did-start-navigation", { isMainFrame: true });
     check?.();

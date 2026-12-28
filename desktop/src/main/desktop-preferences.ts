@@ -1,5 +1,6 @@
 // GRIDA-SEC-005 — non-secret native onboarding authority for entry roles.
 import fs from "node:fs/promises";
+import type { ChatAgent } from "../acp-contract";
 import path from "node:path";
 import { atomicWrite } from "@grida/daemon/server";
 import {
@@ -20,6 +21,7 @@ type PersistedDesktopPreferences = Record<string, unknown> & {
     renderer_onboarding_v1?: boolean;
   };
   voice?: unknown;
+  defaultChatAgent?: unknown;
   imageGenerationProvider?: unknown;
   chatgptSubscriptionImages?: boolean;
 };
@@ -113,6 +115,20 @@ export class DesktopPreferences {
     return this.#setOnboardingState({
       completed_version: 0,
       renderer_migration_complete: true,
+    });
+  }
+
+  getDefaultChatAgent(): ChatAgent {
+    const value = this.#value.defaultChatAgent;
+    return value === "claude" || value === "codex" ? value : "grida";
+  }
+
+  setDefaultChatAgent(agent: ChatAgent, check: () => void): Promise<void> {
+    return this.#update(() => {
+      check();
+      if (agent !== "grida" && agent !== "claude" && agent !== "codex")
+        throw new Error("Invalid chat agent");
+      return { ...this.#value, defaultChatAgent: agent };
     });
   }
 

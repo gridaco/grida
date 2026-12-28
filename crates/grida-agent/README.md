@@ -74,7 +74,9 @@ accepted configuration. Tool descriptions stay beside their schemas. The
 
 ## Run locally
 
-Build with `cargo build -p grida-agent --locked`. Use an absolute workspace
+Run `python3 scripts/ai-catalogue/setup.py` from the repository root to prepare
+the [Models release](../../data/ai/README.md) before the first
+`cargo build -p grida-agent --locked`. Use an absolute workspace
 directory and a dedicated state directory. The host creates missing state
 directories with private permissions where the platform supports them.
 The state directory contains the session database `agent.sqlite` and has one
@@ -187,6 +189,15 @@ keys are restricted to the reviewed vendor base URLs in the table and to
 compatible protocol. Custom destinations can use an explicitly selected
 environment key. Each dispatch revalidates the captured credential and sends
 it only in the approved provider header.
+
+Direct launches use the [bundled Models V2 release](../../data/ai/README.md)
+offline. For OpenRouter PNG input, use the exact active model ID with the
+stored OpenRouter key on its reviewed endpoint. For Responses, use the
+exact OpenAI wire ID (for example, `gpt-6.1-sol`). Both the model and its
+provider binding must support PNG input and tool calls. A custom Responses
+endpoint can accept PNGs but does not inherit the OpenAI context window.
+Supervised launches use the supplied selector and image permission. A
+supplied model capacity takes precedence over the bundled context window.
 
 Remote HTTPS uses supported host proxy settings and verifies the endpoint
 with platform TLS trust. The client reads proxy configuration at startup.

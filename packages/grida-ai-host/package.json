@@ -65,12 +65,13 @@
     }
   },
   "scripts": {
-    "build": "tsdown",
-    "dev": "tsdown --watch",
-    "prepack": "tsdown",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.neutral.json"
+    "build": "pnpm run generate && tsdown",
+    "dev": "pnpm run generate && tsdown --watch",
+    "generate": "node ../../scripts/ai-catalogue/generate.mjs --host",
+    "prepack": "pnpm run generate && tsdown",
+    "test": "pnpm run generate && vitest run",
+    "test:watch": "pnpm run generate && vitest",
+    "typecheck": "pnpm run generate && tsc --noEmit && tsc --noEmit -p tsconfig.neutral.json"
   },
   "dependencies": {
     "@grida/ai": "workspace:*",

@@ -753,11 +753,12 @@ custody contract. [Native image protocol](https://github.com/gridaco/grida/blob/
 
 Sent attachments render outside the message's text bubble. Supported images
 show just the image, without a card frame, filename or dimensions caption;
-files, folders and videos keep individual cards. A compatible Desktop build
+other files and folders keep their own cards. A compatible Desktop build
 reads the exact retained raster original from its owning chat for image
 preview, also after reopening; older builds keep the named card.
-Referenced videos can retain bounded still previews. Enlarging a
-video's still does not play the clip. PDF, SVG and HTML attachments keep file
+Verified project audio and video references can play from the current
+workspace file. A video without a verified path can retain a bounded poster.
+Selecting the poster enlarges the still. PDF, SVG and HTML attachments keep file
 cards. These display choices do not alter model input or filesystem grants.
 [Inspect an attachment](./results.md#inspect-an-attachment)
 

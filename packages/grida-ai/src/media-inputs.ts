@@ -1,5 +1,5 @@
 // GRIDA-SEC-004 — neutral input contracts, shared by native parsing and discovery.
-import contracts from "../schemas/inputs.generated.json";
+import contracts from "../../../data/ai/native-inputs.json";
 import { InputSchema as S } from "./input-schema";
 import type { ImageClient } from "./image-client";
 import type { VideoClient } from "./video-client";

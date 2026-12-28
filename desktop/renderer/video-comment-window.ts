@@ -11,16 +11,21 @@ type CommentRequest =
       id: string;
       requestId: string;
       target: string;
+      turnId?: string;
       comment: VideoComment;
     };
 type CommentReply =
-  | { kind: "ready"; id: string; target: string | undefined }
+  | { kind: "ready"; id: string; target: string | undefined; turnId?: string }
   | {
       kind: "reply";
       id: string;
       failure?: { message: string; unconfirmed: boolean };
     };
-type TargetUpdate = { kind: "target"; target: string | undefined };
+type TargetUpdate = {
+  kind: "target";
+  target: string | undefined;
+  turnId?: string;
+};
 
 /**
  * Main shares a fresh channel name only with the two admitted handoff windows.
@@ -29,7 +34,7 @@ type TargetUpdate = { kind: "target"; target: string | undefined };
 export namespace VideoCommentWindow {
   export function watchTarget(
     name: string,
-    listener: (target: string | undefined) => void
+    listener: (target: string | undefined, turnId?: string) => void
   ): () => void {
     const channel = new BroadcastChannel(name);
     const id = crypto.randomUUID();
@@ -37,7 +42,7 @@ export namespace VideoCommentWindow {
       data,
     }: MessageEvent<CommentReply | TargetUpdate>) => {
       if (data?.kind === "target" || (data?.kind === "ready" && data.id === id))
-        listener(data.target);
+        listener(data.target, data.turnId);
     };
     // The receiver also advertises its target when it starts.
     channel.postMessage({ kind: "probe", id } satisfies CommentRequest);
@@ -49,7 +54,8 @@ export namespace VideoCommentWindow {
     comment: VideoComment,
     requestId: string,
     signal: AbortSignal,
-    target: string
+    target: string,
+    turnId?: string
   ): Promise<void> {
     signal.throwIfAborted();
     const channel = new BroadcastChannel(name);
@@ -97,6 +103,7 @@ export namespace VideoCommentWindow {
             id,
             requestId,
             target,
+            turnId,
             comment,
           } satisfies CommentRequest);
           sent = true;
@@ -130,7 +137,11 @@ export namespace VideoCommentWindow {
     const channel = new BroadcastChannel(name);
     const lifetime = new AbortController();
     const publish = (target: string | undefined) =>
-      channel.postMessage({ kind: "target", target } satisfies TargetUpdate);
+      channel.postMessage({
+        kind: "target",
+        target,
+        turnId: target ? chat.readTurnId() : undefined,
+      } satisfies TargetUpdate);
     const unsubscribe = chat.subscribeTarget(() => publish(chat.readTarget()));
     channel.onmessage = async ({ data }: MessageEvent<CommentRequest>) => {
       if (lifetime.signal.aborted) return;
@@ -139,6 +150,7 @@ export namespace VideoCommentWindow {
           kind: "ready",
           id: data.id,
           target: chat.readTarget(),
+          turnId: chat.readTurnId(),
         } satisfies CommentReply);
         return;
       }
@@ -149,7 +161,8 @@ export namespace VideoCommentWindow {
           data.comment,
           data.requestId,
           lifetime.signal,
-          data.target
+          data.target,
+          data.turnId
         );
         if (!lifetime.signal.aborted) channel.postMessage(reply);
       } catch (error) {

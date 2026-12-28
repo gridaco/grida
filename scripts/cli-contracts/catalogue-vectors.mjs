@@ -1,4 +1,32 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+// Native admission stays on the installed V1 inventory across SDK default changes.
+// Load the built SDK only for checks that consume it, after the Turbo build.
+export function installedOperations() {
+  const require = createRequire(import.meta.url);
+  const api = require("../../packages/grida-ai/dist/index.cjs");
+  const {
+    catalog,
+  } = require("../../packages/grida-ai/dist/catalogue/index.cjs");
+  const operations = new api.MediaOperations({
+    snapshot: catalog.snapshot.seed(),
+  });
+  return { api, operations };
+}
+
+export function assertNativeOperations(descriptors, native) {
+  assert(descriptors.length > 0, "No installed operations");
+  assert(Array.isArray(native), "Missing native operation list");
+  assert.equal(native.length, descriptors.length, "Native operation count");
+  for (const [index, descriptor] of descriptors.entries()) {
+    assert.deepEqual(
+      native[index],
+      descriptor,
+      `Native operation at index ${index}`
+    );
+  }
+}
 
 export function assertOperationVectors(descriptors, wires, inputs, faults) {
   const operationId = ({ selector: s }) =>

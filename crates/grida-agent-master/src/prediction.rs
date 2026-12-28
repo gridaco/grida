@@ -5,7 +5,9 @@ use agent_kit_core::inference::{
     PreparedRequest, ReasoningEffort,
 };
 use agent_kit_core::messages::{Content, Message, MessagePhase, Provenance, ProvenanceKind, Role};
-use agent_kit_core::{MessageId, ModelId, Result};
+use agent_kit_core::{Error, ErrorKind, MessageId, ModelId, Result};
+use serde::Deserialize;
+use std::sync::LazyLock;
 
 pub const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const MAX_TEXT_CHARS: usize = 200;
@@ -15,10 +17,22 @@ const MAX_OUTPUT_TOKENS: u64 = 128;
 /// product's authored economy tier, subject to the connection's live offer.
 pub fn model(foreground: &ModelId, local: bool) -> Result<ModelId> {
     if local {
-        Ok(foreground.clone())
-    } else {
-        ModelId::new(include_str!("../data/economy-model.txt").trim())
+        return Ok(foreground.clone());
     }
+    #[derive(Deserialize)]
+    struct Presets {
+        tiers: Tiers,
+    }
+    #[derive(Deserialize)]
+    struct Tiers {
+        nano: ModelId,
+    }
+    static ECONOMY: LazyLock<Result<ModelId>> = LazyLock::new(|| {
+        serde_json::from_str::<Presets>(include_str!("../../../data/ai/presets.json"))
+            .map(|presets| presets.tiers.nano)
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid_economy_model"))
+    });
+    ECONOMY.clone()
 }
 
 const INSTRUCTION: &str = "The reply above is finished. Predict the single short next message the user is most likely to type, in their language and voice. Ground it in the conversation, its decisions and remaining work. Return only the editable prompt on one line, without quotes, explanation or formatting. If no specific next step is justified, return NONE. Do not answer the proposed prompt or take any action.";
@@ -103,4 +117,16 @@ pub fn text(outcome: &InferenceOutcome) -> Option<String> {
         && !text.contains("<think>")
         && text.chars().count() <= MAX_TEXT_CHARS)
         .then(|| text.to_owned())
+}
+
+#[test]
+fn predictions_use_the_hosted_economy_tier_only_for_remote_connections() {
+    let foreground = ModelId::new("local-model").unwrap();
+    let presets: serde_json::Value =
+        serde_json::from_str(include_str!("../../../data/ai/presets.json")).unwrap();
+    assert_eq!(model(&foreground, true).unwrap(), foreground);
+    assert_eq!(
+        model(&foreground, false).unwrap().as_str(),
+        presets["tiers"]["nano"]
+    );
 }

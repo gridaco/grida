@@ -1,4 +1,4 @@
-// GRIDA-SEC-004 / GRIDA-SEC-005 — native role-scoped IPC capability pins.
+// GRIDA-SEC-004 / GRIDA-SEC-005 / GRIDA-SEC-008 — role-scoped IPC capabilities.
 import { describe, expect, it } from "vitest";
 import { IPC_CHANNELS, type IpcChannel } from "../bridge/contract";
 import { ipc_admission } from "./ipc-admission";
@@ -18,6 +18,44 @@ const workbenchPublication: readonly IpcChannel[] = [
 const documentFiles = [IPC_CHANNELS.DOCUMENT_READ, IPC_CHANNELS.DOCUMENT_WRITE];
 
 describe("ipc_admission", () => {
+  it("grants the development model settings window only provider operations at Settings", () => {
+    const expected = new Set<IpcChannel>([
+      IPC_CHANNELS.SERVICE_HANDSHAKE,
+      IPC_CHANNELS.SERVICE_HAS_KEY,
+      IPC_CHANNELS.SERVICE_SET_KEY,
+      IPC_CHANNELS.SERVICE_DELETE_KEY,
+      IPC_CHANNELS.SERVICE_LIST_ENDPOINTS,
+      IPC_CHANNELS.SERVICE_ENDPOINT_LOCATION,
+      IPC_CHANNELS.PROVIDER_ENDPOINT_SET,
+      IPC_CHANNELS.PROVIDER_ENDPOINT_DELETE,
+      IPC_CHANNELS.PROVIDER_ENDPOINT_PROBE,
+      IPC_CHANNELS.PROVIDER_ENDPOINT_AUTHORIZATION,
+      IPC_CHANNELS.PROVIDER_ENDPOINT_UPDATE_MODELS,
+      IPC_CHANNELS.CHATGPT_CONNECT,
+      IPC_CHANNELS.CHATGPT_CANCEL,
+      IPC_CHANNELS.CHATGPT_STATUS,
+      IPC_CHANNELS.CHATGPT_SIGN_OUT,
+      IPC_CHANNELS.CHATGPT_CONNECTION_STATE,
+      IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED,
+    ]);
+    for (const channel of allChannels) {
+      const settings = {
+        role: "model-settings" as const,
+        channel,
+        pathname: "/desktop/settings",
+      };
+      expect(ipc_admission.allows(settings)).toBe(expected.has(channel));
+      expect(
+        ipc_admission.allows({ ...settings, pathname: "/desktop/workspace" })
+      ).toBe(false);
+      expect(ipc_admission.allows({ ...settings, nestedDeck: true })).toBe(
+        false
+      );
+      expect(
+        ipc_admission.allows({ ...settings, selectedDocument: true })
+      ).toBe(false);
+    }
+  });
   it("admits opening native Settings only in the authenticated main role", () => {
     const channel = IPC_CHANNELS.WINDOW_OPEN_SETTINGS;
     for (const pathname of [
@@ -673,4 +711,79 @@ it("admits history metadata operations only from current Main workspace and Sett
       channel
     );
   }
+});
+
+it("keeps standalone Voice roles separate and closed to every other channel", () => {
+  const composer = "/desktop/workspace";
+  const settings = "/desktop/settings";
+  for (const role of ["voice-composer", "voice-settings"] as const) {
+    const chat = role === "voice-composer";
+    const path = chat ? composer : settings;
+    const admitted = (
+      pathname: string,
+      selectedDocument = false,
+      nestedDeck = false
+    ) =>
+      allChannels
+        .filter((channel) =>
+          ipc_admission.allows({
+            role,
+            channel,
+            pathname,
+            selectedDocument,
+            nestedDeck,
+          })
+        )
+        .sort();
+    const specific = chat
+      ? [
+          IPC_CHANNELS.VOICE_TRANSCRIBE,
+          IPC_CHANNELS.VOICE_CANCEL,
+          IPC_CHANNELS.WINDOW_OPEN_SETTINGS,
+        ]
+      : [
+          IPC_CHANNELS.VOICE_SETTINGS_UPDATE,
+          IPC_CHANNELS.VOICE_KEY_SAVE,
+          IPC_CHANNELS.VOICE_KEY_REMOVE,
+        ];
+    expect(admitted(path)).toEqual(
+      [
+        IPC_CHANNELS.VOICE_SETTINGS_GET,
+        IPC_CHANNELS.VOICE_SETTINGS_CHANGED,
+        ...specific,
+      ].sort()
+    );
+    expect(admitted(chat ? settings : composer)).toEqual([]);
+    expect(admitted(path, true)).toEqual([]);
+    expect(admitted(path, false, true)).toEqual([]);
+  }
+});
+
+it("limits standalone Personalization to the live Settings document and preference channels", () => {
+  const allowed = (
+    pathname: string,
+    selectedDocument = false,
+    nestedDeck = false
+  ) =>
+    allChannels
+      .filter((channel) =>
+        ipc_admission.allows({
+          role: "follow-up-settings",
+          pathname,
+          selectedDocument,
+          nestedDeck,
+          channel,
+        })
+      )
+      .sort();
+  expect(allowed("/desktop/settings")).toEqual(
+    [
+      IPC_CHANNELS.PERSONALIZATION_GET,
+      IPC_CHANNELS.PERSONALIZATION_SET,
+      IPC_CHANNELS.PERSONALIZATION_CHANGED,
+    ].sort()
+  );
+  expect(allowed("/desktop/workspace")).toEqual([]);
+  expect(allowed("/desktop/settings", true)).toEqual([]);
+  expect(allowed("/desktop/settings", false, true)).toEqual([]);
 });

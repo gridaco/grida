@@ -12,7 +12,10 @@ import {
 } from "./gg";
 import { liveGgMediaDeps, type GgTokenSource } from "./gg-session";
 import { ProviderHttp } from "./http";
-import { catalogViewOnMiss, type ModelCatalogStore } from "./model-catalog";
+import {
+  catalogViewOnMiss,
+  type ModelCatalogStore,
+} from "./catalogue/compat/model-catalog";
 import { byokProvidersFor } from "./provider-ids";
 import { videoModels } from "./video-models";
 import { GGOperationsClient } from "./gg-operations";

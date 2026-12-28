@@ -66,17 +66,16 @@
     }
   },
   "scripts": {
-    "build": "node ../../scripts/ai-catalogue/generate.mjs --check && tsdown",
-    "check:generated": "node ../../scripts/ai-catalogue/generate.mjs --bundle --check",
+    "build": "pnpm run generate && tsdown",
+    "check:generated": "pnpm run generate && node ../../scripts/ai-catalogue/generate.mjs --bundle --check",
     "generate": "node ../../scripts/ai-catalogue/generate.mjs",
-    "test": "node --test ../../scripts/ai-catalogue/generation.test.mjs && vitest run",
+    "test": "pnpm run generate && node --test ../../scripts/ai-catalogue/generation.test.mjs && vitest run",
     "test:package": "node --test ../../scripts/ai-local/proof.test.mjs ../../scripts/npm.test.mjs && node ../../scripts/ai-local/proof.mjs",
-    "typecheck": "node ../../scripts/ai-catalogue/generate.mjs --check && tsc --noEmit && tsc --noEmit -p tsconfig.neutral.json"
+    "typecheck": "pnpm run generate && tsc --noEmit && tsc --noEmit -p tsconfig.neutral.json"
   },
   "dependencies": {
     "@ai-sdk/gateway": "4.0.158",
     "@ai-sdk/provider": "4.0.39",
-    "@grida/ai-models": "2.20261219.0",
     "ai": "7.0.185"
   },
   "devDependencies": {

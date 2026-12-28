@@ -88,18 +88,27 @@ Windows uses its native architecture and MSVC target.
 
 ## Preparing a candidate
 
-Use the pinned Rust toolchain, Node 24 and npm 11.5.1 or newer. Build each target
-on its matching OS and architecture; GNU builds additionally need Docker.
-Choose new absolute output directories.
+Use the pinned Rust toolchain, Python 3, Node 24 and npm 11.5.1 or newer.
+Build each target on its matching OS and architecture. GNU builds additionally
+need Docker. Choose new absolute output directories.
+
+Select [one Models release](../../data/ai/README.md#refresh-or-replay-a-release)
+for all eight targets and the notice generator. Run
+`python3 scripts/ai-catalogue/setup.py --refresh` once at the repository root.
+Save `.cache/grida-models/release.json` and pass that file to each build host,
+including the one checking notices. Use `python` on Windows.
 
 ```sh
+python3 scripts/ai-catalogue/setup.py --release-file /path/to/release.json
 node scripts/cli-release/native-build.mjs --target aarch64-apple-darwin --out "$PWD/.tmp/native-artifacts"
 ```
 
-Collect all eight `<rust-target>/grida` (Windows: `grida.exe`) directories under
-one artifact root. The build records the version, source revision, lock hash,
-binary hash and GNU ABI checks alongside each executable. Refresh notices when
-the lockfile changes:
+Collect all eight target directories under one artifact root, keeping each
+executable and its `artifact.json` together. This file records the version,
+source revision, lock hash, ABI checks and Models release. Assembly checks the
+binary hash and rejects a target whose Models tag or ZIP digest differs from
+the selection.
+Refresh notices when the lockfile or Models licence changes.
 
 ```sh
 cargo fetch --locked
@@ -123,8 +132,9 @@ package copies that notice source.
 
 Preparation uses isolated npm configuration and cache, offline npm packing and
 no lifecycle scripts. It verifies binary format/architecture and the exact packed
-file boundary. `native-candidate.json` format 2 has one `package` record with its
-archive hash/file list and eight `binaries` records with platform, target, bundled
+file boundary. `native-candidate.json` format 2 has the `models` release
+record, one `package` record with its archive hash and file list, and eight
+`binaries` records with platform, target, bundled
 path, binary hash and byte count. Verification reads the tarball without extraction
 and compares its manifest, launcher, notices and all eight binaries with the
 reviewed source and report. Windows archive reads use a validated basename and
@@ -159,6 +169,13 @@ Use `just cli-contracts` for the current native contract gate and see the
 build requirements. The `native-*` commands above are the current release path.
 
 ## Release ownership
+
+[`models.yml`](../../.github/workflows/models.yml) selects one stable V2
+release before the build matrix and retains `release.json` in the
+`grida-models-release` artifact. Retries restore that record and fail if
+it has expired. For a linked manual CLI, Desktop or package release, set
+`models_run_id` to the numeric ID of the original release run on `main`
+in this repository. Leave it empty to select the latest stable V2 release.
 
 [`cli-verify.yml`](../../.github/workflows/cli-verify.yml) calls
 [`cli-native.yml`](../../.github/workflows/cli-native.yml). That workflow builds all

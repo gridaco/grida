@@ -246,3 +246,7 @@ fixtures/test-canvas/artwork.canvas/outputs/
 
 # Local asset creation inputs, workflows, scripts and run records
 /.artifacts/
+
+# Package-local literal types for installed SDK and subscription compatibility
+/packages/grida-ai/src/catalogue/generated/
+/packages/grida-ai-host/src/protocol/generated/

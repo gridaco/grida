@@ -68,7 +68,9 @@ export namespace WorkspaceComposerDrop {
       appendReferences?: (
         references: readonly WorkspaceMention.Reference[]
       ) => boolean;
-      attach(resources: readonly ComposerTransfer.Resource[]): Promise<void>;
+      attach(
+        resources: readonly ComposerTransfer.Resource[]
+      ): void | Promise<void>;
     }
   ): Promise<void> {
     if (!target.isCurrent()) return;

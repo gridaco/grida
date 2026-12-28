@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 
+import assert from "node:assert/strict";
 import { createReadStream } from "node:fs";
 import { appendFile, readFile, readdir, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { validateReleaseRecord } from "../../scripts/ai-catalogue/release.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const githubApiVersion = "2022-11-28";
@@ -323,9 +325,23 @@ async function confirmDraftIdentity(
   }
 }
 
-export async function collectReleaseAssets(directory, expectedNames) {
+export async function collectReleaseAssets(directory, expectedNames, models) {
   const assets = new Map();
+  const verified = new Set();
   for (const filePath of await walkFiles(directory)) {
+    if (models) {
+      const [target] = path.relative(directory, filePath).split(path.sep);
+      const record = path.join(directory, target, "models-release.json");
+      if (!verified.has(target)) {
+        assert.deepEqual(
+          JSON.parse(await readFile(record, "utf8")),
+          models,
+          `Mismatched Models release for ${target}`
+        );
+        verified.add(target);
+      }
+      if (filePath === record) continue;
+    }
     const sourceName = path.basename(filePath);
     const name = DesktopRelease.sanitizeAssetName(sourceName);
     if (assets.has(name)) {
@@ -364,7 +380,8 @@ export async function assembleDesktopRelease(options, client) {
   const expectedNames = DesktopRelease.expectedAssetNames(version);
   const localAssets = await collectReleaseAssets(
     assetsDirectory,
-    expectedNames
+    expectedNames,
+    validateReleaseRecord(options.models)
   );
 
   let release = DesktopRelease.selectDraft(
@@ -494,6 +511,7 @@ async function main() {
   const release = await assembleDesktopRelease(
     {
       assetsDirectory,
+      models: JSON.parse(process.env.GRIDA_MODELS_RELEASE),
       notes: notesTemplate.replaceAll("{{version}}", version),
       prerelease,
       target: process.env.GITHUB_SHA,

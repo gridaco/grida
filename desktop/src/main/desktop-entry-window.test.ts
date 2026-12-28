@@ -61,6 +61,52 @@ describe("DesktopEntryWindow.authControlPathForUrl", () => {
 });
 
 describe("DesktopEntryWindow lifecycle", () => {
+  it("retains the account after the last window closes and drains it before admitting a different user", async () => {
+    const first = makeWindow();
+    const reopened = makeWindow();
+    const replacement = makeWindow();
+    windowFactory
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(reopened)
+      .mockReturnValueOnce(replacement);
+    let subject = "alice";
+    const account = {
+      ...makeAccount(["signed-in", "signed-in", "signed-in"]),
+      currentSubject: () => subject,
+    };
+    const drain = deferred<void>();
+    const clear = vi.fn<() => Promise<void>>(() => drain.promise);
+    const entry = makeController(account, {
+      onboarding_complete: true,
+      hosted_account: {
+        base_url: "https://grida.test",
+        exchange: async () => {},
+        closeAccount: () => {},
+        readLegacyOnboarding: async () => false,
+      },
+      clear_hosted_session: clear,
+    });
+
+    await entry.open();
+    first.close();
+    expect(entry.window).toBeNull();
+    await entry.reconcile({ focus: true });
+    expect(entry.ipcRoleFor(first as never)).toBeNull();
+    expect(entry.ipcRoleFor(reopened as never)).toBe("main");
+    expect(clear).not.toHaveBeenCalled();
+
+    reopened.close();
+    subject = "bob";
+    const activating = entry.reconcile({ focus: true });
+    await vi.waitFor(() => expect(clear).toHaveBeenCalledOnce());
+    expect(entry.isMain).toBe(false);
+    expect(replacement.loadURL).not.toHaveBeenCalled();
+    drain.resolve();
+    await activating;
+    expect(entry.ipcRoleFor(replacement as never)).toBe("main");
+    expect(clear).toHaveBeenCalledOnce();
+  });
+
   it("revokes admission and drops focus probes during committed quit", async () => {
     const window = makeWindow();
     const auxiliary = makeWindow();
@@ -1215,6 +1261,9 @@ function makeController(
       completed: boolean
     ) => void | Promise<void>;
     startup_main_path?: string;
+    hosted_account?: ConstructorParameters<
+      typeof DesktopEntryWindow
+    >[0]["hosted_account"];
     clear_hosted_session?: () => Promise<void>;
     before_authenticated_entry?: () => Promise<void>;
     on_role_change?: (
@@ -1250,6 +1299,7 @@ function makeController(
     account,
     preferences,
     startup_main_path: options.startup_main_path ?? "/desktop/welcome",
+    hosted_account: options.hosted_account,
     clear_hosted_session: options.clear_hosted_session,
     before_authenticated_entry: options.before_authenticated_entry,
     on_role_change: options.on_role_change,

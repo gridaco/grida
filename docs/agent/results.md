@@ -37,8 +37,8 @@ again.
 
 Sent images appear on their own outside the message's text bubble, without a
 card frame, filename or dimensions caption. When you steer a queued message,
-its images appear beside it at the point it entered the turn. Other attachments
-keep individual cards. Select a supported image preview to inspect it fullscreen.
+its images appear beside it at the point it entered the turn. Project audio and
+video can play inline. Other attachments keep individual cards. Select a supported image preview to inspect it fullscreen.
 The image starts fitted to the window. Zoom and pan to inspect details, then
 press Escape or choose **Close**. Opening a preview does not ask the model to
 run again.
@@ -49,13 +49,61 @@ This works even if the current model does not take images. The model may have
 received a smaller prepared PNG, so zooming into the original does not prove
 that the model inspected those details.
 
-A referenced video can carry a small still preview. Enlarging, copying or
-downloading that still does not open the original referenced file or play the
-video. Previewing changes neither model input nor filesystem permissions.
+A video outside the project or a reference without a verified project path
+can still have a poster. Opening the poster enlarges the saved still. It
+doesn't open the source file. Previewing an attachment leaves model input
+and file permissions unchanged.
 
 Files without a supported preview, including PDFs, SVGs and HTML, remain file
 cards. Folder cards have no media preview or total size. An older Desktop
 build without retained-image reading support also keeps the file card.
+
+## Preview an image from the project
+
+An image embedded in a reply appears inline. Select it to open it fullscreen.
+Relative project images also work in a popped-out chat.
+
+An image link such as **Open the generated image** stays a text link. Select
+it to open the project file in a tab. In a view without project tabs, such as
+Videos, selecting the link opens the image fullscreen.
+
+Right-click the image inline or fullscreen to **Copy Image**. To locate the
+original file, choose **Reveal in Finder** on macOS or **Show in File Manager**
+on Linux. Only images backed by a project file offer this shortcut.
+
+The preview reads the current file. If you move or delete it, the chat can
+show **Image unavailable**. Restore it at the same path and reopen the chat.
+
+In Desktop, [Claude or Codex](./desktop-settings.md#agents) can link back to an
+image already shown in the same chat. For example, Codex may save a generated
+image outside your project. If the link matches the original path, selecting
+it opens the chat's saved copy fullscreen. You can copy or download it.
+This copy won't reflect later edits to the file. An unrelated path outside
+the project won't load.
+
+## Play audio or video from the project
+
+When an agent links to a project clip or track in a reply, look for a player
+below the link. A project file you mention or attach can also have a player
+beside your message. Select **Play** to start. Drag the timeline to seek, or
+use the speed and volume controls.
+
+Video controls fade when you stop moving the pointer, even on a paused
+frame. Move the pointer or press Tab to show them. Select **Fullscreen**
+to expand the clip and press Escape to return to chat.
+
+Short audio clips can show a waveform on the seek bar, including when you
+open the workspace from Home or pop out the chat. You can start
+playing or seeking before it appears. Longer tracks and files without a
+preview keep the regular seek bar.
+
+To find the original, right-click anywhere on the player and choose
+**Reveal in Finder** on macOS or **Show in File Manager** on Linux.
+This works in a popped-out chat too.
+
+The player reads the current project file. If a file moves, restore it at
+the original path and reopen the chat. Playback depends on support for the
+file's codec. Web links stay links.
 
 ## Inspect an image the agent viewed
 

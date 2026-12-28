@@ -27,6 +27,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Hono } from "hono";
 import { accepts } from "hono/accepts";
 import { ImageClient } from "@grida/ai";
+import { VisualModels } from "@grida/ai/catalogue";
 import type { MediaPersistence, SecretsStore } from "@grida/daemon/server";
 import type { ModelCatalogStore } from "../../providers/model-catalog";
 import {
@@ -122,31 +123,53 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
       quality,
       background,
     } = r.data;
+    const execution = deps.retained_image_execution;
+    const operationId =
+      execution && c.req.header(RetainedImageOperation.header);
+    if (operationId !== undefined && !RetainedImageOperation.isId(operationId))
+      return c.json({ error: "invalid image operation" }, 400);
+
+    const unavailable = (error: ImageModelUnavailableError) =>
+      c.json(
+        { error: error.message, code: error.code, model_id: error.model_id },
+        400
+      );
+
+    // Only OpenRouter can have an accepted retained operation. Its receipt
+    // outlives the catalogue entry, including for an automatic selection.
     let resolved;
     try {
-      resolved = await resolveImageModel(
-        {
-          secrets,
-          gg,
-          gg_base_url,
-          provider_http,
-          catalog,
-          runtime_catalogue,
-          gg_catalog,
-        },
-        model_id,
-        {
-          ...(provider ? { explicit: provider } : {}),
-          background,
-        }
-      );
-    } catch (e) {
-      if (e instanceof ImageModelUnavailableError) {
-        return c.json(
-          { error: e.message, code: e.code, model_id: e.model_id },
-          400
+      if (
+        operationId &&
+        execution &&
+        !(await execution.allowsFallback(operationId, c.req.raw.signal))
+      ) {
+        if (
+          (provider && provider !== "openrouter") ||
+          !model_id ||
+          Buffer.byteLength(model_id) > 256
+        )
+          throw new ImageClient.Failure("generation_failed");
+      } else {
+        resolved = await resolveImageModel(
+          {
+            secrets,
+            gg,
+            gg_base_url,
+            provider_http,
+            catalog,
+            runtime_catalogue,
+            gg_catalog,
+          },
+          model_id,
+          {
+            ...(provider ? { explicit: provider } : {}),
+            background,
+          }
         );
       }
+    } catch (e) {
+      if (e instanceof ImageModelUnavailableError) return unavailable(e);
       return c.json({ error: "image generation failed", model_id }, 502);
     }
 
@@ -155,21 +178,16 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
         ? (`${Math.round(width)}x${Math.round(height)}` as `${number}x${number}`)
         : undefined;
 
-    const execution = deps.retained_image_execution;
-    const operationId =
-      execution && c.req.header(RetainedImageOperation.header);
-    if (operationId !== undefined && !RetainedImageOperation.isId(operationId))
-      return c.json({ error: "invalid image operation" }, 400);
-
+    const providerId = resolved?.provider_id ?? "openrouter";
+    const modelId = resolved?.model_id ?? model_id;
     let generation;
     let completedOperationId: string | undefined;
     try {
-      const provider = resolved.provider_id;
       let delegated;
       if (
         operationId &&
         execution &&
-        provider === "openrouter" &&
+        providerId === "openrouter" &&
         (n ?? 1) === 1 &&
         aspect_ratio === undefined &&
         seed === undefined &&
@@ -184,16 +202,23 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
       ) {
         delegated = await execution.generate({
           operationId,
-          modelId: resolved.model_id,
-          bindingId: resolved.binding_id,
-          provider,
+          modelId,
+          bindingId: resolved?.binding_id ?? null,
+          provider: providerId,
           prompt,
           ...(size && { size }),
           ...(quality && { quality }),
           ...(background && { background }),
-          credential: await captureCredential(secrets, provider),
+          credential: await captureCredential(secrets, providerId),
           signal: c.req.raw.signal,
         });
+      }
+      if (
+        delegated?.kind === "refused" &&
+        delegated.code === "provider_unavailable" &&
+        resolved
+      ) {
+        return unavailable(new ImageModelUnavailableError(modelId, providerId));
       }
       if (delegated?.kind === "refused")
         throw new ImageClient.Failure(delegated.code);
@@ -209,14 +234,35 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
         completedOperationId = operationId;
         generation = { images: [delegated.image] };
       } else {
-        // Even an ineligible request may reuse an ID FX already accepted.
+        // A receipt-only request can never fall back. Recheck an ineligible
+        // request in case the operation was accepted during resolution.
         if (
-          operationId &&
-          !delegated &&
-          execution &&
-          !(await execution.allowsFallback(operationId, c.req.raw.signal))
+          !resolved ||
+          (operationId &&
+            !delegated &&
+            execution &&
+            !(await execution.allowsFallback(operationId, c.req.raw.signal)))
         )
           throw new ImageClient.Failure("generation_failed");
+        // The catalogue may have changed while Main checked the operation.
+        // Recheck only the captured BYOK route, even for automatic selections.
+        if (operationId && runtime_catalogue && providerId !== "gg") {
+          const current = VisualModels.image(
+            await runtime_catalogue(),
+            model_id,
+            providerId,
+            false,
+            background
+          );
+          if (
+            current?.model_id !== modelId ||
+            current.provider_id !== providerId ||
+            current.binding_id !== resolved.binding_id
+          )
+            return unavailable(
+              new ImageModelUnavailableError(modelId, providerId)
+            );
+        }
         generation = await resolved.generate({
           prompt,
           n: n ?? 1,
@@ -241,7 +287,7 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
         scope: "agent-host-images",
         label: "image generation failed",
         model_id,
-        provider_id: resolved.provider_id,
+        provider_id: providerId,
       });
     }
 
@@ -273,8 +319,8 @@ export function registerImagesRoutes(app: Hono, deps: ImagesRoutesDeps) {
     }
 
     return c.json({
-      model_id: resolved.model_id,
-      provider_id: resolved.provider_id,
+      model_id: modelId,
+      provider_id: providerId,
       images,
     });
   });

@@ -399,7 +399,16 @@ async function fixture(root) {
       };
       let next;
       let answer = "Fixture image";
-      if (phase === "generate") {
+      // A new chat also requests a tool-free title. It can arrive before
+      // the first turn and must not advance the media fixture.
+      if (
+        offered.length === 0 &&
+        JSON.stringify(body.input ?? body.messages)?.includes(
+          "Write a short title for a new chat"
+        )
+      ) {
+        answer = "Fixture media";
+      } else if (phase === "generate") {
         assert(offers(commandName), "Expected the packaged FX command tool");
         assert(!offers("generate_video") && !offers("list_media_routes"));
         const instructions = subscription
@@ -1061,7 +1070,7 @@ try {
     until(description, () =>
       chat.evaluate(`(async () => {
       const turn = document.querySelector('[data-testid="native-turn-activity"][data-state="collapsed"]');
-      const image = turn?.querySelector('figure img[alt="image"][src^="blob:"]');
+      const image = turn?.querySelector('img[alt="image"][src^="blob:"]');
       const workflow = turn?.querySelector('figure img[alt="compass"][src^="blob:"]');
       if (!image?.naturalWidth || !workflow?.naturalWidth || image.src === ${JSON.stringify(previousSource)}) return;
       if (${includeVideo}) {

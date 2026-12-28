@@ -7,7 +7,7 @@ export {
   catalogViewOnMiss,
   CATALOG_PATH,
   type RefreshReason,
-} from "./model-catalog";
+} from "./catalogue/compat/model-catalog";
 export { liveGgMediaDeps } from "./gg-session";
 export {
   GridaGatewayAuthError,

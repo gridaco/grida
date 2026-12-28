@@ -12,8 +12,13 @@ Available in Grida Desktop on macOS and Linux. Headless and ACP clients choose
 their provider and model when they start the host.
 [Connect an agent client](./clients.md#build-the-host)
 
-The model connection decides which inputs and tools a Desktop chat offers.
-Desktop can run chat on:
+On a Mac with Apple silicon, [Claude and Codex](./desktop-settings.md#agents)
+use their own sign-ins and model lists. Open the ring in the composer
+to see the limits, reset times and credits the agent reports. Missing
+readings stay hidden. Claude may need an active chat to report usage.
+
+For Grida, the model connection decides which inputs and tools a Desktop
+chat offers. You can choose any of these connections.
 
 - your connected **ChatGPT subscription**;
 - **Grida Gateway**, under your Grida account or through a saved Gateway API key;

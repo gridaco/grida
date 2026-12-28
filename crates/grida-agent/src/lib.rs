@@ -19,6 +19,7 @@ pub mod launch_permissions;
 pub mod loopback_bearer;
 pub mod mcp;
 pub mod mcp_client;
+mod model_catalogue;
 pub mod permissions;
 pub mod process;
 pub mod processes;

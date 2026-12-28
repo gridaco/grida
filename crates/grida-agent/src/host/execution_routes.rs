@@ -673,3 +673,50 @@ impl Host {
         self.check_execution(view).await
     }
 }
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[tokio::test]
+async fn supervised_responses_window_precedes_the_bundled_wire_selector_capacity() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let home = root.join("credentials");
+    grida_auth::ProviderStore::new(home.clone())
+        .unwrap()
+        .set(crate::custody::DESKTOP_OPENAI_PROJECT, "fixture-key")
+        .unwrap();
+    let provider = ProviderOptions {
+        endpoint: "https://api.openai.com/v1".into(),
+        protocol: ProviderProtocol::Responses,
+        model: ModelId::new("openai/gpt-6.1-sol").unwrap(),
+        credential_home: Some(home),
+        credential_env: None,
+        max_output_tokens: 1024,
+        compatible_output_limit_field: None,
+        llama_cpp_input_count: false,
+        reasoning: false,
+    };
+    let supervisor = SupervisedProvider::default()
+        .with_model_binding(Some(ModelId::new("gpt-6.1-sol").unwrap()), false)
+        .unwrap();
+    let host = Host::open_supervised(&root.join("state"), provider, supervisor).unwrap();
+    let window = |host: &Host| {
+        let config = Configuration::check(&root).unwrap().active;
+        host.execution()
+            .unwrap()
+            .context_limits(&config)
+            .window
+            .unwrap()
+            .get()
+    };
+    assert_eq!(window(&host), 272_000);
+    std::fs::write(
+        root.join(crate::configuration::SOURCE_FILE),
+        "schema_version = 1\nmodel_context_window = 1200000\n",
+    )
+    .unwrap();
+    assert_eq!(window(&host), 1_050_000);
+    let host = host
+        .with_model_context_window(NonZeroU64::new(64_000).unwrap())
+        .unwrap();
+    assert_eq!(window(&host), 64_000);
+}

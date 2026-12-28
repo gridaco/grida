@@ -3,6 +3,7 @@
 use crate::custody::{
     CapturedCredential, CredentialFormat, CredentialSource, DESKTOP_OPENAI_PROJECT,
 };
+use crate::model_catalogue::{openrouter_png_model, responses_png_model, responses_window};
 use crate::supervised_provider::SupervisedProvider;
 
 use agent_kit_core::authority::AuthorityBinding;
@@ -21,13 +22,11 @@ use reqwest::header::{
 };
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::error::Error as _;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -308,46 +307,7 @@ fn responses_context_window(target: &Url, model: &ModelId) -> Option<NonZeroU64>
     if target.as_str() != "https://api.openai.com/v1/responses" {
         return None;
     }
-    #[derive(serde::Deserialize)]
-    struct Facts {
-        windows: BTreeMap<String, NonZeroU64>,
-    }
-    static FACTS: OnceLock<Facts> = OnceLock::new();
-    let facts = FACTS.get_or_init(|| {
-        serde_json::from_str(include_str!("../data/responses-context-windows.json"))
-            .expect("generated model context facts")
-    });
-    facts.windows.get(model.as_str()).copied()
-}
-
-fn responses_png_model(model: &ModelId) -> bool {
-    #[derive(serde::Deserialize)]
-    struct Facts {
-        models: Vec<ModelId>,
-    }
-    static FACTS: OnceLock<Facts> = OnceLock::new();
-    FACTS
-        .get_or_init(|| {
-            serde_json::from_str(include_str!("../data/responses-png-models.json"))
-                .expect("generated OpenAI PNG binding facts")
-        })
-        .models
-        .contains(model)
-}
-
-fn openrouter_png_model(model: &ModelId) -> bool {
-    #[derive(serde::Deserialize)]
-    struct Facts {
-        models: Vec<ModelId>,
-    }
-    static FACTS: OnceLock<Facts> = OnceLock::new();
-    FACTS
-        .get_or_init(|| {
-            serde_json::from_str(include_str!("../data/openrouter-png-models.json"))
-                .expect("generated OpenRouter PNG binding facts")
-        })
-        .models
-        .contains(model)
+    responses_window(model)
 }
 
 impl StreamingTransport for HttpTransport {
@@ -858,6 +818,28 @@ mod tests {
             .unwrap();
             assert_eq!(host.accepts_images(), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn a_known_selector_alone_cannot_enable_openrouter_images() {
+        let state = tempfile::tempdir().unwrap();
+        let mut provider = options(ProviderProtocol::OpenAiCompatible);
+        provider.model = ModelId::new("openai/gpt-6.2-sol").unwrap();
+        for endpoint in ["https://openrouter.ai/api/v1", "http://127.0.0.1:1/v1"] {
+            provider.endpoint = endpoint.into();
+            let transport = HttpTransport::new(state.path(), &provider, None).unwrap();
+            assert!(!transport.accepts_compatible_png(&provider.model));
+        }
+    }
+
+    #[test]
+    fn a_custom_responses_host_can_take_png_without_the_openai_context_window() {
+        let state = tempfile::tempdir().unwrap();
+        let mut provider = options(ProviderProtocol::Responses);
+        provider.model = ModelId::new("gpt-6.1-sol").unwrap();
+        let transport = HttpTransport::new(state.path(), &provider, None).unwrap();
+        assert!(transport.accepts_responses_png(&provider.model));
+        assert!(transport.verified_context_window(&provider.model).is_none());
     }
 
     #[test]

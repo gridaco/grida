@@ -18,21 +18,39 @@ and **Goal** badges, and model and effort picker. Available actions depend on
 what your installed Desktop and selected connection support. Home has no running
 turn or waiting queue to control.
 
+On a Mac with Apple silicon, [choose Claude or Codex](./desktop-settings.md#agents)
+to use your local installation. Browse the previous model list while the agent
+checks which models are available. The picker shows the last known selection
+and updates automatically. You can type and send during the check. To change
+models, wait for the current options to arrive.
+
 Choose the destination workspace on Home, write a request, and send. The
 workspace opens with a new chat using the model, effort and intents you chose.
-Drop an image, file or folder anywhere on Home to stage it in the composer;
-the shared **Drop to attach** overlay covers the whole Home window.
+With Grida, drop an image, file or folder anywhere on Home to stage it in
+the composer. The **Drop to attach** overlay covers the whole Home window.
 An attached image or file travels with the request. If the connection cannot
 accept it, Grida keeps the attachment and request in the composer for you to
 resolve; it does not send the text alone. Reloading before that first send can
 lose the original selected file. Its card then asks you to attach it again;
 remove or replace it before sending.
 
-Home also offers reference galleries and slide templates. References become
+Home's reference galleries and slide templates use Grida. References become
 links in the first message. A template is copied into the destination workspace,
 and the message identifies the copy to adapt. **Slides** and **Images** describe
 the requested outcome; they do not change the agent's permissions or make an
 unsupported tool available.
+
+## Send while a local agent connects
+
+In a Claude or Codex workspace chat, press **Send**. Your message appears
+right away. Keep typing in the same box after pressing Enter or clicking
+**Send**. You can queue or steer your next message once the turn starts.
+
+If you press **Stop** before the agent starts or the connection fails, the
+message returns to the composer. If you've already started another draft,
+that draft stays in place. The first message stays in the chat marked
+**Message wasn’t sent**. Empty the composer and choose **Edit** to restore
+it, or choose **Dismiss** to discard it.
 
 ## Steer the current turn
 
@@ -42,6 +60,16 @@ revise the second one” belongs in the current turn if the agent is still
 editing the deck. Clicking **Send** or pressing Enter uses your **Follow-up
 behavior** preference under **Settings → Personalization**. The default is
 **Queue**.
+
+Claude and Codex both accept **Steer**.
+The agent may pick up the correction at its next tool call or just after
+the current reply. If the agent declines the correction before accepting it,
+the message stays in the queue for review. You can queue more messages
+while the agent picks up a correction.
+
+This preference also applies to [Videos comments](../editor/video/comments.md)
+in Claude and Codex chats. Each comment travels with the target you chose.
+You can keep typing a separate draft in Chat.
 
 **Steer** addresses the running turn you see and uses that turn's model,
 effort, and permissions. You can steer with Ultra selected. Steering an active
@@ -68,6 +96,18 @@ turn finishes normally, the next waiting message starts automatically when
 there is room to run it. Each waiting message keeps the model and effort you
 selected when you sent it. Plan messages show **Plan** on the row.
 
+In a Claude or Codex chat, you can change the model, effort, access and
+other available options while a reply runs. For example, queue a review
+with read-only access, then choose a different mode for your next message.
+The current turn continues with its original permissions. Moving the review
+or editing its text keeps it read-only.
+
+Desktop checks each waiting message’s choices with the agent before it runs.
+If the agent no longer offers an option you chose, the queue pauses. You
+can remove that message and send it again with an available option. After
+reconnecting, you may need to confirm Full access or a custom permission
+profile again before resuming.
+
 Hover or focus a waiting message to read its full text, including line breaks.
 Every message keeps its queue icon. An attached image also shows a leading
 thumbnail when its preview is available.
@@ -89,8 +129,10 @@ or **Restore original**. A queued Goal can be removed and sent again with a
 revised objective.
 
 Press ↑ in an empty composer to open the most recent waiting message when
-it is editable. Use **Send** to return your revision or Escape to restore the
-original.
+it is editable. Its row leaves the list while you edit. Use **Send** to
+return your revision or Escape to restore the original, even if another
+message has started. If you clear a text-only edit, **Cancel edit** also
+restores the original. A video comment can keep its target with no note.
 
 When the queue is empty, ↑ recalls a sent prompt. If you already staged a file,
 ↑ copies only the text from the waiting or sent message into the current draft.
@@ -288,8 +330,27 @@ With system notifications turned on, Desktop tells you when a workspace chat
 finishes, fails or ends with an uncertain result while you’re away from that
 chat. This includes viewing another chat in the same project. When a turn
 succeeds, the notification shows the chat title and a short
-excerpt from the final reply. If the chat has no title, it shows **Grida
-Agent**. If the reply has no preview text, it shows **Turn completed**.
+plain-text excerpt from the final reply. When the reply includes a written
+explanation, the preview skips tables and separate rows of download links.
+A table on its own appears as readable text. Open the chat for the full
+reply. If the chat has no title, the agent's name appears instead. If the
+reply has no preview text, it shows **Turn completed**.
+
+Notifications work with Grida, Claude and Codex.
+Click a notification to return to its conversation, even if another agent
+is open. You can also reopen a closed project this way while Grida is still
+running. Approval requests can notify you when the project is out of focus.
+They show a generic message. Open the chat to review the request.
+
+If you choose **Stop**, queued messages stay on hold. A confirmed stop is
+quiet. If the reply finished first, it still appears as a completed turn.
+Claude and Codex show a reason when they decline a request or reach a limit.
+If the connection drops before the result arrives, check the project before
+trying again. Grida won’t automatically resend the message.
+
+The chat list updates while you work in another conversation. A reply
+stays unread while the window is in the background or the reply is off
+screen. View it in the focused chat to clear the indicator.
 
 Automatic compaction stays silent in system notifications. The following
 reply can still notify you. When you run `/compact` yourself, Desktop can

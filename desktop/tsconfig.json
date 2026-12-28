@@ -22,6 +22,13 @@
       "react/*": ["./node_modules/@types/react/*"]
     }
   },
-  "exclude": ["node_modules", "dist", "out", ".vite", ".native-resources"],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "out",
+    ".vite",
+    ".acp-dev",
+    ".native-resources"
+  ],
   "include": ["**/*", "../extensions/*/web-preview.ts"]
 }

@@ -139,6 +139,7 @@ it.skipIf(process.platform === "win32")(
       const { NativeDesktopAgent } = await import("./native-desktop-agent");
       agent = await NativeDesktopAgent.prepareFresh(account, base, {
         provider: "chatgpt",
+        onLifecycle: () => {},
         openExternal: async () => {},
         chatGptImages: true,
       });
@@ -257,7 +258,7 @@ it.skipIf(process.platform === "win32")(
         }),
         base,
         { workspace: [], launch: [] },
-        { openExternal: async () => {} }
+        { onLifecycle: () => {}, openExternal: async () => {} }
       );
       const document = "11111111-1111-4111-8111-111111111111";
       await agent.ensureDocument(document, () => {});
@@ -413,6 +414,7 @@ it.skipIf(process.platform === "win32")(
         base,
         {
           provider: "gateway",
+          onLifecycle: () => {},
           openExternal: async () => {},
           selectableProfiles: true,
         }
@@ -557,7 +559,7 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
         }),
         runtime.resourcesPath,
         protection,
-        { openExternal: async () => {} }
+        { onLifecycle: () => {}, openExternal: async () => {} }
       );
       sidecar.findWorkspace.mockResolvedValueOnce({
         ...workspace,
@@ -701,7 +703,7 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
         }),
         resources!,
         { workspace: [source.userDataPath], launch: [source.userDataPath] },
-        { openExternal: async () => {} }
+        { onLifecycle: () => {}, openExternal: async () => {} }
       );
       owner = agent;
       const selections = await NativeChatSelections.open({
@@ -840,7 +842,7 @@ it.runIf(Boolean(resources) && process.platform === "darwin")(
         }),
         resources!,
         { workspace: [source.userDataPath], launch: [source.userDataPath] },
-        { openExternal: async () => {} }
+        { onLifecycle: () => {}, openExternal: async () => {} }
       );
       const parent = await agent.rootDeck(workspace.id);
       const child = await agent.nestedDeck(workspace.id, "slides.canvas");
@@ -1268,6 +1270,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         resources!,
         {
           provider: "gateway",
+          onLifecycle: () => {},
           openExternal: async () => {},
           selectableProfiles: true,
         }
@@ -2262,6 +2265,8 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
       "alias.txt",
     ];
     const received: string[] = [];
+    const onLifecycle =
+      vi.fn<import("./native-desktop-agent").DesktopChatLifecycle>();
     let agent: import("./native-desktop-agent").NativeDesktopAgent | undefined;
     try {
       for (const folder of [
@@ -2313,8 +2318,11 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
                       id: `read-${received.length}`,
                       type: "function",
                       function: {
-                        name: "read_file",
-                        arguments: JSON.stringify({ path: next }),
+                        name: "exec_command",
+                        arguments: JSON.stringify({
+                          cmd: `/bin/cat '${next}'`,
+                          access: "read",
+                        }),
                       },
                     },
                   ],
@@ -2345,6 +2353,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         resources!,
         {
           provider: { kind: "endpoint", id: "fixture" },
+          onLifecycle,
           openExternal: vi.fn<() => Promise<void>>(),
           workspaceCatalogRoot: path.dirname(catalog.directory),
           workspaceGrant: catalog.fileGrant.bind(catalog),
@@ -2376,6 +2385,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         { timeout: 6000 }
       );
       expect(received).toHaveLength(5);
+      expect(onLifecycle).not.toHaveBeenCalled();
       const providerContext = received.join("\n");
       expect(providerContext).toContain("Launch deck content");
       expect(providerContext).not.toContain("Parent workspace content");
@@ -2392,6 +2402,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         )
       ).toContain("Finished checking the deck boundary.");
       expect(received).toHaveLength(5);
+      expect(onLifecycle).not.toHaveBeenCalled();
       await agent.forgetWorkspace(selected.id);
       expect(agent.currentNestedDeck(selected.id, one.workspaceId)).toBeNull();
       expect(agent.currentNestedDeck(selected.id, two.workspaceId)).toBeNull();
@@ -2554,7 +2565,11 @@ it.runIf(Boolean(resources) && process.platform !== "win32").each([
           fetch: vi.fn<typeof fetch>(),
         }),
         resources!,
-        { provider: selection, openExternal: vi.fn<() => Promise<void>>() }
+        {
+          provider: selection,
+          onLifecycle: () => {},
+          openExternal: vi.fn<() => Promise<void>>(),
+        }
       );
       if (selection.kind === "endpoint" && keyed) {
         await secrets.set(selection.id, key);
@@ -2730,7 +2745,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
           fetch: accountHttp,
         }),
         resources!,
-        { provider: "chatgpt", openExternal: browser }
+        { provider: "chatgpt", onLifecycle: () => {}, openExternal: browser }
       );
       const oauth = agent.chatgptOAuth!;
       const status = await oauth.status();
@@ -2959,6 +2974,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
           resources!,
           {
             provider: "gateway",
+            onLifecycle: () => {},
             openExternal: async () => {},
             selectableProfiles: true,
           }

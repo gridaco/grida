@@ -21,11 +21,12 @@ import { requirePrivateDirectory } from "./native-agent-hooks";
 
 type Bind = (
   request: RetainedImageRequest,
-  quote: (call: HostedImageCall) => Promise<HostedCallForecast | undefined>
+  quote?: (call: HostedImageCall) => Promise<HostedCallForecast | undefined>
 ) => Promise<
   | Readonly<{
       fundingId: string;
-      adapter: HostedImageAdapter;
+      adapter?: HostedImageAdapter;
+      refused?: () => boolean;
     }>
   | Readonly<{ kind: "refused"; code: "provider_unavailable" }>
   | undefined
@@ -83,20 +84,23 @@ export class FxImageCall implements RetainedImageExecution {
       return { kind: "refused", code: "invalid_input" };
     const { signal, operationId: requestId } = request;
     try {
-      const binding = await this.bind(request, (call) =>
-        this.quote(call, signal)
+      const recover =
+        request.bindingId === null ||
+        !(await this.allowsFallback(requestId, signal));
+      const binding = await this.bind(
+        request,
+        recover ? undefined : (call) => this.quote(call, signal)
       );
       if (!binding) {
         // A changed or unavailable binding cannot send an existing operation
         // through the original provider path again.
-        return (await this.allowsFallback(requestId, signal))
+        return !recover && (await this.allowsFallback(requestId, signal))
           ? UNSUPPORTED
           : UNCERTAIN;
       }
       if ("kind" in binding) return binding;
 
       const { fundingId, adapter } = binding;
-      const maxUsd = adapter.forecast.highUsd;
       const route = `${request.modelId}@${request.provider}` as const;
       // Status checks only the request ID and authority. Include the requested
       // image options so a lost reply cannot recover a different submission.
@@ -106,7 +110,9 @@ export class FxImageCall implements RetainedImageExecution {
             "desktop-image-v1",
             fundingId,
             route,
-            request.bindingId,
+            // Every accepted desktop-image-v1 call used the canonical
+            // OpenRouter ID as its exact provider binding.
+            request.bindingId ?? request.modelId,
             request.prompt,
             request.size ?? "auto",
             request.background ?? "auto",
@@ -114,6 +120,20 @@ export class FxImageCall implements RetainedImageExecution {
           ])
         )
         .digest("hex");
+      if (recover) {
+        const offline = new this.sdk({
+          directory: this.directory,
+          authority,
+          env: { GRIDA_FX_BIN: this.executable, GRIDA_FX_NETWORK: "off" },
+        });
+        return await this.result(
+          await offline.status(requestId, { signal }),
+          requestId,
+          route
+        );
+      }
+      if (!adapter) return UNCERTAIN;
+      const maxUsd = adapter.forecast.highUsd;
       const client = new this.sdk({
         directory: this.directory,
         authority,
@@ -141,13 +161,24 @@ export class FxImageCall implements RetainedImageExecution {
           signal: AbortSignal.timeout(15_000),
         });
       }
-      if (result.status === "refused") return refuse(result.error.code);
-      if (result.status !== "ok" || result.route !== route) return UNCERTAIN;
-      const image = await this.readImage(requestId, result.artifact);
-      return image ? { kind: "complete", image } : UNCERTAIN;
+      if (binding.refused?.())
+        return { kind: "refused", code: "provider_unavailable" };
+      return await this.result(result, requestId, route);
     } catch {
       return UNCERTAIN;
     }
+  }
+
+  private async result(
+    result: HostedCallResult,
+    requestId: string,
+    route: string
+  ): Promise<RetainedImageResult> {
+    if (result.requestId !== requestId) return UNCERTAIN;
+    if (result.status === "refused") return refuse(result.error.code);
+    if (result.status !== "ok" || result.route !== route) return UNCERTAIN;
+    const image = await this.readImage(requestId, result.artifact);
+    return image ? { kind: "complete", image } : UNCERTAIN;
   }
 
   private async quote(call: HostedImageCall, signal: AbortSignal) {

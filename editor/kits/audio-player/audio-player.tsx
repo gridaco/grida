@@ -1,7 +1,10 @@
 "use client";
 
 import {
+  createContext,
+  useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -12,8 +15,14 @@ import { Music2, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { Button } from "@app/ui/components/button";
 import { Slider } from "@app/ui/components/slider";
 import { cn } from "@app/ui/lib/utils";
+import { PlaybackSpeed } from "@/components/playback-speed";
 import { AudioPlayback } from "./playback";
 import { AudioWaveform } from "./waveform";
+
+/** A host may resolve custom media URLs to peaks in its own trusted context. */
+export const AudioWaveformLoader = createContext<
+  AudioWaveform.Loader | undefined
+>(undefined);
 
 export type AudioPlayerArtwork = {
   src: string;
@@ -30,51 +39,61 @@ export type AudioPlayerAction = {
 type AudioPlayerSharedProps = {
   source: string | Blob;
   title: string;
+  active?: boolean;
+  onDurationChange?: (durationSeconds: number | null) => void;
+  className?: string;
+};
+
+type AudioPlayerMetadata = {
   subtitle?: string;
   eyebrow?: string;
   details?: string;
   actions?: readonly AudioPlayerAction[];
-  active?: boolean;
-  className?: string;
 };
-
-export type AudioPlayerVisualization = "artwork" | "waveform";
 
 export type AudioPlayerProps = AudioPlayerSharedProps &
   (
-    | {
+    | (AudioPlayerMetadata & {
         visualization?: "artwork";
         artwork?: AudioPlayerArtwork;
-      }
+      })
+    | (AudioPlayerMetadata & { visualization: "waveform"; artwork?: never })
     | {
-        visualization: "waveform";
-        artwork?: never;
+        visualization: "compact";
+        titleHref?: string;
+        onTitleClick?: () => void;
       }
   );
+
+export type AudioPlayerVisualization = NonNullable<
+  AudioPlayerProps["visualization"]
+>;
 
 type WaveformState =
   | { kind: "idle" | "loading" | "failed" }
   | { kind: "ready"; peaks: number[] };
 
+function ignoreContextClick(event: ReactPointerEvent<HTMLSpanElement>) {
+  if (event.button !== 0 || event.ctrlKey) event.preventDefault();
+}
+
 /** Opinionated single-track audio playback for URL and Blob sources. */
-export function AudioPlayer({
-  source,
-  title,
-  subtitle,
-  eyebrow,
-  details,
-  artwork,
-  visualization = "artwork",
-  actions = [],
-  active = true,
-  className,
-}: AudioPlayerProps) {
+export function AudioPlayer(props: AudioPlayerProps) {
+  const {
+    source,
+    title,
+    visualization = "artwork",
+    active = true,
+    className,
+  } = props;
+  const compact = visualization === "compact";
   const audioRef = useRef<HTMLAudioElement>(null);
   const playbackAttemptRef = useRef(0);
   const lastAudibleVolumeRef = useRef(1);
   const [duration, setDuration] = useState(0);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [rate, setRate] = useState(1);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [metadataReady, setMetadataReady] = useState(false);
@@ -82,6 +101,7 @@ export function AudioPlayer({
   const [waveform, setWaveform] = useState<WaveformState>({ kind: "idle" });
   const showTenths = duration > 0 && duration < 1;
 
+  // Compact uses a phrasing-only root, so changing layout replaces the audio element.
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -89,8 +109,11 @@ export function AudioPlayer({
     playbackAttemptRef.current += 1;
 
     setDuration(0);
+    setRate(1);
     setTime(0);
     setPlaying(false);
+    setVolume(audio.volume);
+    setMuted(audio.muted);
     setMetadataReady(false);
     setError(null);
 
@@ -117,11 +140,23 @@ export function AudioPlayer({
       audio.load();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [source]);
+  }, [source, compact]);
 
+  const previewDuration =
+    compact && active && metadataReady && !error ? duration : 0;
+  const loadWaveform = useContext(AudioWaveformLoader);
   useEffect(() => {
     if (visualization !== "waveform") {
       setWaveform({ kind: "idle" });
+      const card = audioRef.current?.parentElement;
+      if (card && previewDuration)
+        return AudioWaveform.preview(
+          card,
+          source,
+          previewDuration,
+          (peaks) => setWaveform({ kind: "ready", peaks }),
+          loadWaveform
+        );
       return;
     }
 
@@ -141,7 +176,7 @@ export function AudioPlayer({
         if (!controller.signal.aborted) setWaveform({ kind: "failed" });
       });
     return () => controller.abort();
-  }, [source, visualization]);
+  }, [source, visualization, previewDuration, loadWaveform]);
 
   useEffect(() => {
     if (!active) {
@@ -215,49 +250,231 @@ export function AudioPlayer({
     setMuted(true);
   };
 
+  const player = (
+    <audio
+      ref={audioRef}
+      preload="metadata"
+      onLoadedMetadata={(event) => {
+        const nextDuration = event.currentTarget.duration;
+        const seconds =
+          Number.isFinite(nextDuration) && nextDuration >= 0
+            ? nextDuration
+            : null;
+        setDuration(seconds ?? 0);
+        props.onDurationChange?.(seconds);
+        setMetadataReady(true);
+        setError(null);
+      }}
+      onRateChange={(event) => setRate(event.currentTarget.playbackRate)}
+      onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
+      onPlay={() => setPlaying(true)}
+      onPause={() => setPlaying(false)}
+      onEnded={() => setPlaying(false)}
+      onVolumeChange={(event) => {
+        const nextVolume = event.currentTarget.volume;
+        if (nextVolume > 0) lastAudibleVolumeRef.current = nextVolume;
+        setVolume(nextVolume);
+        setMuted(event.currentTarget.muted);
+      }}
+      onError={() => {
+        props.onDurationChange?.(null);
+        setMetadataReady(false);
+        setPlaying(false);
+        setError("This audio source could not be played.");
+      }}
+    />
+  );
+  const playButton = (
+    <Button
+      type="button"
+      size="icon-lg"
+      className={cn("rounded-full shadow-sm", compact ? "size-9" : "size-12")}
+      onClick={() => void togglePlayback()}
+      disabled={!active || !metadataReady || Boolean(error)}
+      aria-label={playing ? "Pause" : "Play"}
+    >
+      {playing ? (
+        <Pause className="fill-current" aria-hidden />
+      ) : (
+        <Play className="ml-0.5 fill-current" aria-hidden />
+      )}
+    </Button>
+  );
+  const preview = compact && waveform.kind === "ready" ? waveform.peaks : null;
+  const position = (
+    <Slider
+      min={0}
+      max={duration || 1}
+      step={0.01}
+      value={[Math.min(time, duration || 0)]}
+      disabled={!metadataReady || Boolean(error)}
+      onValueChange={seek}
+      onPointerDown={ignoreContextClick}
+      aria-label="Track position"
+      data-waveform={preview ? true : undefined}
+      className={cn(
+        preview
+          ? "[&_[data-slot=slider-track]]:invisible [&_[data-slot=slider-thumb]]:h-5 [&_[data-slot=slider-thumb]]:w-0.5 [&_[data-slot=slider-thumb]]:bg-primary"
+          : "[&_[data-slot=slider-thumb]]:size-3",
+        compact && "h-6 min-w-0 cursor-pointer"
+      )}
+    />
+  );
+  const speedControl = (
+    <PlaybackSpeed
+      value={rate}
+      onChange={(speed) => {
+        if (audioRef.current) audioRef.current.playbackRate = speed;
+      }}
+      className={compact ? "hidden @min-[15rem]/audio:inline-grid" : undefined}
+    />
+  );
+  const volumeControls = (
+    <span
+      className={cn(
+        "flex shrink-0 items-center",
+        compact ? "gap-1" : "w-24 gap-2"
+      )}
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        className="shrink-0"
+        onClick={toggleMuted}
+        disabled={!metadataReady || Boolean(error)}
+        aria-label={muted || volume === 0 ? "Unmute" : "Mute"}
+      >
+        {muted || volume === 0 ? (
+          <VolumeX aria-hidden />
+        ) : (
+          <Volume2 aria-hidden />
+        )}
+      </Button>
+      <Slider
+        min={0}
+        max={1}
+        step={0.01}
+        value={[muted ? 0 : volume]}
+        disabled={!metadataReady || Boolean(error)}
+        onValueChange={changeVolume}
+        onPointerDown={ignoreContextClick}
+        aria-label="Volume"
+        className={cn(
+          "[&_[data-slot=slider-thumb]]:size-3",
+          compact && "hidden h-4 w-14 @min-[18rem]/audio:flex"
+        )}
+      />
+    </span>
+  );
+  const timing = (
+    <span
+      className={cn(
+        "flex shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground",
+        compact ? "gap-1" : "mt-2 justify-between"
+      )}
+    >
+      <span>{AudioPlayback.formatTime(time, showTenths)}</span>
+      {compact && <span aria-hidden>/</span>}
+      <span>
+        {metadataReady
+          ? AudioPlayback.formatTime(duration, showTenths)
+          : "--:--"}
+      </span>
+    </span>
+  );
+
+  if (props.visualization === "compact") {
+    const { titleHref, onTitleClick } = props;
+    return (
+      <span
+        data-testid="kit-audio-player"
+        data-media-player="audio"
+        role="group"
+        aria-label={title}
+        className={cn(
+          "not-prose @container/audio flex w-full min-w-0 items-center gap-3 rounded-xl border bg-card px-3 py-2.5 text-card-foreground",
+          className
+        )}
+      >
+        {player}
+        {playButton}
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center justify-between gap-2">
+            <span className="truncate text-sm font-medium" title={title}>
+              {titleHref ? (
+                <a
+                  href={titleHref}
+                  draggable={false}
+                  tabIndex={onTitleClick ? undefined : -1}
+                  aria-disabled={!onTitleClick || undefined}
+                  className={
+                    onTitleClick
+                      ? "underline-offset-2 hover:underline"
+                      : "cursor-default"
+                  }
+                  onClick={(event) => {
+                    event.preventDefault();
+                    onTitleClick?.();
+                  }}
+                  onAuxClick={(event) => event.preventDefault()}
+                >
+                  {title}
+                </a>
+              ) : (
+                title
+              )}
+            </span>
+            <span className="flex shrink-0 items-center">
+              {speedControl}
+              {volumeControls}
+            </span>
+          </span>
+          {error ? (
+            <span className="block text-xs text-destructive" role="alert">
+              {error}
+            </span>
+          ) : (
+            <span
+              className="flex items-center gap-3"
+              aria-busy={!metadataReady}
+            >
+              <span className="relative min-w-0 flex-1">
+                {preview && (
+                  <WaveformBars
+                    peaks={preview}
+                    currentTime={time}
+                    duration={duration}
+                    compact
+                  />
+                )}
+                {position}
+              </span>
+              {timing}
+            </span>
+          )}
+        </span>
+      </span>
+    );
+  }
+
+  const { subtitle, eyebrow, details, artwork, actions = [] } = props;
   return (
     <div
       data-testid="kit-audio-player"
+      data-media-player="audio"
       className={cn(
-        "w-full rounded-2xl border bg-card p-5 shadow-sm sm:p-6",
+        "@container/audio w-full rounded-2xl border bg-card p-5 shadow-sm sm:p-6",
         className
       )}
     >
-      <audio
-        ref={audioRef}
-        preload="metadata"
-        onLoadedMetadata={(event) => {
-          const nextDuration = event.currentTarget.duration;
-          setDuration(
-            Number.isFinite(nextDuration) && nextDuration >= 0
-              ? nextDuration
-              : 0
-          );
-          setMetadataReady(true);
-          setError(null);
-        }}
-        onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => setPlaying(false)}
-        onVolumeChange={(event) => {
-          const nextVolume = event.currentTarget.volume;
-          if (nextVolume > 0) lastAudibleVolumeRef.current = nextVolume;
-          setVolume(nextVolume);
-          setMuted(event.currentTarget.muted);
-        }}
-        onError={() => {
-          setMetadataReady(false);
-          setPlaying(false);
-          setError("This audio source could not be played.");
-        }}
-      />
+      {player}
 
       <div
         className={cn(
           "grid items-center gap-6",
           visualization === "artwork" &&
-            "sm:grid-cols-[minmax(12rem,16rem)_minmax(0,1fr)] sm:gap-8"
+            "@xl/audio:grid-cols-[minmax(12rem,16rem)_minmax(0,1fr)] @xl/audio:gap-8"
         )}
       >
         {visualization === "artwork" && <Artwork artwork={artwork} />}
@@ -292,70 +509,15 @@ export function AudioPlayer({
                 onSeek={seekTo}
               />
             ) : (
-              <Slider
-                min={0}
-                max={duration || 1}
-                step={0.01}
-                value={[Math.min(time, duration || 0)]}
-                disabled={!metadataReady || Boolean(error)}
-                onValueChange={seek}
-                aria-label="Track position"
-                className="[&_[data-slot=slider-thumb]]:size-3"
-              />
+              position
             )}
-            <div className="mt-2 flex justify-between font-mono text-[11px] tabular-nums text-muted-foreground">
-              <span>{AudioPlayback.formatTime(time, showTenths)}</span>
-              <span>
-                {metadataReady
-                  ? AudioPlayback.formatTime(duration, showTenths)
-                  : "--:--"}
-              </span>
-            </div>
+            {timing}
           </div>
 
           <div className="mt-4 flex items-center justify-between gap-4">
-            <div className="w-24" aria-hidden />
-            <Button
-              type="button"
-              size="icon-lg"
-              className="size-12 rounded-full shadow-sm"
-              onClick={() => void togglePlayback()}
-              disabled={!active || !metadataReady || Boolean(error)}
-              aria-label={playing ? "Pause" : "Play"}
-            >
-              {playing ? (
-                <Pause className="fill-current" aria-hidden />
-              ) : (
-                <Play className="ml-0.5 fill-current" aria-hidden />
-              )}
-            </Button>
-            <div className="flex w-24 items-center gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="shrink-0"
-                onClick={toggleMuted}
-                disabled={!metadataReady || Boolean(error)}
-                aria-label={muted || volume === 0 ? "Unmute" : "Mute"}
-              >
-                {muted || volume === 0 ? (
-                  <VolumeX aria-hidden />
-                ) : (
-                  <Volume2 aria-hidden />
-                )}
-              </Button>
-              <Slider
-                min={0}
-                max={1}
-                step={0.01}
-                value={[muted ? 0 : volume]}
-                disabled={!metadataReady || Boolean(error)}
-                onValueChange={changeVolume}
-                aria-label="Volume"
-                className="[&_[data-slot=slider-thumb]]:size-3"
-              />
-            </div>
+            <div className="flex w-24">{speedControl}</div>
+            {playButton}
+            {volumeControls}
           </div>
 
           {(details || actions.length > 0) && (
@@ -411,16 +573,6 @@ function WaveformScrubber({
   loading: boolean;
   onSeek: (time: number) => void;
 }) {
-  const values =
-    peaks.length > 0
-      ? peaks
-      : Array<number>(AudioWaveform.DEFAULT_BAR_COUNT).fill(0);
-  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
-  const step = 4;
-  const barWidth = 2.5;
-  const width = values.length * step - (step - barWidth);
-  const height = 80;
-
   const seekFromPointer = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (disabled) return;
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -432,7 +584,7 @@ function WaveformScrubber({
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (disabled) return;
+    if (disabled || event.button !== 0 || event.ctrlKey) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     seekFromPointer(event);
   };
@@ -495,43 +647,78 @@ function WaveformScrubber({
       onPointerMove={onPointerMove}
       onKeyDown={onKeyDown}
     >
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        preserveAspectRatio="none"
-        className="size-full"
-        aria-hidden
-      >
-        {values.map((value, index) => {
-          const barHeight = Math.max(5, Math.sqrt(value) * 64);
-          const played =
-            progress > 0 && (index + 0.5) / values.length <= progress;
-          return (
-            <rect
-              key={index}
-              x={index * step}
-              y={(height - barHeight) / 2}
-              width={barWidth}
-              height={barHeight}
-              rx={barWidth / 2}
-              fill="currentColor"
-              opacity={played ? 0.95 : loading ? 0.12 : 0.24}
-            />
-          );
-        })}
-        {progress > 0 && (
-          <line
-            x1={progress * width}
-            x2={progress * width}
-            y1={4}
-            y2={height - 4}
-            stroke="currentColor"
-            strokeWidth={1.5}
-            vectorEffect="non-scaling-stroke"
-            opacity={0.85}
-          />
-        )}
-      </svg>
+      <WaveformBars
+        peaks={peaks}
+        currentTime={currentTime}
+        duration={duration}
+        loading={loading}
+      />
     </div>
+  );
+}
+
+function WaveformBars({
+  peaks,
+  currentTime,
+  duration,
+  loading,
+  compact,
+}: {
+  peaks: readonly number[];
+  currentTime: number;
+  duration: number;
+  loading?: boolean;
+  compact?: boolean;
+}) {
+  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+  const step = 4;
+  const barWidth = 2.5;
+  const count = peaks.length || AudioWaveform.DEFAULT_BAR_COUNT;
+  const width = count * step - (step - barWidth);
+  const height = 80;
+  // Keep a long thread of clips cheap to lay out. Only the played portion
+  // of this path changes as the position advances.
+  const bars = useMemo(
+    () =>
+      Array.from({ length: count }, (_, index) => {
+        const bar = Math.max(5, Math.sqrt(peaks[index] ?? 0) * 64) - barWidth;
+        return `M${index * step + barWidth / 2} ${((height - bar) / 2).toFixed(1)}v${bar.toFixed(1)}`;
+      }).join(""),
+    [count, peaks]
+  );
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="none"
+      className={cn(
+        "pointer-events-none size-full",
+        compact && "absolute inset-0"
+      )}
+      aria-hidden
+      stroke="currentColor"
+      strokeWidth={barWidth}
+      strokeLinecap="round"
+    >
+      <path d={bars} opacity={loading ? 0.12 : 0.28} />
+      {progress > 0 && (
+        <path
+          d={bars}
+          style={{ clipPath: `inset(0 ${(1 - progress) * 100}% 0 0)` }}
+        />
+      )}
+      {!compact && progress > 0 && (
+        <line
+          x1={progress * width}
+          x2={progress * width}
+          y1={4}
+          y2={height - 4}
+          stroke="currentColor"
+          strokeWidth={1.5}
+          vectorEffect="non-scaling-stroke"
+          opacity={0.85}
+        />
+      )}
+    </svg>
   );
 }
 

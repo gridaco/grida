@@ -882,6 +882,8 @@ export type NativeChatMessage = Readonly<{
 export type NativeChatMessageAttachment = Readonly<{
   name: string;
   mimeType?: string;
+  /** Verified relative path of project audio or video. Playback reads the current workspace file. */
+  workspacePath?: string;
   /** Bytes, when the host recorded the size. */
   size?: number;
   /** A file attached by reference, with the preview the composer showed. */

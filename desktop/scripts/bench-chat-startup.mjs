@@ -20,6 +20,15 @@ async function compileElectronEntry(directory, source, filename, configFile) {
     mode: "production",
     configFile: path.join(desktop, configFile),
     logLevel: "warn",
+    // Match Forge's Main build. A browser export can require document
+    // during module evaluation before the benchmark has opened a window.
+    resolve:
+      configFile === "vite.main.config.ts"
+        ? {
+            conditions: ["node"],
+            mainFields: ["module", "jsnext:main", "jsnext"],
+          }
+        : undefined,
     build: {
       target: "esnext",
       outDir: directory,

@@ -1,10 +1,4 @@
-import {
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type Ref,
-} from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@app/ui/components/button";
 import {
@@ -17,6 +11,7 @@ import {
   revealInFinder,
 } from "@/scaffolds/desktop/workbench/workbench-file-actions";
 import { VideoCommentComposer } from "./comment-composer";
+import type { VideoCommentDraft } from "./comments";
 import { VideoCommentPin } from "./comment-pin";
 import type { MediaContext } from "./media-pane";
 import type {
@@ -24,17 +19,12 @@ import type {
   VideoContextRetarget,
 } from "./context-dismissal";
 
-type MediaCommentDraft = {
-  label: string;
-  send(text: string): string | undefined;
-};
-
 export type PrepareMediaComment = (
   targets: MediaContext["targets"],
   at: [number, number]
-) => Promise<MediaCommentDraft>;
+) => Promise<VideoCommentDraft>;
 
-type CommentCapture = { draft?: MediaCommentDraft; error?: string };
+type CommentCapture = { draft?: VideoCommentDraft; error?: string };
 
 function commentError(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -221,6 +211,15 @@ export function VideoMediaContextMenu({
           align="start"
           className="flex w-max max-w-[var(--radix-popover-content-available-width)] flex-col items-start gap-2 border-0 bg-transparent p-0 shadow-none"
           onKeyDown={moveFocus}
+          onEscapeKeyDown={(event) => {
+            // Let the composer stop recording before Escape dismisses Media.
+            if (
+              event.repeat ||
+              (event.target instanceof Element &&
+                event.target.closest("form[data-dictating]"))
+            )
+              event.preventDefault();
+          }}
           onPointerDownOutside={(event) => {
             if (contextDismissal?.owns(event.detail.originalEvent.target)) {
               // Keep the backdrop mounted until it receives the whole click.
@@ -244,12 +243,12 @@ export function VideoMediaContextMenu({
           }}
         >
           {menu.capture && (
-            <MediaCommentForm
+            <VideoCommentComposer
               inputRef={input}
-              capture={menu.capture}
+              draft={menu.open ? menu.capture.draft : undefined}
+              error={menu.capture.error}
               initialText={menu.initialText}
-              open={menu.open}
-              onClose={() => closeMenu(menu.id)}
+              onSent={() => closeMenu(menu.id)}
             />
           )}
           {projectRoot && (
@@ -286,40 +285,5 @@ export function VideoMediaContextMenu({
         </PopoverContent>
       )}
     </Popover>
-  );
-}
-
-function MediaCommentForm({
-  inputRef,
-  capture,
-  initialText,
-  open,
-  onClose,
-}: {
-  inputRef: Ref<HTMLTextAreaElement>;
-  capture: CommentCapture;
-  initialText: string;
-  open: boolean;
-  onClose(): void;
-}) {
-  const [text, setText] = useState(initialText);
-  const [error, setError] = useState("");
-
-  return (
-    <VideoCommentComposer
-      inputRef={inputRef}
-      label={capture.draft?.label ?? "Media"}
-      text={text}
-      error={error || capture.error}
-      sendDisabled={!open || !capture.draft}
-      onTextChange={setText}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!capture.draft) return;
-        const refusal = capture.draft.send(text.trim());
-        if (refusal === undefined) onClose();
-        else setError(refusal);
-      }}
-    />
   );
 }

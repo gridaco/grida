@@ -1,6 +1,7 @@
 // Test-only foreign image headers. These are never executable release artifacts.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmod,
   copyFile,
@@ -16,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { FX, fxVersion, npmRun, platforms, prepareNative } from "./native.mjs";
 import { selectPlatform } from "../../packages/grida-cli/native/bin.mjs";
+import { readReleaseRecord } from "../ai-catalogue/release.mjs";
 
 /**
  * Builds the host CLI in the `fixture` profile: unoptimized like a debug build,
@@ -148,6 +150,15 @@ export async function prepareHostFixture(binary, out, { fxArchives } = {}) {
       );
       if (platform.id === host.id) await copyFile(binary, file);
       else await writeFile(file, fixtureBinary(platform));
+      await writeFile(
+        path.join(directory, "artifact.json"),
+        JSON.stringify({
+          models: readReleaseRecord(),
+          binary_sha256: createHash("sha256")
+            .update(await readFile(file))
+            .digest("hex"),
+        })
+      );
     }
     const report = await prepareNative({
       artifacts: scratch,

@@ -82,6 +82,35 @@ const fastPreview = {
 } as const satisfies HomeComposer.CapabilityPreview;
 
 describe("HomeComposer", () => {
+  it("chooses Grida before handing off a native request, keeping a failed handoff retryable", async () => {
+    const { composer, host } = setup();
+    const preferGrida = vi
+      .fn<NonNullable<HomeComposer.Host["preferGrida"]>>(async () => {})
+      .mockRejectedValueOnce(new Error("Unavailable"));
+    await expect(
+      composer.submit(input, { ...host, preferGrida })
+    ).rejects.toThrow("Unavailable");
+    expect(host.stash).not.toHaveBeenCalled();
+    expect(host.open).not.toHaveBeenCalled();
+    await composer.submit(input, { ...host, preferGrida });
+    expect(preferGrida).toHaveBeenCalledWith(workspace.id);
+    expect(host.stash).toHaveBeenCalledTimes(1);
+    expect(host.open).toHaveBeenCalledWith(workspace);
+  });
+
+  it("opens an empty workspace without changing the selected agent", async () => {
+    const { composer, host } = setup();
+    const preferGrida = vi.fn<NonNullable<HomeComposer.Host["preferGrida"]>>(
+      async () => {}
+    );
+    await composer.submit(
+      { ...input, text: "", prompt: "" },
+      { ...host, preferGrida }
+    );
+    expect(preferGrida).not.toHaveBeenCalled();
+    expect(host.open).toHaveBeenCalledWith(workspace);
+  });
+
   it("restores the whole failed image request when the recovery lookup is still pending", async () => {
     const storage = memoryStorage();
     const blobs = memoryBlobs();

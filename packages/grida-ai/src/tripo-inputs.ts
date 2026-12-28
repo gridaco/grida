@@ -1,5 +1,5 @@
 // GRIDA-SEC-004 — neutral Tripo contracts before credential or upload authority.
-import contracts from "../schemas/inputs.generated.json";
+import contracts from "../../../data/ai/native-inputs.json";
 import { InputSchema } from "./input-schema";
 import type { TripoClient } from "./tripo-client";
 import { TripoTransport } from "./tripo-transport";

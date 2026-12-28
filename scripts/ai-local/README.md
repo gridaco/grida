@@ -8,16 +8,20 @@
 pnpm --filter @grida/ai test:package
 ```
 
-Requires Node 24+, its bundled npm, a POSIX `tar`, and the repository's installed
-dependencies. It does not install dependencies, read dotenv files, start a
+Requires Node 24+, its bundled npm, a POSIX `tar`, the repository's installed
+dependencies and a [prepared Models release](../../data/ai/README.md).
+Run `pnpm run models:setup` from the repository root before going offline.
+The proof does not install dependencies, read dotenv files, start a
 service, use a developer credential store, or change the workspace install graph.
 The package command runs cleanup/runtime-tool regressions followed by the full
 proof. The existing package-test CI runs it on pull requests and main. The proof
 can also be invoked directly with `node scripts/ai-local/proof.mjs`.
 
-The runner builds current [`@grida/ai`](../../packages/grida-ai/README.md), including
-its catalogue projection from the pinned public Models package, into a private
-temporary directory. It runs actual `npm pack` with lifecycle scripts disabled,
+The runner generates the SDK compatibility modules from the prepared Models V2
+release and Grida presets before hashing and auditing the source tree. This
+includes the ignored TypeScript files in `src/catalogue/generated/`. It builds
+[`@grida/ai`](../../packages/grida-ai/README.md) into a private temporary
+directory and runs `npm pack` with lifecycle scripts disabled,
 offline mode, empty npm configuration, and a constructed environment. It then
 inflates each archive with Node's built-in gzip decoder, capped at 64 MiB per
 uncompressed tar. The fixed tar executable lists and extracts that private plain
@@ -32,8 +36,16 @@ The public consumer runs once using ESM imports and once using CJS `require`.
 Both root and `/providers` exports must work; private media implementations and Grida
 agent, daemon, auth, account, CLI, Desktop and framework packages are unavailable.
 The `/catalogue` entry must load in ESM and CommonJS. It provides native adapter
-facts, product presets and the schema-1 compatibility codec. Current GG offerings
-come from anonymous discovery, never a bundled provider binding.
+facts, product presets, the schema-1 compatibility codec and the offline V2
+seed. Only the generated `seed.ts` may import `manifest.json`, `models.json` and
+`agents.json` from the directory selected by `.cache/grida-models/release.json`.
+The proof hashes the release record, selected files and upstream licence,
+checks the packed `dist/LICENSE.models` against that licence and rejects
+imports from the cache or Models package in emitted JavaScript and declarations.
+The media, rigging and Tripo input readers share
+`data/ai/native-inputs.json`. The packed SDK works without a checkout or a
+separately installed Models package. Current GG offerings come from anonymous
+discovery, never a bundled provider binding.
 Synthetic transports exercise OpenRouter, Vercel AI Gateway, fal and scoped GG image
 generation and video submit/poll/result chains, input capability discovery, credential-free result downloads,
 explicit provider selection, missing credentials, single submission on failure,

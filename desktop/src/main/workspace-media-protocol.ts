@@ -12,7 +12,7 @@
  * URL shape: a constant host (`workspace`) carries no data; both the
  * `workspaceId` and the `relPath` live in the path so Chromium's standard-URL
  * host canonicalization (which lowercases the host) can't corrupt the id. The
- * preload builds this string; keep both sides in lockstep (desktop/src/preload).
+ * URL builder lives in `../bridge/workspace-media.ts`.
  */
 
 import { protocol } from "electron";
@@ -23,9 +23,7 @@ import type { NativeWorkspaceCatalog } from "./native-workspace-catalog";
 import type { WorkspaceFileWorkers } from "./workspace-file-worker";
 
 const SCHEME = "grida-workspace";
-// The authority is a fixed, data-less literal — both ids live in the path (see
-// the preload, which builds `grida-workspace://workspace/<id>/<relPath>`). The
-// parser rejects any other host so a malformed URL can't masquerade as a read.
+// Reject any other host so a malformed URL can't masquerade as a read.
 const MEDIA_HOST = "workspace";
 
 /**

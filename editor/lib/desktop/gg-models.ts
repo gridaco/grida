@@ -68,7 +68,7 @@ const EMPTY_VISUAL: VisualModelCatalogueView = {
   video: [],
 };
 
-/** A missing bridge denotes a released host with the bundled adapter contract. */
+/** Only an installed bridge without visual discovery uses the legacy contract. */
 export function useVisualModels(): VisualModelCatalogueView | null {
   const bridge = useDesktopBridge();
   const read = bridge?.providers?.visual_models;
@@ -98,6 +98,7 @@ export function useVisualModels(): VisualModelCatalogueView | null {
       window.removeEventListener("focus", refresh);
     };
   }, [bridge, read]);
+  if (!bridge) return EMPTY_VISUAL;
   return read ? snapshot : null;
 }
 

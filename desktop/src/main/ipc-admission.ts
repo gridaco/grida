@@ -5,7 +5,34 @@ import {
   type IpcChannel,
 } from "../bridge/contract";
 
-export type DesktopIpcRole = "sign-in" | "onboarding" | "main";
+export type DesktopIpcRole =
+  | "sign-in"
+  | "onboarding"
+  | "main"
+  | "voice-composer"
+  | "voice-settings"
+  | "model-settings"
+  | "follow-up-settings";
+
+const MODEL_SETTINGS_CHANNELS = new Set<IpcChannel>([
+  IPC_CHANNELS.SERVICE_HANDSHAKE,
+  IPC_CHANNELS.SERVICE_HAS_KEY,
+  IPC_CHANNELS.SERVICE_SET_KEY,
+  IPC_CHANNELS.SERVICE_DELETE_KEY,
+  IPC_CHANNELS.SERVICE_LIST_ENDPOINTS,
+  IPC_CHANNELS.SERVICE_ENDPOINT_LOCATION,
+  IPC_CHANNELS.PROVIDER_ENDPOINT_SET,
+  IPC_CHANNELS.PROVIDER_ENDPOINT_DELETE,
+  IPC_CHANNELS.PROVIDER_ENDPOINT_PROBE,
+  IPC_CHANNELS.PROVIDER_ENDPOINT_AUTHORIZATION,
+  IPC_CHANNELS.PROVIDER_ENDPOINT_UPDATE_MODELS,
+  IPC_CHANNELS.CHATGPT_CONNECT,
+  IPC_CHANNELS.CHATGPT_CANCEL,
+  IPC_CHANNELS.CHATGPT_STATUS,
+  IPC_CHANNELS.CHATGPT_SIGN_OUT,
+  IPC_CHANNELS.CHATGPT_CONNECTION_STATE,
+  IPC_CHANNELS.CHATGPT_CONNECTION_CHANGED,
+]);
 
 const SIGN_IN_CHANNELS = new Set<IpcChannel>([
   // The contained sign-in page asks the fixed same-origin start route for its
@@ -85,6 +112,45 @@ export namespace ipc_admission {
     nestedDeck?: boolean;
   }): boolean {
     switch (role) {
+      // Standalone chat and its settings sections have no general Desktop authority.
+      case "model-settings":
+        return (
+          !nestedDeck &&
+          !selectedDocument &&
+          pathname === "/desktop/settings" &&
+          MODEL_SETTINGS_CHANNELS.has(channel)
+        );
+      case "follow-up-settings":
+        return (
+          !nestedDeck &&
+          !selectedDocument &&
+          pathname === "/desktop/settings" &&
+          (channel === IPC_CHANNELS.PERSONALIZATION_GET ||
+            channel === IPC_CHANNELS.PERSONALIZATION_SET ||
+            channel === IPC_CHANNELS.PERSONALIZATION_CHANGED)
+        );
+      case "voice-composer":
+      case "voice-settings": {
+        const composer = role === "voice-composer";
+        if (
+          nestedDeck ||
+          selectedDocument ||
+          pathname !== (composer ? "/desktop/workspace" : "/desktop/settings")
+        )
+          return false;
+        if (
+          channel === IPC_CHANNELS.VOICE_SETTINGS_GET ||
+          channel === IPC_CHANNELS.VOICE_SETTINGS_CHANGED
+        )
+          return true;
+        return composer
+          ? channel === IPC_CHANNELS.VOICE_TRANSCRIBE ||
+              channel === IPC_CHANNELS.VOICE_CANCEL ||
+              channel === IPC_CHANNELS.WINDOW_OPEN_SETTINGS
+          : channel === IPC_CHANNELS.VOICE_SETTINGS_UPDATE ||
+              channel === IPC_CHANNELS.VOICE_KEY_SAVE ||
+              channel === IPC_CHANNELS.VOICE_KEY_REMOVE;
+      }
       case "main":
         if (channel === IPC_CHANNELS.ACCOUNT_START_SIGN_IN) return false;
         if (

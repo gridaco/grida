@@ -49,13 +49,14 @@ vi.mock("node:child_process", async (load) => {
 import { servicesSidecarClient } from "./services-sidecar-client";
 import { WorkspaceFileWorkers } from "./workspace-file-worker";
 import { NativeWorkspaceCatalog } from "./native-workspace-catalog";
+import { workspaceMediaUrl } from "../bridge/workspace-media";
 import {
   handleWorkspaceMediaProtocol,
   parseWorkspaceMediaUrl,
 } from "./workspace-media-protocol";
 
 // The `grida-workspace://workspace/<workspaceId>/<relPath>` shape is the seam
-// between the preload (which builds it) and this handler (which parses it).
+// between the workspace and chat windows and this handler.
 // Containment is re-validated by the selected file owner. These pins cover the parse +
 // decode contract — especially that the workspaceId survives verbatim, which is
 // WHY both ids live in the path (a host-carried id would be lowercased by
@@ -73,12 +74,13 @@ describe("parseWorkspaceMediaUrl", () => {
     ).toEqual({ workspaceId: "AbCdEf", relPath: "x.png" });
   });
 
-  it("percent-decodes each segment", () => {
-    expect(
-      parseWorkspaceMediaUrl(
-        "grida-workspace://workspace/ws/My%20Folder/a%20b.png"
-      )
-    ).toEqual({ workspaceId: "ws", relPath: "My Folder/a b.png" });
+  it("round-trips each encoded segment from workspace and chat windows", () => {
+    const url = workspaceMediaUrl("ws", "My Folder/a b.png");
+    expect(url).toBe("grida-workspace://workspace/ws/My%20Folder/a%20b.png");
+    expect(parseWorkspaceMediaUrl(url)).toEqual({
+      workspaceId: "ws",
+      relPath: "My Folder/a b.png",
+    });
   });
 
   it("rejects a foreign scheme", () => {

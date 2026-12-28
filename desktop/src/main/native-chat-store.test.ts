@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeAgentChatLaunch } from "./native-agent-chat";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import type { NativeEditorSvgText } from "@grida/desktop-bridge";
+import { bundledModelCatalogue } from "@grida/ai/catalogue";
 import { IPC_CHANNELS } from "../bridge/contract";
 import { NativeChatIpc } from "./native-chat-ipc";
 import { NativeDocumentFiles } from "./native-document-files";
@@ -66,6 +67,7 @@ async function fixture(nativeChat: "ordinary" | "preview" = "preview") {
       await import("./services-sidecar-supervisor");
     configureServicesSidecar({
       agentData: agent,
+      catalogue: bundledModelCatalogue,
       catalogueDirectory: path.join(electron.userData, "model-catalogue"),
       configHome: configuration,
       editorBaseUrl: "https://grida.co",

@@ -7,6 +7,10 @@ format: md
 
 # Connect another agent to Grida with MCP
 
+If you use [Claude or Codex inside Grida Desktop](./desktop-settings.md#agents)
+on a Mac with Apple silicon, Desktop connects the available editor tools
+automatically. The setup below is for separate MCP clients.
+
 Grida can serve tools to a local MCP client without starting a Grida chat or
 contacting a model provider. Configure the client for **Streamable HTTP** on
 the exact numeric loopback address and include `Authorization: Bearer …`

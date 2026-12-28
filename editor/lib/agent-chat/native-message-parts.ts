@@ -42,11 +42,17 @@ export namespace native_message_parts {
         // The chip names each file; the bytes stay with the host.
         data: {
           files: message.attachments.map(
-            ({ name, mimeType, preview, previewId }) =>
+            ({ name, mimeType, preview, previewId, workspacePath }) =>
               mimeType === "inode/directory"
                 ? { name, kind: "directory" }
                 : {
                     name,
+                    ...(workspacePath &&
+                      mimeType &&
+                      /^(?:audio|video)\/[a-z0-9.+-]+$/.test(mimeType) && {
+                        workspacePath,
+                        mimeType,
+                      }),
                     ...(mimeType &&
                       /^image\/(?:png|jpeg|webp|gif)$/.test(mimeType) && {
                         mimeType,

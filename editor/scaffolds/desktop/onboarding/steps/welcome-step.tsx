@@ -1,9 +1,21 @@
 "use client";
 
 import { Button } from "@app/ui/components/button";
-import type { OnboardingStepProps } from "../types";
+import { useState } from "react";
+import { AgentOptions } from "../../settings/agent-settings";
+import { useAgentPreference } from "../../shared/agent-preference";
+import type { ChatAgent } from "../../shared/composer-agent";
 
-export function WelcomeStep({ next }: OnboardingStepProps) {
+export function WelcomeStep({ next }: { next: (agent: ChatAgent) => void }) {
+  const preference = useAgentPreference();
+  const [saving, setSaving] = useState(false);
+  const showAgents =
+    preference.enabled &&
+    preference.ready &&
+    (preference.agent !== "grida" ||
+      preference.agents.some(
+        ({ agent, available }) => agent !== "grida" && available
+      ));
   return (
     <div
       data-testid="onboarding-step-welcome"
@@ -14,12 +26,26 @@ export function WelcomeStep({ next }: OnboardingStepProps) {
           Welcome to Grida Desktop
         </h1>
         <p className="text-sm text-muted-foreground">
-          Design, build, and iterate with an agent that works alongside you.
+          {showAgents
+            ? "Choose your default agent for new chats. You can change it in Settings."
+            : "Design, build, and iterate with an agent that works alongside you."}
         </p>
       </div>
 
-      <div className="mt-auto flex justify-center pt-8">
-        <Button className="w-full max-w-64" onClick={next}>
+      {showAgents && (
+        <AgentOptions
+          preference={preference}
+          onboarding
+          onSavingChange={setSaving}
+        />
+      )}
+
+      <div className="mt-auto flex justify-center">
+        <Button
+          className="w-full max-w-64"
+          disabled={saving || !preference.ready}
+          onClick={() => next(preference.agent)}
+        >
           Continue
         </Button>
       </div>

@@ -83,6 +83,41 @@ export class NativeArchives {
   private pending = false;
   constructor(private readonly options: Options) {}
 
+  /** Read metadata for a single admitted workspace. The caller derives the
+   * workspace from the current frame. Settings still uses opaque handles. */
+  async workspacePage(
+    workspace: Workspace,
+    cursor: string | null,
+    check: () => void
+  ): Promise<CatalogPage> {
+    check();
+    await this.requireWorkspace(workspace);
+    check();
+    const page = await this.options.withStore(
+      workspace,
+      async (active, directory) => {
+        check();
+        if (active) {
+          if (!active.archiveCatalog)
+            throw new Error("native_archive_catalog_unavailable");
+          return readPage(await active.archiveCatalog(cursor));
+        }
+        return directory
+          ? readPage(
+              await this.query({
+                directory,
+                root: workspace.root,
+                cursor,
+              })
+            )
+          : { entries: [], nextCursor: null };
+      }
+    );
+    await this.requireWorkspace(workspace);
+    check();
+    return page;
+  }
+
   async list(
     cursor: string | null = null,
     check: () => void = () => {}
@@ -109,35 +144,13 @@ export class NativeArchives {
         const workspace = state.workspaces[state.index];
         let page: CatalogPage;
         try {
-          await this.requireWorkspace(workspace);
-          check();
-          page = await this.options.withStore(
-            workspace,
-            async (active, directory) => {
-              check();
-              if (active) {
-                if (!active.archiveCatalog)
-                  throw new Error("native_archive_catalog_unavailable");
-                return readPage(await active.archiveCatalog(state.after));
-              }
-              return directory
-                ? readPage(
-                    await this.query({
-                      directory,
-                      root: workspace.root,
-                      cursor: state.after,
-                    })
-                  )
-                : { entries: [], nextCursor: null };
-            }
-          );
+          page = await this.workspacePage(workspace, state.after, check);
         } catch {
           unavailable.push(workspace.name);
           state.index += 1;
           state.after = null;
           continue;
         }
-        await this.requireWorkspace(workspace);
         check();
         const entries = page.entries.map((entry) => {
           const prior = this.pendingDeletion(workspace, entry.sessionId);

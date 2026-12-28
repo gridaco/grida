@@ -1,3 +1,5 @@
+import { PlaybackFile } from "../file/playback";
+
 /**
  * Video attachments in the native chat composer: which files are videos, and
  * the preview the composer and the transcript show for one: a small poster
@@ -31,16 +33,6 @@ export namespace video_attachment {
   /** Where the poster frame is taken, capped at half the clip. */
   export const POSTER_SECONDS = 0.5;
   export const TIMEOUT_MS = 5_000;
-
-  const TYPES: Readonly<Record<string, string>> = {
-    mp4: "video/mp4",
-    m4v: "video/x-m4v",
-    mov: "video/quicktime",
-    webm: "video/webm",
-    ogv: "video/ogg",
-    mkv: "video/x-matroska",
-    avi: "video/x-msvideo",
-  };
 
   type Named = Readonly<{ name: string; type?: string }>;
 
@@ -77,11 +69,10 @@ export namespace video_attachment {
     return mediaType(file)?.startsWith("video/") ?? false;
   }
 
-  /** The file's media type, falling back to its extension for a video. */
+  /** The file's media type, falling back to its extension for audio or video. */
   export function mediaType(file: Named): string | undefined {
     if (file.type) return file.type.toLowerCase();
-    const extension = /\.([a-z0-9]+)$/i.exec(file.name)?.[1]?.toLowerCase();
-    return extension ? TYPES[extension] : undefined;
+    return PlaybackFile.mimeType(file.name);
   }
 
   /** Fit `width`×`height` within `edge` on its longest side. */

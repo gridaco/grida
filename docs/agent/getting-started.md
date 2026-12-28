@@ -20,6 +20,10 @@ format: md
 Available in Grida Desktop on macOS and Linux, and from a source-built
 headless host. Windows Desktop has no agent chat.
 
+On a Mac with Apple silicon, you can also [choose Claude or Codex](./desktop-settings.md#agents)
+for Home and new project chats. Use **+ → Files** to include project
+paths. Image attachments and gallery workflows use Grida.
+
 ## Start from Welcome
 
 Describe what you want in the Welcome composer and press **Send**. The composer
@@ -81,7 +85,8 @@ anything, type `/plan` or choose **+ → Plan mode** before you send.
 On macOS and Linux, open a `.canvas` deck in its own window to start or reopen
 its chat. Ask about files inside the deck by name while you work in the slide
 editor. A deck opened from inside a project has its own saved chats and can
-reach only the files within the deck.
+reach only the files within the deck. To work with the parent folder or a
+sibling deck, open the project’s workspace chat.
 [Edit selected text](#edit-selected-text-in-an-svg-or-slide)
 [Work with an SVG selection](#work-with-an-svg-selection)
 
@@ -158,6 +163,17 @@ recognized product such as FX Viewer. Desktop requests the metadata and images
 before you open the link. Both the link and **Open**
 follow your web-link preference in **Settings → Browser**, even if the
 preview is unavailable.
+
+## Use project files with Claude or Codex
+
+Drop a file or folder from your project onto the docked chat pane.
+Its path appears in the draft. You can also
+type `@` or choose **+ → Files**, including in a pop-out. To share a file
+from outside the project, copy it into the project first.
+
+If the chat names an unavailable command or tool, you can still send text.
+If a selection or video frame can’t be shared, check the target before
+sending the request again.
 
 ## Attach an image
 

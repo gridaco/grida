@@ -12,15 +12,20 @@ import {
 } from "./assemble-desktop-release.mjs";
 
 const version = "0.0.8";
+const models = { tag: "v2.20261210.0", sha256: "a".repeat(64) };
 
 async function writeReleaseAssets(directory) {
   const expected = DesktopRelease.expectedAssetNames(version);
   for (const [index, name] of expected.entries()) {
     const nested = path.join(directory, String(index));
     await mkdir(nested);
+    await writeFile(
+      path.join(nested, "models-release.json"),
+      JSON.stringify(models)
+    );
     await writeFile(path.join(nested, name), name);
   }
-  return collectReleaseAssets(directory, expected);
+  return collectReleaseAssets(directory, expected, models);
 }
 
 function createRelease({ assets = [], id = 42 } = {}) {
@@ -40,6 +45,7 @@ function createRelease({ assets = [], id = 42 } = {}) {
 }
 
 const assemblyOptions = {
+  models,
   notes: "release notes",
   prerelease: false,
   target: "expected-sha",
@@ -176,6 +182,25 @@ test("refuses incomplete local artifacts", async () => {
   } finally {
     await rm(directory, { force: true, recursive: true });
   }
+});
+
+test("refuses missing or mixed Models releases before contacting GitHub", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "desktop-release-"));
+  t.after(() => rm(directory, { force: true, recursive: true }));
+  await writeReleaseAssets(directory);
+  const record = path.join(directory, "0", "models-release.json");
+  const assemble = () =>
+    assembleDesktopRelease(
+      { ...assemblyOptions, assetsDirectory: directory },
+      {}
+    );
+  await writeFile(
+    record,
+    JSON.stringify({ ...models, sha256: "b".repeat(64) })
+  );
+  await assert.rejects(assemble, /Mismatched Models release/);
+  await rm(record);
+  await assert.rejects(assemble, /models-release.json/);
 });
 
 test("assembles one complete draft after delayed list visibility", async () => {

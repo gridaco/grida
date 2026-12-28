@@ -39,10 +39,17 @@ export const checks = [
   {
     id: "proof.catalogue-consumers",
     description:
-      "Current TS/web projections satisfy the reviewed contract vectors; generated bundled assets are current",
+      "Native operations match the ordered installed V1 descriptors, provider vectors and bundled Models facts",
     commands: [
       ["pnpm", "exec", "turbo", "run", "build", "--filter=@grida/ai..."],
-      ...["media", "inputs", "errors"].map((name) => [
+      (binaries) => [
+        "node",
+        "scripts/cli-contracts/catalogue-media.mjs",
+        "--check",
+        "--native",
+        binaries.get("grida-conformance"),
+      ],
+      ...["inputs", "errors"].map((name) => [
         "node",
         `scripts/cli-contracts/catalogue-${name}.mjs`,
         "--check",
@@ -79,8 +86,10 @@ export function assertCheck(check, output) {
   }
 }
 
-export function runCheck(check) {
-  for (const [command, ...args] of check.commands) {
+export function runCheck(check, binaries) {
+  for (const step of check.commands) {
+    const [command, ...args] =
+      typeof step === "function" ? step(binaries) : step;
     const result = spawnSync(
       command === "node" ? process.execPath : command,
       args,

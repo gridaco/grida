@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: cli-verify-${{ github.workflow }}-${{ github.ref }}

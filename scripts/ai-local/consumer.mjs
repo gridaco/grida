@@ -43,7 +43,9 @@ const {
   MediaOperations,
 } = await load("@grida/ai");
 const providers = await load("@grida/ai/providers");
-const { models, catalog } = await load("@grida/ai/catalogue");
+const { models, catalog, bundledModelCatalogue, VisualModels } = await load(
+  "@grida/ai/catalogue"
+);
 const { parseModelCatalogue } = await load("@grida/ai/model-catalogue");
 const cases = [];
 async function check(name, run) {
@@ -192,6 +194,13 @@ await check("host packages and private SDK adapters unavailable", async () => {
 });
 await check("factual root and service snapshot public exports", async () => {
   assert.equal(typeof parseModelCatalogue, "function");
+  const bundled = bundledModelCatalogue();
+  assert.equal(bundled, bundledModelCatalogue());
+  assert(Object.isFrozen(bundled.text));
+  assert(VisualModels.list(bundled, "image").length > 0);
+  assert(VisualModels.list(bundled, "video").length > 0);
+  assert(bundled.codexClientVersion);
+  assert.throws(() => require.resolve("@grida/ai-models/package.json"));
   assert.equal(models.snapshot, undefined);
   assert.equal(models.image.models[model].listed, undefined);
   const snapshot = catalog.snapshot.parse(catalog.snapshot.seed());

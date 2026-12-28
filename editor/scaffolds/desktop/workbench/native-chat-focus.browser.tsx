@@ -35,6 +35,9 @@ import {
 } from "@/lib/agent-chat/native-chat-controller";
 import type { Workspace } from "@/lib/desktop/bridge";
 import { BrowserOpen } from "@/lib/desktop/browser-open-context";
+import { TranscriptFind } from "@/lib/agent-chat/transcript-find";
+import { turn_activity } from "@/lib/agent-chat/turn-activity";
+import { TranscriptHighlights } from "./transcript-highlights";
 import type { Browser } from "@/lib/desktop/browser";
 import layout from "./native-chat-layout.module.css";
 import "@/app/ui.css";
@@ -74,7 +77,8 @@ function enableAutomaticSearch() {
 async function setup(
   overrides: Partial<DesktopNativeChat> = {},
   {
-    waitForHistory = true,
+    startEmpty = false,
+    waitForHistory = !startEmpty,
     sideChat = false,
     workingDirectory,
     allowChatWindow,
@@ -87,6 +91,7 @@ async function setup(
     chatCatalog,
     openWeb,
   }: {
+    startEmpty?: boolean;
     waitForHistory?: boolean;
     sideChat?: boolean;
     workingDirectory?: string;
@@ -260,7 +265,14 @@ async function setup(
               allowChatWindow={allowChatWindow}
               persistenceScope={persistenceScope}
               showMainChat={presented}
-              bindCapturedInput={bindCapturedInput}
+              bindCapturedInput={
+                bindCapturedInput &&
+                ((controller) => {
+                  if (!(controller instanceof NativeChatController))
+                    throw new Error("Expected the native chat fixture");
+                  return bindCapturedInput(controller);
+                })
+              }
               surfaceHost={surfaceHost}
               sideChatPlacement={{ present() {}, withdraw() {} }}
             />
@@ -279,7 +291,7 @@ async function setup(
         </BrowserOpen.Provider>
       )
     );
-  await render(first, true, initialPersistenceScope);
+  await render(startEmpty ? null : first, true, initialPersistenceScope);
   if (waitForHistory)
     await expect
       .element(page.getByText("First saved request", { exact: true }))
@@ -481,84 +493,122 @@ it("offers draft pop-out in the header and keeps the draft on failure", async ()
   expect(composer.textContent).toBe("Draft before pop-out");
 });
 
-it("returns edits from a new chat’s popup to the workspace composer", async () => {
-  const listeners = new Set<(state: NativeChatWindowState) => void>();
-  const openDraftWindow = vi
-    .fn<NonNullable<DesktopNativeChat["openDraftWindow"]>>()
-    .mockResolvedValue(undefined);
-  const draftWindowStatus = vi
-    .fn<NonNullable<DesktopNativeChat["draftWindowStatus"]>>()
-    .mockResolvedValue(undefined);
-  const workspace = {
-    id: crypto.randomUUID(),
-    name: "Workspace",
-    root: "/fixture",
-    opened_at: 0,
-    pinned: false,
-  };
-  const { composer, render, container } = await setup(
-    {
-      openDraftWindow,
-      draftWindowStatus,
-      getWindowState: async () => ({ poppedOut: false, canReturn: false }),
-      onWindowStateChange: (listener) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
+it.each(["ready", "unconfigured", "starting"] as const)(
+  "returns edits from a new chat’s popup while the model is %s",
+  async (model) => {
+    const startup = Promise.withResolvers<"native-ready">();
+    const listeners = new Set<(state: NativeChatWindowState) => void>();
+    const openDraftWindow = vi
+      .fn<NonNullable<DesktopNativeChat["openDraftWindow"]>>()
+      .mockResolvedValue(undefined);
+    const draftWindowStatus = vi
+      .fn<NonNullable<DesktopNativeChat["draftWindowStatus"]>>()
+      .mockResolvedValue(undefined);
+    const workspace = {
+      id: crypto.randomUUID(),
+      name: "Workspace",
+      root: "/fixture",
+      opened_at: 0,
+      pinned: false,
+    };
+    const { composer, render, container, bridge } = await setup(
+      {
+        status: async () =>
+          model === "ready"
+            ? "native-ready"
+            : model === "unconfigured"
+              ? "native-provider-key-required"
+              : startup.promise,
+        profiles: async () => ({ active: null, choices: [], saved: [] }),
+        selectProfile: vi.fn<NonNullable<DesktopNativeChat["selectProfile"]>>(),
+        openDraftWindow,
+        draftWindowStatus,
+        getWindowState: async () => ({ poppedOut: false, canReturn: false }),
+        onWindowStateChange: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
       },
-    },
-    { allowChatWindow: true, workspace }
-  );
-  await selectChat(null);
-  await act(async () => userEvent.fill(composer, "Before pop-out"));
-  await click("Pop out chat");
-  await expect.poll(() => openDraftWindow.mock.calls.length).toBe(1);
-  const [id, checkpoint] = openDraftWindow.mock.calls[0];
+      { allowChatWindow: true, workspace, startEmpty: model !== "ready" }
+    );
+    if (model === "ready") await selectChat(null);
+    await act(async () => userEvent.fill(composer, "Before pop-out"));
+    await click("Pop out chat");
+    await expect.poll(() => openDraftWindow.mock.calls.length).toBe(1);
+    const [id, checkpoint] = openDraftWindow.mock.calls[0];
 
-  await render(null, false);
-  const popup = document.createElement("section");
-  document.body.append(popup);
-  const popupRoot = createRoot(popup);
-  roots.push(popupRoot);
-  await act(async () =>
-    popupRoot.render(
-      <AgentPane
-        workspace={workspace}
-        initialSession={null}
-        persistenceScope="draft-chat-window"
-        windowDraft={{ id, checkpoint, applied: false }}
-        sideChatPlacement={{ present() {}, withdraw() {} }}
-      />
-    )
-  );
-  await expect.poll(() => draftWindowStatus.mock.calls).toEqual([["ready"]]);
-  const popupComposer = popup.querySelector<HTMLElement>(
-    '[contenteditable="true"]'
-  )!;
-  await expect.poll(() => popupComposer.textContent).toBe("Before pop-out");
-  await act(async () => userEvent.fill(popupComposer, "Edited in pop-out"));
-  await act(async () => {
-    for (const listener of listeners)
-      listener({ poppedOut: false, canReturn: true, draftClosing: true });
-  });
-  await expect
-    .poll(() => draftWindowStatus.mock.calls)
-    .toEqual([["ready"], ["returned"]]);
-  act(() => popupRoot.unmount());
-  await render(null, true);
-  await act(async () => {
-    for (const listener of listeners)
-      listener({
-        poppedOut: false,
-        canReturn: false,
-        draftReturned: { id: crypto.randomUUID(), draftId: id },
-      });
-  });
-  await expect
-    .poll(
-      () => container.querySelector('[contenteditable="true"]')?.textContent
-    )
-    .toBe("Edited in pop-out");
-});
+    await render(null, false);
+    const popup = document.createElement("section");
+    document.body.append(popup);
+    const popupRoot = createRoot(popup);
+    roots.push(popupRoot);
+    await act(async () =>
+      popupRoot.render(
+        <AgentPane
+          workspace={workspace}
+          initialSession={null}
+          persistenceScope="draft-chat-window"
+          windowDraft={{ id, checkpoint, applied: false }}
+          sideChatPlacement={{ present() {}, withdraw() {} }}
+        />
+      )
+    );
+    await expect.poll(() => draftWindowStatus.mock.calls).toEqual([["ready"]]);
+    const popupComposer = () =>
+      popup.querySelector<HTMLElement>('[contenteditable="true"]');
+    await expect
+      .poll(() => popupComposer()?.textContent)
+      .toBe("Before pop-out");
+    // The draft can appear a frame before the pop-out takes focus. Exercise
+    // the user's first keystrokes through the focused editor.
+    await expect
+      .poll(() => document.activeElement === popupComposer())
+      .toBe(true);
+    const modifier = /Mac/.test(navigator.platform) ? "Meta" : "Control";
+    await act(async () =>
+      userEvent.keyboard(`{${modifier}>}a{/${modifier}}Edited in pop-out`)
+    );
+    expect(popupComposer()?.textContent).toBe("Edited in pop-out");
+    await act(async () => {
+      for (const listener of listeners)
+        listener({ poppedOut: false, canReturn: true, draftClosing: true });
+    });
+    await expect
+      .poll(() => draftWindowStatus.mock.calls)
+      .toEqual([["ready"], ["returned"]]);
+    act(() => popupRoot.unmount());
+    await render(null, true);
+    await act(async () => {
+      for (const listener of listeners)
+        listener({
+          poppedOut: false,
+          canReturn: false,
+          draftReturned: { id: crypto.randomUUID(), draftId: id },
+        });
+    });
+    await expect
+      .poll(
+        () => container.querySelector('[contenteditable="true"]')?.textContent
+      )
+      .toBe("Edited in pop-out");
+    expect(bridge.createFromDraft).not.toHaveBeenCalled();
+    expect(bridge.submit).not.toHaveBeenCalled();
+    expect(bridge.selectProfile).not.toHaveBeenCalled();
+    if (model === "starting") {
+      await act(async () => startup.resolve("native-ready"));
+      await expect
+        .poll(() => vi.mocked(bridge.list).mock.calls.length)
+        .toBeGreaterThan(0);
+      await expect
+        .poll(
+          () => container.querySelector('[contenteditable="true"]')?.textContent
+        )
+        .toBe("Edited in pop-out");
+      await click("Pop out chat");
+      await expect.poll(() => openDraftWindow.mock.calls[1]?.[0]).toBe(id);
+    }
+  }
+);
 
 it("keeps another chat's options open when the previous chat window opens", async () => {
   const pending = Promise.withResolvers<void>();
@@ -582,6 +632,51 @@ it("keeps another chat's options open when the previous chat window opens", asyn
   await expect
     .element(page.getByRole("menu", { name: "Chat options" }))
     .toHaveAttribute("data-state", "open");
+});
+
+it("opens an image link through Grida’s current workbench without a media reader", async () => {
+  const open = vi.fn<NonNullable<NativeChatEditorSurfaces["open"]>>(
+    async () => {}
+  );
+  await setup(
+    {
+      transcript: async () => [
+        { messageId: "request", role: "user", text: "First saved request" },
+        {
+          messageId: "reply",
+          role: "assistant",
+          phase: "answer",
+          text: "[Open the poster](./exports/My%20poster.png)",
+        },
+      ],
+    },
+    {
+      workspace: {
+        id: crypto.randomUUID(),
+        root: "/project",
+        name: "Project",
+        opened_at: 0,
+        pinned: false,
+      },
+      surfaceHost: {
+        open,
+        readEditorSurfaces: () => ({
+          active: null,
+          open: [],
+          truncated: false,
+        }),
+        subscribeToEditorSurfaces: () => () => {},
+      },
+    }
+  );
+  const link = page.getByRole("link", { name: "Open the poster" });
+  await act(async () => link.click());
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    "/exports/My poster.png",
+    expect.any(Function)
+  );
+  expect(open.mock.calls[0][1]()).toBe(true);
+  expect(page.getByRole("dialog").query()).toBeNull();
 });
 
 it("keeps selection and drafts separate between the Workbench and Chat window", async () => {
@@ -1306,6 +1401,9 @@ it.each([
     );
     const bridge: DesktopNativeChat = {
       ...f.bridge,
+      openDraftWindow: vi
+        .fn<NonNullable<DesktopNativeChat["openDraftWindow"]>>()
+        .mockRejectedValue(new Error("native_chat_window_unavailable")),
       status: async () => "native-starting",
       startWorkspaceChat: async () => ({
         readiness: ready ? "native-ready" : "native-gateway-unavailable",
@@ -1351,7 +1449,9 @@ it.each([
       f.root.render(
         <NativeAgentPaneGate
           bridge={bridge}
-          workspaceId={crypto.randomUUID()}
+          workspaceId={id}
+          selectionKey={id}
+          allowChatWindow
           initialSession={null}
           firstMessage={
             fromHome
@@ -1380,8 +1480,19 @@ it.each([
     const composer = f.container.querySelector<HTMLElement>(
       '[contenteditable="true"]'
     )!;
-    if (!fromHome)
+    if (fromHome) {
+      await expect
+        .element(page.getByRole("button", { name: "Pop out chat" }))
+        .not.toBeInTheDocument();
+    } else {
       await act(async () => userEvent.fill(composer, "Make a poster"));
+      await click("Pop out chat");
+      await expect
+        .poll(() => vi.mocked(bridge.openDraftWindow!).mock.calls.length)
+        .toBe(1);
+      expect(capability).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
+    }
     if (recovery === "Retry") {
       ready = true;
       await click("Retry");
@@ -3033,6 +3144,38 @@ describe("Native chat composer focus", () => {
     await expect.element(dialog).not.toBeInTheDocument();
   });
 
+  it("leaves saved chats unselected until keyboard navigation from New chat", async () => {
+    const f = await setup();
+    await selectChat(null);
+    await expectComposerFocus(f.composer, "");
+    await click("Open chat list");
+    const list = page.getByRole("listbox", { name: "Chats" });
+    const first = list.getByRole("option", { name: "First chat" });
+    const second = list.getByRole("option", { name: "Second chat" });
+    await expect.element(first).toBeVisible();
+    for (const row of [first, second]) {
+      await expect.element(row).not.toHaveAttribute("aria-current");
+      await expect.element(row).toHaveAttribute("aria-selected", "false");
+    }
+    expect(getComputedStyle(first.element()).backgroundColor).toBe(
+      "rgba(0, 0, 0, 0)"
+    );
+    await act(async () => {
+      (list.element() as HTMLElement).focus();
+      await userEvent.keyboard("{Enter}");
+    });
+    await expect.element(list).toBeVisible();
+    await act(async () => userEvent.keyboard("{ArrowDown}"));
+    await expect.element(first).toHaveAttribute("aria-selected", "true");
+    await expect.element(first).not.toHaveAttribute("aria-current");
+    await act(async () => userEvent.keyboard("{Enter}"));
+    await expect.element(list).not.toBeInTheDocument();
+    await expect.element(page.getByText("First saved request")).toBeVisible();
+    await click("Open chat list");
+    await expect.element(first).toHaveAttribute("aria-current", "true");
+    await expect.element(first).toHaveAttribute("aria-selected", "true");
+  });
+
   it("highlights the keyboard-selected chat without outlining the list", async () => {
     await setup();
     await click("Open chat list");
@@ -4279,6 +4422,48 @@ describe("Find in chat", () => {
     await expect
       .element(page.getByRole("button", { name: "Show more" }))
       .not.toBeInTheDocument();
+  });
+
+  it("waits for a delayed disclosure before scrolling to the matching line", async () => {
+    const viewport = document.createElement("div");
+    viewport.style.cssText = "width:220px;height:160px;overflow:auto";
+    const panel = document.createElement("div");
+    const target = document.createElement("div");
+    const text = "A line of the request. ".repeat(60) + "Final phrase";
+    target.dataset.transcriptText = "request";
+    target.dataset.transcriptOverflow = "collapsed";
+    target.style.cssText = "max-height:60px;overflow:hidden";
+    target.textContent = text;
+    viewport.append(target);
+    document.body.append(panel, viewport);
+
+    const find = new TranscriptFind();
+    const message: NativeChatMessage = {
+      messageId: "request",
+      role: "user",
+      text,
+    };
+    find.update("Final phrase", turn_activity.group([message], [], null), []);
+    find.select(0);
+    const reveal = vi.fn<(id?: string) => void>();
+    const highlights = new TranscriptHighlights(viewport, panel, find, reveal);
+    try {
+      highlights.update(true);
+      await expect.poll(() => reveal.mock.lastCall?.[0]).toBe("request");
+      // The host acknowledges expansion later than the next paint.
+      await new Promise<void>((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done()))
+      );
+      expect(viewport.scrollTop).toBe(0);
+      target.style.maxHeight = "none";
+      target.dataset.transcriptOverflow = "expanded";
+      await expect.poll(() => viewport.scrollTop).toBeGreaterThan(0);
+      expect(highlighted()!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        viewport.getBoundingClientRect().bottom
+      );
+    } finally {
+      highlights.dispose();
+    }
   });
 
   it("reveals the clipped part of a long request and keeps the overlay clear on a narrow pane", async () => {

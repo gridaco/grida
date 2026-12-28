@@ -2,6 +2,8 @@ import type { ComponentProps, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NativeChatHeader, NativeModelPicker } from "./native-chat-controls";
+import { AcpModelPicker } from "./acp-model-picker";
+import * as agentPreference from "../shared/agent-preference";
 import type { DesktopNativeChat } from "@grida/desktop-bridge";
 import { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
 
@@ -233,6 +235,51 @@ describe("chat options availability", () => {
     );
     expect(html).toContain('aria-label="Chat options"');
   });
+});
+
+it("keeps Agent settings reachable with no models or a missing installation", ({
+  onTestFinished,
+}) => {
+  const open = vi.fn<() => Promise<void>>();
+  const settingsOpener = vi.spyOn(agentPreference, "getAgentSettingsOpener");
+  onTestFinished(() => settingsOpener.mockRestore());
+  const grida = (
+    <NativeModelPicker
+      profiles={{ active: null, choices: [], saved: [] }}
+      busy={false}
+      onSelect={() => {}}
+      onRefresh={() => {}}
+    />
+  );
+  const dispatch = vi.fn<() => void>();
+  const unavailable = (
+    <AcpModelPicker
+      controller={{ dispatch }}
+      state={{}}
+      view={{
+        agent: "codex",
+        agents: [
+          { agent: "codex", available: false, reason: "Codex not installed" },
+        ],
+        chatId: "current",
+        chats: [],
+        workspace: "Project",
+        status: "idle",
+      }}
+    />
+  );
+  expect(renderToStaticMarkup(grida)).not.toContain("Agent settings…");
+  expect(renderToStaticMarkup(unavailable)).toBe("");
+  settingsOpener.mockReturnValue(open);
+  const empty = renderToStaticMarkup(grida);
+  expect(empty).toContain("Agent settings…");
+  expect(empty).not.toContain("Manage models");
+  const html = renderToStaticMarkup(unavailable);
+  expect(html).toContain("Codex not installed");
+  expect(html).toContain("Agent settings…");
+  popover.change!(true);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
 });
 
 describe("native model catalogue refresh", () => {

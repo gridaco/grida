@@ -198,6 +198,45 @@ describe("ComposerTiptapHistory", () => {
     expect(editor.adapter.read().attachment).toBe(file);
   });
 
+  it("does not resume an old recall after changing scopes, even with the same text", () => {
+    const editor = fixture(() => [
+      { id: "new", text: "latest" },
+      { id: "old", text: "earlier" },
+    ]);
+    const up = { key: "ArrowUp" } as KeyboardEvent;
+    expect(editor.adapter.keyDown(up)).toBe(true);
+    editor.bind({});
+    expect(editor.adapter.keyDown(up)).toBe(false);
+    expect(editor.text()).toBe("latest");
+    editor.bind(editor.historyState);
+    expect(editor.adapter.keyDown(up)).toBe(false);
+    expect(editor.text()).toBe("latest");
+  });
+
+  it("keeps attachment custody when undoing and redoing prompt navigation", () => {
+    const editor = fixture(() => [
+      { id: "new", text: "latest" },
+      { id: "old", text: "earlier" },
+    ]);
+    const file = { name: "draft.txt" };
+    editor.attach(file);
+    const up = { key: "ArrowUp" } as KeyboardEvent;
+    const down = { key: "ArrowDown" } as KeyboardEvent;
+    expect(editor.adapter.keyDown(up)).toBe(true);
+    expect(editor.adapter.keyDown(up)).toBe(true);
+    expect(editor.text()).toBe("earlier");
+    expect(editor.undo()).toBe(true);
+    expect(editor.text()).toBe("latest");
+    expect(editor.redo()).toBe(true);
+    expect(editor.text()).toBe("earlier");
+    expect(editor.adapter.keyDown(down)).toBe(true);
+    expect(editor.text()).toBe("latest");
+    expect(editor.adapter.keyDown(down)).toBe(true);
+    expect(editor.text()).toBe("");
+    expect(editor.adapter.read().attachment).toBe(file);
+    expect(editor.adapter.keyDown(down)).toBe(false);
+  });
+
   it("leaves typed whitespace to ordinary caret navigation", () => {
     const editor = fixture(() => [{ id: "sent", text: "previous prompt" }]);
     editor.type(" ");

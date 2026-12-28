@@ -5,14 +5,10 @@ const { values } = parseArgs({
   options: { check: { type: "boolean", default: false } },
 });
 import path from "node:path";
-import { createRequire } from "node:module";
+import { installedOperations } from "./catalogue-vectors.mjs";
 import { fileURLToPath } from "node:url";
 const repository = fileURLToPath(new URL("../../", import.meta.url));
-const require = createRequire(import.meta.url);
-const { MediaOperations } = require(
-  path.join(repository, "packages/grida-ai/dist/index.cjs")
-);
-const operations = new MediaOperations();
+const { operations } = installedOperations();
 const wires = JSON.parse(
   fs.readFileSync(
     path.join(

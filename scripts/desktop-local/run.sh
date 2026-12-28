@@ -7,8 +7,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
-editor_url="http://localhost:3000"
-editor_account_url="$editor_url/desktop/auth/me"
+editor_port=3000
 editor_start_timeout=300
 log_dir="${TMPDIR:-/tmp}/grida-desktop-local"
 mkdir -p "$log_dir"
@@ -18,9 +17,13 @@ fail() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 case "${1:-}" in
   '') renderer_hot=0 ;;
+  agents) exec pnpm --dir desktop dev:acp ;;
   hot) renderer_hot=1 ;;
-  *) fail 'Usage: just desktop [hot]' ;;
+  *) fail 'Usage: just desktop [hot|agents]' ;;
 esac
+
+editor_url="http://localhost:$editor_port"
+editor_account_url="$editor_url/desktop/auth/me"
 
 editor_account_ready() {
   curl --disable --silent --noproxy '*' --max-time "${1:-3}" \
@@ -38,18 +41,27 @@ editor_account_ready() {
     '
 }
 
-[ -f editor/.env.local ] ||
-  fail "editor/.env.local is missing. See CONTRIBUTING.md#authenticated-local-development."
-grep -Eq "^NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH=['\"]?1['\"]?\s*$" editor/.env.local ||
+# An already-running editor can supply the account endpoint without a local env file.
+if [ -f editor/.env.local ] && ! grep -Eq "^NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH=['\"]?1['\"]?\s*$" editor/.env.local; then
   printf 'note: NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH=1 is not set in editor/.env.local; sign-in uses the configured project.\n'
+fi
 
 if [ ! -d node_modules ]; then
   step "Installing dependencies"
   pnpm install
 fi
 
-if grep -q '127.0.0.1:54321\|localhost:54321' editor/.env.local; then
-  if curl -fsS -o /dev/null --max-time 2 http://127.0.0.1:54321/auth/v1/health; then
+# Only the default local endpoint belongs to the Supabase CLI. Respect the
+# editor's development override without evaluating the files in the shell.
+if [ -f editor/.env.local ] && node -e '
+  const { existsSync, readFileSync } = require("node:fs");
+  const { parseEnv } = require("node:util");
+  const read = path => existsSync(path) ? parseEnv(readFileSync(path, "utf8")) : {};
+  const env = { ...read("editor/.env.local"), ...read("editor/.env.development.local"), ...process.env };
+  const url = env.NEXT_PUBLIC_SUPABASE_URL ?? env.SUPABASE_URL;
+  process.exit(/^http:\/\/(127\.0\.0\.1|localhost):54321\/?$/.test(url) ? 0 : 1);
+'; then
+  if curl --disable -fs --noproxy '*' -o /dev/null --max-time 2 http://127.0.0.1:54321/auth/v1/health; then
     step "Local Supabase is running"
   else
     command -v supabase >/dev/null || fail "Local Supabase is not running and the supabase CLI is not installed."
@@ -75,13 +87,15 @@ trap 'exit 143' TERM
 if editor_account_ready; then
   step "Editor dev server is already running at $editor_url"
 else
-  if lsof -nP -iTCP:3000 -sTCP:LISTEN >/dev/null 2>&1; then
+  if lsof -nP -iTCP:"$editor_port" -sTCP:LISTEN >/dev/null 2>&1; then
     step "Waiting for the existing editor dev server at $editor_url"
   else
+    [ -f editor/.env.local ] ||
+      fail "No local editor is running at $editor_url. Start one or configure editor/.env.local as described in CONTRIBUTING.md#authenticated-local-development."
     step "Starting the editor dev server (log: $log_dir/editor.log)"
     # Put pnpm and the Next server in their own group so cleanup reaches both.
     set -m
-    pnpm --filter editor dev </dev/null >"$log_dir/editor.log" 2>&1 &
+    PORT="$editor_port" pnpm --filter editor dev </dev/null >"$log_dir/editor.log" 2>&1 &
     editor_pid=$!
     set +m
   fi

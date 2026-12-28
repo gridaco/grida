@@ -22,6 +22,7 @@ import {
 import { pythonSigning } from "./python/distribution/signing.mjs";
 import { stageBundledFilm } from "./scripts/bundled-film.mjs";
 import { runtimePackageFilter } from "./scripts/runtime-packages.mjs";
+import { supportsLocalAgents } from "./src/main/native-chat-launch.mjs";
 
 // cli flags
 const IS_INSIDERS = process.argv.includes("--insiders");
@@ -32,6 +33,9 @@ if (IS_INSIDERS) {
 
 // .env
 dotenv.config();
+
+const agentBuild = process.env.GRIDA_DESKTOP_LOCAL_AGENTS;
+const localAgents = agentBuild === "1" || agentBuild === "packaged";
 
 // variable build config
 const productName = IS_INSIDERS ? "Grida Insiders" : "Grida";
@@ -154,6 +158,7 @@ async function buildDesktopRenderer(mode: "development" | "production") {
 const config: ForgeConfig = {
   packagerConfig: {
     extraResource: [
+      path.join(__dirname, "../packages/grida-ai/dist/LICENSE.models"),
       // .grida file preview icon for macOS
       "mac/dotgrida.icns",
     ],
@@ -235,7 +240,14 @@ const config: ForgeConfig = {
     ],
   },
   hooks: {
-    prePackage: async () => {
+    prePackage: async (_forgeConfig, platform, arch) => {
+      if (
+        agentBuild === "1" ||
+        (agentBuild === "packaged") !== supportsLocalAgents(platform, arch)
+      )
+        throw new Error(
+          "GRIDA_DESKTOP_LOCAL_AGENTS does not match the package target. Use the Desktop packaging script."
+        );
       packageVerified = false;
       nativeArtifactRoot();
       includeRuntimePackage = undefined;
@@ -272,6 +284,17 @@ const config: ForgeConfig = {
       );
       stageBundledFilm(path.dirname(appPath), platform, arch);
       await stageBundledPython(path.dirname(appPath), platform, arch);
+      if (supportsLocalAgents(platform, arch)) {
+        // Build from locked dependencies into Resources before signing.
+        execFileSync(
+          process.execPath,
+          [
+            path.join(__dirname, "scripts", "bundled-local-agents.mjs"),
+            path.dirname(appPath),
+          ],
+          { stdio: "inherit" }
+        );
+      }
     },
     // GRIDA-DESKTOP-BUILD-GUARD — after packaging, verify every externalized
     // require (and its full transitive closure) actually resolves in the
@@ -377,12 +400,12 @@ const config: ForgeConfig = {
       // If you are familiar with Vite configuration, it will look really familiar.
       build: [
         {
-          entry: "src/main.ts",
+          entry: localAgents ? "scripts/home/main.ts" : "src/main.ts",
           config: "vite.main.config.ts",
           target: "main",
         },
         {
-          entry: "src/preload.ts",
+          entry: localAgents ? "scripts/home/preload.ts" : "src/preload.ts",
           config: "vite.preload.config.ts",
           target: "preload",
         },

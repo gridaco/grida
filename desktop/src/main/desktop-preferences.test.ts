@@ -28,6 +28,27 @@ describe("DesktopPreferences", () => {
     });
   });
 
+  it("keeps the default agent across launches without completing onboarding", async () => {
+    const preferences = await createPreferences();
+    expect(preferences.getDefaultChatAgent()).toBe("grida");
+    const allow = () => {};
+    for (const agent of ["claude", "codex", "grida"] as const) {
+      await preferences.setDefaultChatAgent(agent, allow);
+      const reopened = await createPreferences();
+      expect(reopened.getDefaultChatAgent()).toBe(agent);
+      expect(reopened.isOnboardingComplete()).toBe(false);
+    }
+    await expect(
+      preferences.setDefaultChatAgent("claude", () => {
+        throw new Error("Inactive window");
+      })
+    ).rejects.toThrow("Inactive window");
+    await expect(
+      preferences.setDefaultChatAgent("unknown" as "claude", allow)
+    ).rejects.toThrow("Invalid chat agent");
+    expect((await createPreferences()).getDefaultChatAgent()).toBe("grida");
+  });
+
   it("defaults chat images to Automatic and persists a provider or Off", async () => {
     const preferences = await createPreferences();
     expect(preferences.getImageGenerationProvider()).toBe("auto");

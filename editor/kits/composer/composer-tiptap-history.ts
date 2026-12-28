@@ -164,6 +164,7 @@ export class ComposerTiptapHistory implements ComposerHistory.Editor {
   private attachment: object | null = null;
   private attachmentRevision = 0;
   private revision = 0;
+  private recalled?: () => boolean;
 
   private constructor(private readonly editor: Editor) {
     editor.registerPlugin(
@@ -194,6 +195,7 @@ export class ComposerTiptapHistory implements ComposerHistory.Editor {
     this.attachmentRevision = gestureRevision;
     if (previous?.scope !== binding?.scope) {
       this.revision++;
+      this.recalled = undefined;
       const { state, view } = this.editor;
       const saved = binding && this.saved.get(binding.scope);
       if (saved?.doc.eq(state.doc)) view.updateState(saved);
@@ -254,15 +256,19 @@ export class ComposerTiptapHistory implements ComposerHistory.Editor {
       event.altKey ||
       event.shiftKey ||
       event.repeat ||
-      !editor.state.selection.empty ||
-      editor.getText().length > 0
+      event.isComposing ||
+      editor.view.composing ||
+      !editor.state.selection.empty
     )
       return false;
-    return binding.history.move(
-      event.key === "ArrowUp" ? "up" : "down",
-      this,
-      binding.source
-    );
+    // Only the intact recall can replace nonempty text. An edit, caret
+    // move or scope change gives the arrow keys back to the editor.
+    const { history, source } = binding;
+    if (history.browsing && !this.recalled?.()) history.stopBrowsing();
+    if (!history.browsing && editor.getText().length > 0) return false;
+    const direction = event.key === "ArrowUp" ? "up" : "down";
+    // Keep the caret in place at the oldest prompt so Down still works.
+    return history.move(direction, this, source) || history.browsing;
   }
 
   read(): ComposerHistory.Draft {
@@ -333,7 +339,17 @@ export class ComposerTiptapHistory implements ComposerHistory.Editor {
       !this.binding?.attachments?.canReplace(draft.attachment)
     )
       return false;
-    this.dispatch(tr.step(new DraftStep(before, draft.attachment, applied)));
+    this.dispatch(
+      tr.step(
+        new DraftStep(before, draft.attachment, (forward) => {
+          applied(forward);
+          // Undo and redo restore both the prompt and its navigation state.
+          this.recalled = this.binding?.history.browsing
+            ? this.guard()
+            : undefined;
+        })
+      )
+    );
     return true;
   }
 
@@ -405,7 +421,10 @@ export class ComposerTiptapHistory implements ComposerHistory.Editor {
 
   private transacted(transaction: Transaction): void {
     const binding = this.binding;
-    if (transaction.docChanged) this.revision++;
+    if (transaction.docChanged) {
+      this.revision++;
+      this.recalled = undefined;
+    }
     if (transaction.getMeta(restoreDraft)) return;
     for (const step of transaction.steps) {
       if (!(step instanceof DraftStep)) continue;

@@ -1,4 +1,4 @@
-// DOM-only music lifecycle check; no provider calls or canvas rendering.
+// DOM-only media composer checks. All provider calls use local fixtures.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
@@ -11,7 +11,11 @@ import {
   vi,
 } from "vitest";
 import type { CurrentGGModel } from "@/lib/desktop/gg-models";
+import { catalog } from "@grida/ai/catalogue";
+import type { VisualModelCatalogueView } from "@grida/ai-host";
 import type {
+  ImageGenerateRequest,
+  ImageGenerateResult,
   VideoGenerateRequest,
   VideoGenerateResult,
 } from "@/lib/desktop/bridge";
@@ -100,19 +104,25 @@ const videoState = vi.hoisted(() => ({
     vi.fn<(request: VideoGenerateRequest) => Promise<VideoGenerateResult>>(),
 }));
 vi.mock("@/lib/desktop/video-providers", () => ({
-  useVideoProviders: () => ({
-    state: videoState.state,
-    refresh: videoState.refresh,
-  }),
+  useVideoProviders: vi.fn<typeof useVideoProviders>(),
 }));
 const nativeBridge = vi.hoisted(() => ({
+  app: { version: "0.20.0" },
   secrets: { has: vi.fn<(id: string) => Promise<boolean>>() },
+  providers: {} as { visual_models?: () => Promise<VisualModelCatalogueView> },
+  images: {
+    generate:
+      vi.fn<(request: ImageGenerateRequest) => Promise<ImageGenerateResult>>(),
+  },
 }));
 const hostedSession = vi.hoisted(() => ({
   ensureFresh: vi.fn<() => Promise<GridaGatewaySessionState>>(),
 }));
-vi.mock("@/lib/desktop/bridge", () => ({
+vi.mock("@/lib/desktop/bridge", async (importOriginal) => ({
+  providers: (await importOriginal<typeof import("@/lib/desktop/bridge")>())
+    .providers,
   useDesktopBridge: () => nativeBridge,
+  images: nativeBridge.images,
   audio: { music: { isSupported: () => true, generate } },
   video: { generate: videoState.generate },
 }));
@@ -121,7 +131,9 @@ vi.mock("@/lib/desktop/gg-session", () => ({
   forceRefresh: vi.fn<() => Promise<void>>(),
 }));
 import { MusicGenerationControls } from "./music-generation-controls";
+import { DesktopImagePlayground } from "../image-gen/image-playground";
 import { DesktopVideoPlayground } from "../video-gen/video-playground";
+import { useVideoProviders } from "@/lib/desktop/video-providers";
 const { useVideoProviders: useRealVideoProviders } = await vi.importActual<
   typeof import("@/lib/desktop/video-providers")
 >("@/lib/desktop/video-providers");
@@ -160,6 +172,12 @@ beforeEach(() => {
   videoState.refresh.mockReset();
   videoState.generate.mockReset();
   videoState.refresh.mockResolvedValue(videoState.state);
+  vi.mocked(useVideoProviders).mockImplementation(() => ({
+    state: videoState.state,
+    refresh: videoState.refresh,
+  }));
+  delete nativeBridge.providers.visual_models;
+  nativeBridge.images.generate.mockReset();
   nativeBridge.secrets.has.mockReset();
   nativeBridge.secrets.has.mockImplementation(async (id) => id === "vercel");
   hostedSession.ensureFresh.mockReset();
@@ -265,7 +283,7 @@ async function typeDraft(text: string) {
   });
   return textarea;
 }
-function submitVideo() {
+function submitDraft() {
   container
     .querySelector("form")!
     .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
@@ -285,8 +303,8 @@ describe("video preflight admission and draft preservation", () => {
     await renderVideo();
     const textarea = await typeDraft("One intended video");
     await act(async () => {
-      submitVideo();
-      submitVideo();
+      submitDraft();
+      submitDraft();
     });
     expect(videoState.refresh).toHaveBeenCalledTimes(1);
     expect(videoState.generate).not.toHaveBeenCalled();
@@ -314,7 +332,7 @@ describe("video preflight admission and draft preservation", () => {
     await renderVideo();
     const textarea = await typeDraft("Keep this unpaid video draft");
     await act(async () => {
-      submitVideo();
+      submitDraft();
     });
     expect(videoState.refresh).toHaveBeenCalledTimes(1);
     expect(videoState.generate).not.toHaveBeenCalled();
@@ -330,12 +348,158 @@ describe("video preflight admission and draft preservation", () => {
   });
 });
 
+describe.each(["image", "video"] as const)("%s visual discovery", (kind) => {
+  const choice = {
+    id: `fixture/current-${kind}`,
+    label: "Current model",
+    providers: { vercel: { text: true as const } },
+  };
+  const generateMedia =
+    kind === "video" ? videoState.generate : nativeBridge.images.generate;
+  const submitButton = () =>
+    container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const Playground =
+    kind === "video" ? DesktopVideoPlayground : DesktopImagePlayground;
+  let visual: VisualModelCatalogueView;
+  beforeEach(() => {
+    vi.mocked(useVideoProviders).mockImplementation(useRealVideoProviders);
+    discovery.models = [];
+    visual = { version: "first", image: [], video: [], [kind]: [choice] };
+    nativeBridge.providers.visual_models = async () => visual;
+    nativeBridge.images.generate.mockResolvedValue({
+      model_id: choice.id,
+      provider_id: "vercel",
+      images: [{ base64: "AA==", media_type: "image/png" }],
+    });
+    hostedSession.ensureFresh.mockImplementation(() => new Promise(() => {}));
+  });
+
+  it("submits the new route without waiting for Gateway sign-in, then withdraws the retired model", async () => {
+    await act(async () => {
+      root.render(<Playground />);
+    });
+    expect(submitButton().disabled).toBe(false);
+    await typeDraft("Use the current model");
+    await act(async () => {
+      submitDraft();
+    });
+    expect(generateMedia).toHaveBeenCalledExactlyOnceWith({
+      model_id: choice.id,
+      prompt: "Use the current model",
+    });
+    visual = { version: "second", image: [], video: [] };
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(container.textContent).toContain("Choose a model");
+    expect(submitButton().disabled).toBe(true);
+    await typeDraft("Do not use a legacy model");
+    await act(async () => {
+      submitDraft();
+    });
+    expect(generateMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an explicit choice when a refresh retires it and another route is ready", async () => {
+    await act(async () => {
+      root.render(<Playground initialModelId={choice.id} />);
+    });
+    expect(submitButton().disabled).toBe(false);
+    visual = {
+      ...visual,
+      version: "second",
+      [kind]: [{ ...choice, id: "fixture/other" }],
+    };
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(container.textContent).toContain(choice.id);
+    expect(container.textContent).toContain("Unavailable");
+    expect(submitButton().disabled).toBe(true);
+    await typeDraft("Do not replace my model");
+    await act(async () => {
+      submitDraft();
+    });
+    expect(generateMedia).not.toHaveBeenCalled();
+  });
+
+  it("allows the finite native recommendation on older bridges", async () => {
+    delete nativeBridge.providers.visual_models;
+    discovery.models = null;
+    await act(async () => {
+      root.render(<Playground />);
+    });
+    expect(submitButton().disabled).toBe(false);
+    await typeDraft("Keep the old native contract");
+    await act(async () => {
+      submitDraft();
+    });
+    expect(generateMedia).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model_id: catalog[kind].default_id,
+      })
+    );
+  });
+
+  it("never falls back to legacy cards after failed discovery", async () => {
+    nativeBridge.providers.visual_models = async () => {
+      throw new Error("unavailable");
+    };
+    await act(async () => {
+      root.render(<Playground />);
+    });
+    expect(container.textContent).toContain("Choose a model");
+    expect(submitButton().disabled).toBe(true);
+  });
+
+  it("rechecks the provider key before submission", async () => {
+    await act(async () => {
+      root.render(<Playground />);
+    });
+    expect(submitButton().disabled).toBe(false);
+    nativeBridge.secrets.has.mockResolvedValue(false);
+    await typeDraft("Do not submit with a removed key");
+    await act(async () => {
+      submitDraft();
+    });
+    expect(submitButton().disabled).toBe(true);
+    expect(generateMedia).not.toHaveBeenCalled();
+  });
+});
+
 describe("video native and hosted readiness remain independent", () => {
   let latest: ReturnType<typeof useRealVideoProviders>;
   function ReadinessProbe() {
     latest = useRealVideoProviders();
     return <span>{latest.state.hosted ? "GG ready" : "GG unavailable"}</span>;
   }
+  it("awaits Gateway when only the old catalogue has a matching BYOK route", async () => {
+    const offer = { ...videoModel, id: "google/veo-3.1" };
+    nativeBridge.providers.visual_models = async () => ({
+      version: "retired",
+      image: [],
+      video: [],
+    });
+    await act(async () => {
+      root.render(<ReadinessProbe />);
+    });
+    const session = Promise.withResolvers<GridaGatewaySessionState>();
+    hostedSession.ensureFresh.mockReturnValueOnce(session.promise);
+    let preflight!: Promise<MediaModelAvailability.VideoProviderState>;
+    await act(async () => {
+      preflight = latest.refresh(offer.id, [offer], []);
+    });
+    expect(latest!.state.hosted).toBe(true);
+    await act(async () => {
+      session.resolve({ kind: "signed_out" });
+    });
+    const result = await preflight;
+    expect(result.hosted).toBe(false);
+    expect(
+      MediaModelAvailability.video(offer.id, [offer], result).available
+    ).toBe(false);
+  });
+
   it("returns connected BYOK immediately without disabling GG while the session read is deferred", async () => {
     await act(async () => {
       root.render(<ReadinessProbe />);
@@ -347,7 +511,7 @@ describe("video native and hosted readiness remain independent", () => {
     });
     hostedSession.ensureFresh.mockReturnValueOnce(pendingSession);
     await act(async () => {
-      const refreshed = await latest!.refresh("google/veo-3.1");
+      const refreshed = await latest!.refresh("google/veo-3.1", []);
       expect(refreshed.configured).toEqual(["vercel"]);
       expect(refreshed.hosted).toBe(true);
     });
@@ -376,7 +540,7 @@ describe("video native and hosted readiness remain independent", () => {
       })
     );
     await act(async () => {
-      await latest!.refresh("google/veo-3.1");
+      await latest!.refresh("google/veo-3.1", []);
     });
     await act(async () => {
       window.dispatchEvent(new Event("focus"));

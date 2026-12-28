@@ -24,6 +24,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyBundledFilm } from "./bundled-film.mjs";
 import { verifyBundledPrograms } from "./bundled-programs.mjs";
+import { verifyLocalAgents } from "./bundled-local-agents.mjs";
 import { verifyNativeAgentRuntime } from "./native-agent-package.mjs";
 import { verifyRendererBundle } from "./verify-renderer-bundle.mjs";
 import { runtimePackages } from "./runtime-packages.mjs";
@@ -107,9 +108,15 @@ if (!asar || !fs.existsSync(asar)) {
   process.exit(2);
 }
 
+let localAgents;
 if (process.argv[3] === "--native-agent") {
   const [platform, arch] = process.argv.slice(4);
   const resources = path.dirname(asar);
+  localAgents = verifyLocalAgents(resources, platform, arch);
+  if (localAgents)
+    console.log(
+      "✔ packaged local agent adapters, notices and chat preload verified."
+    );
   const ran = await verifyNativeAgentRuntime(resources, platform, arch);
   console.log("✔ packaged native agent executables verified.");
   if (verifyBundledPrograms(resources, platform, arch))
@@ -136,6 +143,18 @@ const bundles = fs
   .filter((f) => f.endsWith(".js"))
   .map((f) => path.join(buildDir, f));
 const mainBundle = bundles.find((file) => path.basename(file) === "main.js");
+// Check the actual entry bundles, not just the build environment. A missing
+// IPC handler otherwise looks like an agent that never finishes discovery.
+if (localAgents !== undefined) {
+  for (const name of ["main.js", "preload.js"]) {
+    const file = path.join(buildDir, name);
+    const hasAgents =
+      fs.existsSync(file) &&
+      fs.readFileSync(file, "utf8").includes("acp:home:preview");
+    if (hasAgents !== localAgents)
+      throw new Error("Unexpected local agent binding in " + name);
+  }
+}
 const shipsUpdatePage =
   mainBundle !== undefined &&
   fs.readFileSync(mainBundle, "utf8").includes("grida-desktop-update-page");

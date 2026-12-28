@@ -18,6 +18,8 @@ export namespace DesktopConversationFixtures {
     | "attachments"
     | "file-mentions"
     | "inline-workspace-images"
+    | "inline-workspace-video"
+    | "inline-workspace-audio"
     | "svg-selection"
     | "activity"
     | "subagents"
@@ -45,6 +47,8 @@ export namespace DesktopConversationFixtures {
   /** Fixed display times keep hover actions deterministic between visits. */
   export const startedAtMs = Date.UTC(2026, 10, 16, 0, 0);
   export const workspaceImagePath = "Wind Garden.canvas/previews/cover.webp";
+  export const workspaceVideoPath = "exports/Motion study.mp4";
+  export const workspaceAudioPath = "exports/Studio mix.mp3";
   export const suggestedPrompt =
     "Show me two alternate cover layouts. In the first, give the photograph more room and move the title toward the bottom. In the second, let the title lead and use a smaller crop of the photograph. Keep the same typeface and colors so I can compare the layouts side by side.";
   const partialReply = {
@@ -356,6 +360,36 @@ export namespace DesktopConversationFixtures {
           role: "user",
           text: "This older image no longer has a preview.",
           attachments: [missingImage],
+        },
+      ],
+    },
+    {
+      id: "inline-workspace-audio",
+      messages: [
+        {
+          messageId: "audio-request",
+          role: "user",
+          text: "Can I listen to the mix here?",
+        },
+        {
+          messageId: "audio-reply",
+          role: "assistant",
+          text: `[Listen to the mix](./${encodeURI(workspaceAudioPath)})`,
+        },
+      ],
+    },
+    {
+      id: "inline-workspace-video",
+      messages: [
+        {
+          messageId: "clip-request",
+          role: "user",
+          text: "Can I watch the exported clip here?",
+        },
+        {
+          messageId: "clip-reply",
+          role: "assistant",
+          text: `[Watch the motion study](./${encodeURI(workspaceVideoPath)})`,
         },
       ],
     },

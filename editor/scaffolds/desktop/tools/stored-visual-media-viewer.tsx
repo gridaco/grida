@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertCircle, FolderSearch, Loader2 } from "lucide-react";
 import { Button } from "@app/ui/components/button";
+import { VideoPlayer } from "@/kits/video-player";
 import { ZoomableImage } from "@/components/zoomable-image";
 import type { StoredMediaPreview } from "./stored-media";
 
@@ -23,22 +24,13 @@ export function StoredVisualMediaViewer({
 }) {
   const [source, setSource] = useState<ObjectSource | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const videoRef = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
     setSource(null);
     setLoadFailed(false);
     const url = URL.createObjectURL(preview.file);
     setSource({ file: preview.file, url });
-    return () => {
-      const video = videoRef.current;
-      if (video?.getAttribute("src") === url) {
-        video.pause();
-        video.removeAttribute("src");
-        video.load();
-      }
-      URL.revokeObjectURL(url);
-    };
+    return () => URL.revokeObjectURL(url);
   }, [preview.file]);
 
   const currentUrl = source?.file === preview.file ? source.url : null;
@@ -80,13 +72,10 @@ export function StoredVisualMediaViewer({
           />
         ) : (
           <div className="flex h-full items-center justify-center overflow-auto bg-muted/30 p-4">
-            <video
-              ref={videoRef}
+            <VideoPlayer
               src={currentUrl}
-              controls
-              playsInline
-              preload="metadata"
-              className="max-h-full max-w-full object-contain"
+              label={preview.item.file_name}
+              className="h-full"
               onError={() => setLoadFailed(true)}
             />
           </div>

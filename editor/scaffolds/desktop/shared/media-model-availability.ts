@@ -1,6 +1,12 @@
-import { catalog as models, type VisualModels } from "@grida/ai/catalogue";
+import { catalog as models, VisualModels } from "@grida/ai/catalogue";
 import { byokProvidersFor, OPENAI_PROJECT_PROVIDER_ID } from "@grida/ai-host";
-import type { CurrentGGModel } from "@/lib/desktop/gg-models";
+import {
+  mediaModelChoices,
+  newestMediaModels,
+  promptModels,
+  type CurrentGGModel,
+  type MediaModelChoice,
+} from "@/lib/desktop/gg-models";
 import { providers, type DesktopBridge } from "@/lib/desktop/bridge";
 
 type MediaModelCard = Readonly<{ id: string; deprecated?: boolean }>;
@@ -19,6 +25,27 @@ export namespace MediaModelAvailability {
       catalogue.find((model) => !model.deprecated) ??
       catalogue[0]
     );
+  }
+
+  /** Automatic selection follows prompt-capable native routes. Hosted offers
+   * remain independently selectable, and a retired saved choice stays visible. */
+  export function visualPicker(
+    kind: "image" | "video",
+    selected: string | undefined,
+    visual: readonly VisualModels.Choice[] | undefined,
+    hosted: readonly CurrentGGModel[] | null
+  ) {
+    const native: readonly MediaModelChoice[] =
+      visual === undefined
+        ? models[kind].listed_models()
+        : promptModels(visual);
+    return {
+      modelId:
+        selected ??
+        select(native, undefined, models[kind].default_id)?.id ??
+        "",
+      listed: newestMediaModels(mediaModelChoices(native, hosted, kind)),
+    };
   }
 
   export type ImageProviderState = Readonly<{
@@ -73,7 +100,9 @@ export namespace MediaModelAvailability {
   ): ImageAccess {
     const hostedModel = state.gg_models?.find(
       (model) =>
-        model.id === modelId && model.interfaces.includes("images.generations")
+        model.id === modelId &&
+        model.kind === "image" &&
+        model.interfaces.includes("images.generations")
     );
     if (
       state.loaded &&
@@ -252,11 +281,14 @@ export namespace MediaModelAvailability {
             .then(() => this.refreshHosted())
             .catch(() => false)
         : Promise.resolve(false);
-      const imageProviderIds: readonly VisualModels.Provider[] =
-        providers.supportsOpenAiImages(bridge) &&
-        typeof bridge?.providers?.visual_models === "function"
-          ? [...models.image.providers, OPENAI_PROJECT_PROVIDER_ID]
-          : models.image.providers;
+      const discovery = typeof bridge?.providers?.visual_models === "function";
+      const imageProviderIds = discovery
+        ? VisualModels.providers("image").filter(
+            (id) =>
+              id !== OPENAI_PROJECT_PROVIDER_ID ||
+              providers.supportsOpenAiImages(bridge)
+          )
+        : models.image.providers;
       const presence = bridge?.images
         ? await Promise.all(
             imageProviderIds.map(async (id) => ({
@@ -276,7 +308,7 @@ export namespace MediaModelAvailability {
           .map((provider) => provider.id),
         hosted: false,
         gg_models: ggModels !== undefined ? ggModels : this.current.gg_models,
-        visual_models: visualModels,
+        visual_models: discovery ? (visualModels ?? []) : undefined,
       };
       const publish = (state: ImageProviderState): ImageProviderState => {
         // A newer refresh or unmount invalidates this submit-time result too,

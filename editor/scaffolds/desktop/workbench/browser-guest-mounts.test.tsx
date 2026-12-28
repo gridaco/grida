@@ -1,3 +1,4 @@
+// GRIDA-SEC-016 — browser mounts belong to the current workspace document.
 import { StrictMode, act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -667,6 +668,10 @@ describe("WorkspaceBrowserSession document ownership", () => {
     expect(returned).not.toBe(first);
     await returned.start(storage, async () => []);
     expect(browser.attach).toHaveBeenCalledTimes(2);
+    // A document that is leaving cannot invoke IPC after Main revoked it.
+    dom.window.dispatchEvent(new dom.window.Event("pagehide"));
+    expect(returned.isDisposed()).toBe(true);
+    expect(browser.detach).toHaveBeenCalledTimes(1);
     returned.dispose();
   });
 });

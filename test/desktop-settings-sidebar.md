@@ -7,10 +7,11 @@ tags: [desktop, settings, sidebar, navigation]
 status: untested
 severity: medium
 date: 2026-11-15
-updated: 2026-11-15
+updated: 2026-12-28
 automatable: false
 covered_by:
   - editor/lib/desktop/settings-navigation.test.ts
+  - editor/scaffolds/desktop/settings/agent-settings.browser.tsx
   - editor/scaffolds/desktop/workbench/native-chat-controls.test.tsx
 ---
 
@@ -25,8 +26,10 @@ in Settings rather than chat menus.
 
 1. With an unsent workspace-chat draft, open Settings using Command+Comma.
 2. Confirm sidebar categories include Account, Appearance, Credits, LLM Providers, Media
-   Providers, Hooks, Archived chats and About. Select each category and confirm
-   its content changes while navigation remains available.
+   Providers, Hooks, Archived chats and About. When Agents is available, check
+   that Agents, LLM Providers and Media Providers appear consecutively in that
+   order. Select each category and confirm its content changes while navigation
+   remains available.
 3. Resize Settings to its supported minimum size. Confirm navigation and form
    controls remain reachable and content scrolls within the window.
 4. Open existing provider links such as provider-elevenlabs and provider-tripo.

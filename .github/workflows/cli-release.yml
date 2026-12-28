@@ -6,6 +6,11 @@ on:
     paths: [packages/grida-cli/package.json]
   workflow_dispatch:
     inputs:
+      models_run_id:
+        description: Reuse the Models release from a previous release run ID.
+        type: string
+        required: false
+        default: ""
       version:
         description: Exact version already reviewed in packages/grida-cli/package.json
         required: true
@@ -19,6 +24,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: grida-cli-release
@@ -42,30 +48,41 @@ jobs:
       - name: Select a main-branch version change or explicit release
         id: release
         run: node scripts/cli-release/native-publish.mjs --github-event
+  models:
+    needs: guard
+    if: needs.guard.outputs.publish == 'true'
+    uses: ./.github/workflows/models.yml
+    with:
+      models_run_id: ${{ inputs.models_run_id }}
   package:
-    needs: guard
-    if: needs.guard.outputs.publish == 'true'
+    needs: models
     uses: ./.github/workflows/cli-native.yml
+    with:
+      models_release: ${{ needs.models.outputs.release }}
   conformance:
-    needs: guard
-    if: needs.guard.outputs.publish == 'true'
+    needs: models
     uses: ./.github/workflows/rust.yml
+    with:
+      models_release: ${{ needs.models.outputs.release }}
   docs:
-    needs: package
+    needs: [models, package]
     uses: ./.github/workflows/cli-docs.yml
     with:
+      models_release: ${{ needs.models.outputs.release }}
       native_candidate_artifact: grida-native-candidate
   auth:
-    needs: [guard, package]
+    needs: [models, package]
     uses: ./.github/workflows/auth-local.yml
     with:
+      models_release: ${{ needs.models.outputs.release }}
       native_candidate_artifact: grida-native-candidate
   api:
-    needs: guard
-    if: needs.guard.outputs.publish == 'true'
+    needs: models
     uses: ./.github/workflows/api.yml
+    with:
+      models_release: ${{ needs.models.outputs.release }}
   publish:
-    needs: [guard, package, conformance, docs, auth, api]
+    needs: [guard, models, package, conformance, docs, auth, api]
     if: needs.guard.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -95,6 +112,7 @@ jobs:
           path: ${{ runner.temp }}/grida-native-candidate
       - name: Verify and publish the exact tested grida archive through npm OIDC
         env:
+          GRIDA_MODELS_RELEASE: ${{ needs.models.outputs.release }}
           CLI_VERSION: ${{ needs.guard.outputs.version }}
           CLI_TAG: ${{ needs.guard.outputs.tag }}
           CLI_NPM_RELEASE_ENABLED: ${{ vars.CLI_NPM_RELEASE_ENABLED }}
