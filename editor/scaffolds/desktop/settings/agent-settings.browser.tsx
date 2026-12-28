@@ -113,6 +113,15 @@ it("opens Agents directly, saves immediately and shows unavailable installations
   await expect.element(choice("Codex")).toBeDisabled();
   await page.getByText("Claude", { exact: true }).click();
   await expect.element(choice("Claude")).toBeChecked();
+  await expect
+    .element(page.getByText("Recommended", { exact: true }))
+    .toBeVisible();
+  await expect
+    .element(choice("Grida"))
+    .toHaveAccessibleDescription("Recommended");
+  await expect
+    .element(choice("Claude"))
+    .not.toHaveAccessibleDescription("Recommended");
   expect(set).toHaveBeenCalledExactlyOnceWith("claude");
   await choice("Claude").click();
   // Radix moves focus on the next tick, while the arrow is held.
@@ -217,6 +226,9 @@ it.each(["Claude", "Codex"])(
     const done = vi.fn<() => void>();
     mount(<FirstRunOnboarding onDone={done} />);
     await expect.element(choice("Grida")).toBeChecked();
+    await expect
+      .element(page.getByText("Recommended", { exact: true }))
+      .not.toBeInTheDocument();
     await choice(name).click();
     await expect.element(choice(name)).toBeChecked();
     expect(next.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(

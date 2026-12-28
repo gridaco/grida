@@ -5,6 +5,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
@@ -85,6 +86,7 @@ import {
 } from "./model-logos";
 import { VoiceSettings } from "./voice-settings";
 import {
+  RecommendedBadge,
   SettingsGroup,
   SettingsSection,
   SettingsTabs,
@@ -212,6 +214,7 @@ export function ChatModelSettings({
 
 function ChatGptProviderRow() {
   const state = useChatGptSubscription();
+  const recommendationId = useId();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -272,6 +275,8 @@ function ChatGptProviderRow() {
       <CollapsibleTrigger asChild>
         <button
           type="button"
+          aria-label="ChatGPT Subscription"
+          aria-describedby={recommendationId}
           className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
           <span className="flex min-w-0 items-center gap-3">
@@ -281,8 +286,11 @@ function ChatGptProviderRow() {
                 className="size-4 text-foreground"
               />
             </span>
-            <span className="truncate text-base font-medium">
-              ChatGPT Subscription
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="truncate text-base font-medium">
+                ChatGPT Subscription
+              </span>
+              <RecommendedBadge id={recommendationId} />
             </span>
             {ready ? (
               <CheckIcon

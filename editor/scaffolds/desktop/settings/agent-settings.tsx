@@ -1,13 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ChevronRightIcon } from "lucide-react";
 import { SettingsNavigation } from "@/lib/desktop/settings-navigation";
 import { Button } from "@app/ui/components/button";
 import { RadioGroup, RadioGroupItem } from "@app/ui/components/radio-group";
 import { useAgentPreference } from "../shared/agent-preference";
 import { AgentMark, names, type ChatAgent } from "../shared/composer-agent";
-import { SettingsSection } from "./settings-layout";
+import { RecommendedBadge, SettingsSection } from "./settings-layout";
 
 export function AgentSettings() {
   const preference = useAgentPreference();
@@ -51,6 +51,8 @@ export function AgentOptions({
   onSavingChange?: (saving: boolean) => void;
 }) {
   const { agent, agents, ready, setAgent, error } = preference;
+  const recommendationId = useId();
+  const recommendedAgent = onboarding ? undefined : "grida";
   const [pending, setPending] = useState<ChatAgent>();
   const [saveError, setSaveError] = useState<string>();
 
@@ -89,7 +91,12 @@ export function AgentOptions({
                 <span aria-hidden>
                   <AgentMark agent={entry.agent} />
                 </span>
-                <span className="flex-1">{names[entry.agent]}</span>
+                <span className="flex flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>{names[entry.agent]}</span>
+                  {entry.agent === recommendedAgent && (
+                    <RecommendedBadge id={recommendationId} />
+                  )}
+                </span>
                 {!entry.available && (
                   <span
                     title={entry.reason}
@@ -101,6 +108,11 @@ export function AgentOptions({
                 <RadioGroupItem
                   value={entry.agent}
                   aria-label={names[entry.agent]}
+                  aria-describedby={
+                    entry.agent === recommendedAgent
+                      ? recommendationId
+                      : undefined
+                  }
                   disabled={!entry.available}
                 />
               </label>

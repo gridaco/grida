@@ -6,9 +6,18 @@ import {
   type ReactNode,
 } from "react";
 import { Tabs, TabsList, TabsTrigger } from "@app/ui/components/tabs";
+import { Badge } from "@app/ui/components/badge";
 import { getAgentSettingsOpener } from "../shared/agent-preference";
 import { SettingsNavigation } from "@/lib/desktop/settings-navigation";
 import { cn } from "@app/ui/lib/utils";
+
+export function RecommendedBadge({ id }: { id: string }) {
+  return (
+    <Badge id={id} variant="secondary" className="text-[11px]">
+      Recommended
+    </Badge>
+  );
+}
 
 export function SettingsSection({
   title,

@@ -33,7 +33,9 @@ In the Apple silicon development preview, choose **Agent settings…** from
 the model menu to set Grida, Claude or Codex as the default for new chats.
 Existing chats keep their agent. Choose **LLM Providers** below the list to
 manage Grida's model connections without changing your default. Claude and
-Codex use their own sign-ins.
+Codex use their own sign-ins. The **Recommended** badges highlight Grida
+and ChatGPT Subscription. They stay in place when you choose a different
+agent or connect another provider.
 
 ## Configuration
 

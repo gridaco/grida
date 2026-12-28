@@ -451,9 +451,15 @@ async function openSettings(f: ReturnType<typeof fixture>) {
   await settings
     .getByRole("tab", { name: "LLM Providers", exact: true })
     .click();
-  await settings
-    .getByRole("button", { name: "ChatGPT Subscription", exact: true })
-    .click();
+  const subscription = settings.getByRole("button", {
+    name: "ChatGPT Subscription",
+    exact: true,
+  });
+  await expect.element(subscription).toHaveAccessibleDescription("Recommended");
+  await expect
+    .element(subscription.getByText("Recommended", { exact: true }))
+    .toBeVisible();
+  await subscription.click();
   return settings;
 }
 
