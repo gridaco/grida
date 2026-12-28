@@ -27,12 +27,14 @@ export type PermissionReviewProject = Pick<
   workspaceId?: string;
 };
 
-/** Review one host-bound Full access choice for an exact chat. */
+/** Review elevated permissions for one chat. */
 export function AgentPermissionConfirmation({
   review,
+  sessionMode,
   onAnswer,
 }: {
   review: PermissionReviewProject | null;
+  sessionMode?: { label: string; description: string };
   onAnswer(confirmed: boolean): void;
 }) {
   const canOpenFolder =
@@ -55,8 +57,8 @@ export function AgentPermissionConfirmation({
             <ShieldAlertIcon className="size-4" />
           </span>
           <div className="min-w-0 flex-1 space-y-0.5">
-            <AlertDialogTitle className="text-lg">
-              Enable Full access?
+            <AlertDialogTitle className="text-lg wrap-anywhere">
+              Enable {sessionMode?.label ?? "Full access"}?
             </AlertDialogTitle>
             <AlertDialogDescription
               className="flex min-w-0 items-baseline text-xs"
@@ -85,36 +87,49 @@ export function AgentPermissionConfirmation({
             </AlertDialogDescription>
           </div>
         </AlertDialogHeader>
-        <ul className="grid gap-2.5 rounded-lg bg-muted/50 p-3 text-[13px]">
-          <li className="flex items-center gap-2.5">
-            <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-            Files across your computer
-          </li>
-          <li className="flex items-center gap-2.5">
-            <TerminalIcon className="size-4 shrink-0 text-muted-foreground" />
-            Commands and package installs
-          </li>
-          <li className="flex items-center gap-2.5">
-            <GlobeIcon className="size-4 shrink-0 text-muted-foreground" />
-            Internet and local services
-          </li>
-        </ul>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          <span className="font-medium text-amber-600">
-            No sandbox or approval prompts.
-          </span>{" "}
-          Includes credentials your account can read.
-        </p>
-        <p className="text-xs text-muted-foreground">
-          Applies to new messages in this chat. Other chats keep their own
-          access.
-        </p>
+        {sessionMode ? (
+          <>
+            <p className="rounded-lg bg-muted/50 p-3 text-[13px] wrap-anywhere">
+              {sessionMode.description}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Approval rules for Grida tools stay the same.
+            </p>
+          </>
+        ) : (
+          <>
+            <ul className="grid gap-2.5 rounded-lg bg-muted/50 p-3 text-[13px]">
+              <li className="flex items-center gap-2.5">
+                <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+                Files across your computer
+              </li>
+              <li className="flex items-center gap-2.5">
+                <TerminalIcon className="size-4 shrink-0 text-muted-foreground" />
+                Commands and package installs
+              </li>
+              <li className="flex items-center gap-2.5">
+                <GlobeIcon className="size-4 shrink-0 text-muted-foreground" />
+                Internet and local services
+              </li>
+            </ul>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              <span className="font-medium text-amber-600">
+                No sandbox or approval prompts.
+              </span>{" "}
+              Includes credentials your account can read.
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Applies to new messages in this chat. Other chats keep their own
+              access.
+            </p>
+          </>
+        )}
         <AlertDialogFooter>
           <AlertDialogCancel size="sm" onClick={() => onAnswer(false)}>
             Cancel
           </AlertDialogCancel>
           <AlertDialogAction size="sm" onClick={() => onAnswer(true)}>
-            Enable Full access
+            {sessionMode ? "Enable" : "Enable Full access"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

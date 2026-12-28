@@ -198,7 +198,7 @@ export function ComposerActionMenu({
             }}
           >
             <CommandList
-              aria-label={label}
+              label={label}
               className="max-h-64 scroll-py-1 p-1 outline-none"
             >
               <CommandGroup className="p-0">
@@ -305,7 +305,7 @@ export function ComposerTriggerMenu({
         }}
       >
         <CommandList
-          aria-label={
+          label={
             trigger.kind === "command"
               ? "Commands"
               : trigger.kind === "skill"

@@ -5,6 +5,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
@@ -21,13 +22,7 @@ import { Button } from "@app/ui/components/button";
 import { Input } from "@app/ui/components/input";
 import { Label } from "@app/ui/components/label";
 import { Switch } from "@app/ui/components/switch";
-import {
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  TabsContent,
-} from "@app/ui/components/tabs";
-import { SettingsNavigation } from "@/lib/desktop/settings-navigation";
+import { TabsContent } from "@app/ui/components/tabs";
 import { DesktopAccountClient } from "@/lib/desktop/account-client";
 import { SettingsArchives } from "@/lib/desktop/settings-archives";
 import { SettingsOllama } from "@/lib/desktop/settings-ollama";
@@ -74,6 +69,7 @@ import { DesktopPageShell } from "@/scaffolds/desktop/chrome/page-shell";
 import { DesktopMediaTool } from "@/scaffolds/desktop/tools/media-tool-registry";
 import * as chatgptSubscription from "@/lib/desktop/chatgpt-subscription";
 import { useChatGptSubscription } from "@/lib/desktop/chatgpt-subscription-react";
+import { AgentSettings } from "./agent-settings";
 import { PersonalizationSettings } from "./personalization-settings";
 import { ConfigurationSettings } from "./configuration-settings";
 import { HooksSettings } from "./hooks-settings";
@@ -89,7 +85,12 @@ import {
   ProviderLogos,
 } from "./model-logos";
 import { VoiceSettings } from "./voice-settings";
-import { SettingsGroup, SettingsSection } from "./settings-layout";
+import {
+  RecommendedBadge,
+  SettingsGroup,
+  SettingsSection,
+  SettingsTabs,
+} from "./settings-layout";
 
 /**
  * Desktop settings — BYOK key slots, version/platform.
@@ -105,11 +106,6 @@ import { SettingsGroup, SettingsSection } from "./settings-layout";
  */
 
 export default function DesktopSettingsPage() {
-  const section = useSyncExternalStore(
-    SettingsNavigation.subscribe,
-    SettingsNavigation.getSnapshot,
-    SettingsNavigation.getServerSnapshot
-  );
   const bridge = getDesktopBridge();
   const [providerKeysRevision, setProviderKeysRevision] = useState(0);
   // Keep the archive request alive while its tab mounts or unmounts.
@@ -121,109 +117,104 @@ export default function DesktopSettingsPage() {
   };
   return (
     <DesktopPageShell>
-      <Tabs
-        orientation="vertical"
-        value={section}
-        onValueChange={SettingsNavigation.select}
-        className="min-h-0 flex-1 gap-0"
-        data-testid="desktop-settings"
-      >
-        <aside className="flex w-40 shrink-0 flex-col overflow-y-auto border-r bg-muted/20 px-2 py-5 sm:w-44">
-          <header className="px-3 pb-5">
-            <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
-          </header>
-          <TabsList
-            aria-label="Settings categories"
-            className="w-full items-stretch justify-start gap-1 bg-transparent p-0"
-          >
-            {SettingsNavigation.sections.map((item) => (
-              <TabsTrigger
-                key={item.id}
-                value={item.id}
-                className="h-9 flex-none justify-start rounded-lg px-3 py-2 text-left text-xs font-normal data-[state=active]:bg-muted data-[state=active]:shadow-none"
-              >
-                {item.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </aside>
-        <main className="min-w-0 min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-7">
-          <TabsContent value="account" className="m-0">
-            <AccountSection />
-          </TabsContent>
-          <TabsContent value="appearance" className="m-0">
-            <AppearanceSettings />
-          </TabsContent>
-          <TabsContent value="personalization" className="m-0">
-            <PersonalizationSettings
-              api={bridge?.personalization}
-              legacyPredictions={bridge?.composerPredictions}
-            />
-          </TabsContent>
-          <TabsContent value="browser" className="m-0">
-            <BrowserSettings />
-          </TabsContent>
-          <TabsContent value="credits" className="m-0">
-            <CreditsSection />
-          </TabsContent>
-          <TabsContent value="models" className="m-0">
-            <SettingsSection
-              title="LLM Providers"
-              description="Text model providers for Grida's native agent."
-            >
-              <ProviderList
-                title="Providers"
-                description={
-                  <>
-                    Connect ChatGPT, an API-key provider, or a local model
-                    endpoint. Grida-hosted AI works when you&apos;re signed in
-                    and uses your organization&apos;s prepaid AI credit.
-                  </>
-                }
-                modalities={["text"]}
-                onKeyChanged={onProviderKeyChanged}
-                leading={<ChatGptProviderRow />}
-              >
-                {bridge?.caps?.native.gg_api_key && (
-                  <ByokRow
-                    providerId="gg"
-                    openAiImages={false}
-                    onKeyChanged={onProviderKeyChanged}
-                  />
-                )}
-                <OllamaProviderRow />
-              </ProviderList>
-            </SettingsSection>
-          </TabsContent>
-          <TabsContent value="media" className="m-0">
-            <MediaProviderSettings
-              providerKeysRevision={providerKeysRevision}
-              onKeyChanged={onProviderKeyChanged}
-            />
-          </TabsContent>
-          <TabsContent value="voice" className="m-0">
-            <VoiceSettings />
-          </TabsContent>
-          <TabsContent value="configuration" className="m-0">
-            <ConfigurationSettings />
-          </TabsContent>
-          <TabsContent value="hooks" className="m-0">
-            <HooksSettings />
-          </TabsContent>
-          <TabsContent value="archived-chats" className="m-0">
-            <ArchivedChatsSettings controller={archives} />
-          </TabsContent>
-          <TabsContent value="about" className="m-0">
-            <AboutSection />
-          </TabsContent>
-        </main>
-      </Tabs>
+      <SettingsTabs>
+        <TabsContent value="account" className="m-0">
+          <AccountSection />
+        </TabsContent>
+        <TabsContent value="appearance" className="m-0">
+          <AppearanceSettings />
+        </TabsContent>
+        <TabsContent value="personalization" className="m-0">
+          <PersonalizationSettings
+            api={bridge?.personalization}
+            legacyPredictions={bridge?.composerPredictions}
+          />
+        </TabsContent>
+        <TabsContent value="agents" className="m-0">
+          <AgentSettings />
+        </TabsContent>
+        <TabsContent value="browser" className="m-0">
+          <BrowserSettings />
+        </TabsContent>
+        <TabsContent value="credits" className="m-0">
+          <CreditsSection />
+        </TabsContent>
+        <TabsContent value="models" className="m-0">
+          <ChatModelSettings onProviderKeyChanged={onProviderKeyChanged} />
+        </TabsContent>
+        <TabsContent value="media" className="m-0">
+          <MediaProviderSettings
+            providerKeysRevision={providerKeysRevision}
+            onKeyChanged={onProviderKeyChanged}
+          />
+        </TabsContent>
+        <TabsContent value="voice" className="m-0">
+          <VoiceSettings />
+        </TabsContent>
+        <TabsContent value="configuration" className="m-0">
+          <ConfigurationSettings />
+        </TabsContent>
+        <TabsContent value="hooks" className="m-0">
+          <HooksSettings />
+        </TabsContent>
+        <TabsContent value="archived-chats" className="m-0">
+          <ArchivedChatsSettings controller={archives} />
+        </TabsContent>
+        <TabsContent value="about" className="m-0">
+          <AboutSection />
+        </TabsContent>
+      </SettingsTabs>
     </DesktopPageShell>
+  );
+}
+
+export function ChatModelSettings({
+  onProviderKeyChanged,
+  hosted = true,
+}: {
+  onProviderKeyChanged?: () => void;
+  hosted?: boolean;
+}) {
+  const bridge = getDesktopBridge();
+  return (
+    <SettingsSection
+      title="LLM Providers"
+      description="Text model providers for Grida's native agent."
+    >
+      <ProviderList
+        title="Providers"
+        description={
+          <>
+            Connect ChatGPT, an API-key provider, or a local model endpoint.
+            {hosted && (
+              <>
+                {" "}
+                Grida-hosted AI works when you&apos;re signed in and uses your
+                organization&apos;s prepaid AI credit.
+              </>
+            )}
+          </>
+        }
+        modalities={["text"]}
+        onKeyChanged={onProviderKeyChanged}
+        leading={<ChatGptProviderRow />}
+      >
+        {bridge?.caps?.native.gg_api_key && (
+          <ByokRow
+            providerId="gg"
+            openAiImages={false}
+            onKeyChanged={onProviderKeyChanged}
+          />
+        )}
+        <OllamaProviderRow />
+      </ProviderList>
+    </SettingsSection>
   );
 }
 
 function ChatGptProviderRow() {
   const state = useChatGptSubscription();
+  const recommendationId = useId();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -284,6 +275,8 @@ function ChatGptProviderRow() {
       <CollapsibleTrigger asChild>
         <button
           type="button"
+          aria-label="ChatGPT Subscription"
+          aria-describedby={recommendationId}
           className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
           <span className="flex min-w-0 items-center gap-3">
@@ -293,8 +286,11 @@ function ChatGptProviderRow() {
                 className="size-4 text-foreground"
               />
             </span>
-            <span className="truncate text-base font-medium">
-              ChatGPT Subscription
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="truncate text-base font-medium">
+                ChatGPT Subscription
+              </span>
+              <RecommendedBadge id={recommendationId} />
             </span>
             {ready ? (
               <CheckIcon

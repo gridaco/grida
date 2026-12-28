@@ -388,9 +388,10 @@ single control is insufficient.
    `desktop/src/main/ipc-admission.ts` applies a closed role + pathname +
    channel policy inside the common guarded-IPC wrapper. Main rejects auth and
    onboarding paths even before a navigation observer runs; sign-in receives
-   only browser launch + read-only title-bar state. Onboarding receives only
+   only browser launch + read-only title-bar state. Onboarding receives
    ChatGPT controls, completion, and two purpose-scoped main-owned workspace
-   operations (read the default or choose/register one folder). It never
+   operations (read the default or choose/register one folder). On Apple
+   silicon, the development build also lets Welcome choose a detected agent. It never
    receives the daemon connection tuple or a generic filesystem dialog. A
    transitioning, stale, foreign, or post-sign-out auxiliary renderer resolves
    to no role and receives no IPC capability.
@@ -967,8 +968,9 @@ it still matches a current workspace registration and admits one read-only
 worker under Seatbelt. The worker validates the directory identity, protected
 roots and descriptor containment. Missing or changed admission ends the
 request before any compatibility proxy. The renderer builds the URL as a pure
-string (no credential crosses into it), and CSP scopes the scheme to
-`img-src`/`media-src` only — it is **not** registered `bypassCSP`. A constant
+string without credentials. The bundled CSP lists the workspace host in
+`img-src`, `media-src` and `connect-src`. The protocol does not enable
+`bypassCSP` or cross-origin page fetches. A constant
 host (`workspace`) carries no data so standard-URL host canonicalization can't
 corrupt the id; both ids live in the path.
 
@@ -1097,6 +1099,176 @@ actions.
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-004 .` to enumerate.
 
+- The [development launcher](desktop/scripts/start-dev.mjs) stages [local
+  adapters and tools](desktop/scripts/dev-acp.mjs) on Apple silicon before
+  starting Forge. It shares the [chat profile decision](desktop/src/main/native-chat-launch.mjs)
+  with Main. Disabled and native preview profiles never opt into the local
+  agent preload. The [Forge runner](desktop/scripts/forge-cli.mjs) invokes the
+  installed CLI through Node. Only its development child receives the local
+  agent override. [Forge](desktop/forge.config.ts) rejects packaging with
+  that override enabled.
+- The [Home development entry](desktop/scripts/home/main.ts) adds a
+  [preload](desktop/scripts/home/preload.ts) to the regular unpackaged app.
+  [Main](desktop/scripts/home/desktop-agents.ts) uses the
+  [host contract](desktop/src/main/desktop-local-agents.ts) for window admission
+  and session teardown. It checks the active account,
+  admitted window, live frame, bundled route, registered folder and directory
+  identity. Home can stage one [validated request](desktop/scripts/home/chat-request.ts)
+  for its next matching workspace. The URL contains no prompt or settings.
+  Full access requires confirmation of the selected agent’s advertised mode.
+  Home and the workspace share the [mode checks](editor/lib/agent-chat/acp-contract.ts).
+  Main blocks chat changes until the new chat takes the request. The workspace
+  verifies the final live choices, including the mode and its description,
+  before sending. A reload cannot
+  replay that request. [Request tests](desktop/scripts/home/chat-request.test.ts)
+  cover untrusted destinations and elevated modes. Both development launches
+  use the same [project binding](desktop/scripts/acp-project.ts) and
+  [chat IPC](desktop/scripts/acp-project-ipc.ts). Only the originating window
+  can supply editor context. A detached local chat gets a narrow preload.
+  Main retains accepted turns by account, workspace, directory identity and
+  video scope. Reloading or closing a window revokes its frame and tools.
+  A replacement must pass the project and sender checks again before it can
+  read the current chat or answer a pending request. Background activity
+  invalidates the chat list without broadcasting transcripts. The
+  [lifetime tests](desktop/scripts/home/desktop-agents.test.ts) cover stale
+  answers, navigation during admission and reconnecting without replay.
+  The [catalog observer](desktop/scripts/acp-catalog-activity.ts) signals a
+  metadata change to the current project only. Its
+  [tests](desktop/scripts/acp-catalog-activity.test.ts) cover detachment
+  during subscription and coalescing invalidations.
+- Both unpackaged development entries use the same [agent preference
+  handlers](desktop/scripts/acp-agent-preferences.ts) and [preload](desktop/scripts/acp-bridge-preload.ts).
+  Main verifies the live main frame, bundled URL and native role. Onboarding,
+  the Agents section of Settings and admitted workspace or pop-out chats can
+  save the default for new chats. Home can read it and open Agent settings.
+  Home and a workspace may share one document, so the preload checks the
+  current path on each write. Main independently checks the frame, exact URL,
+  role and agent availability again inside the serialized write. Saving a
+  choice cannot send a prompt or change a saved chat. A change signals a
+  fresh read. The [renderer](editor/scaffolds/desktop/shared/agent-preference.ts)
+  receives names and availability without paths, sign-in data or a general
+  preferences bridge. [IPC tests](desktop/scripts/acp-agent-preferences.test.ts)
+  cover stale frames, changed installations and the packaging guard.
+- The standalone [development host](desktop/scripts/acp-native.ts) owns its
+  file catalog separately. It may open during a new, supervised provider
+  retry. The [supervisor](desktop/src/main/services-sidecar-supervisor.ts)
+  retires the failed generation and publishes no connection until the next
+  one is ready. A pending retry cannot waive a later setup refusal. The
+  [supervisor tests](desktop/src/main/services-sidecar-supervisor.test.ts)
+  check both cases.
+- The [development workspace](desktop/scripts/acp-electron.ts) and ordinary
+  Desktop share the [native chat binding](desktop/src/main/native-workspace-chat.ts).
+  The [development preload](desktop/scripts/acp-preload.ts) adds
+  [navigation](desktop/scripts/acp-bridge-preload.ts) only for bundled project
+  and chat documents. Main verifies the owning window, exact current frame,
+  workspace and folder identity before returning chat metadata. A detached
+  chat requests a [validated destination](desktop/scripts/acp-navigation.ts).
+  Main forwards only the agent and issued chat identifiers to the workspace
+  after a successful [window return](desktop/src/main/agent-notifications.ts).
+  Leaving a project invalidates in-flight reads. The shared list uses a
+  read-only, single-workspace [archive query](desktop/src/main/native-archives.ts).
+  Cross-workspace Settings actions still require their original opaque handles.
+  [Window](desktop/scripts/acp-chat-windows.test.ts),
+  [preload](desktop/scripts/acp-bridge-preload.test.ts),
+  [return](desktop/src/main/agent-notifications.test.ts) and
+  [navigation](desktop/scripts/acp-navigation.test.ts) tests check these limits.
+- Both development entries bind the [active chat window](desktop/scripts/acp-chat-windows.ts),
+  [workspace and turn](desktop/src/main/acp-workspace.ts), [local adapter launch](desktop/src/main/acp-process.ts),
+  [Claude signature check](desktop/src/main/acp-claude-session.ts),
+  [private tool registration](desktop/src/main/acp-mcp.ts),
+  [Desktop tool grants](desktop/src/main/acp-desktop-tools.ts) and
+  [current editor frame](desktop/src/main/acp-selection-host.ts). Only the project
+  can supply a selection. The detached chat can present and answer the live
+  request. The [project workbench](desktop/renderer/acp-workbench.ts) owns
+  tab restoration and editor selection across chat transfers. The
+  [workbench handoff](editor/scaffolds/desktop/workbench/chat-workbench-handoff.ts)
+  switches tab groups only after Main accepts a change. Local presentation
+  keys stay in the renderer. Main checks the original chat ID and project
+  before routing a file link back to this frame.
+  [Videos admission](desktop/scripts/acp-video-project.ts) uses the same
+  folder identity and viewer grant as the editor. The
+  [comment binding](desktop/renderer/acp-video-input.ts) follows the active
+  window. A submitted
+  [video comment](desktop/src/main/acp-editor-input.ts) binds the current
+  project, chat, agent and request ID. Main validates the display context
+  and checks the JPEG markers and size before sending an optional frame
+  to an image-capable agent. A queued frame stays in a private file beside
+  the chat catalog until handoff or removal. Main alone derives its path
+  from the digest, checks file ownership, size, mode, link count and content
+  on read, and drops unreferenced frames after committing the catalog.
+  A missing or changed frame holds the comment for review. The local
+  transcript retains the note, context and image digest. The agent can retain the submitted image under its own
+  policy. [Workspace tests](desktop/src/main/acp-workspace.test.ts) cover
+  stale targets, retries, image capability and draft isolation.
+  Main rechecks the chat frame and workspace before copying its
+  directory to the clipboard. The external CLI retains its own sign-in and
+  network policy. Both adapters discover tools over their private ACP connection.
+  Automatic model previews run under the macOS project profile without a
+  session or extension grant. For a live session, Main selects the adapter,
+  verified CLI, launch environment and project. Before initiating the Claude
+  session it also checks Anthropic's signature and rechecks the installation
+  and project. The pinned adapters use the agents' own settings, shell,
+  hooks, servers and permissions. Only use this launcher with trusted
+  projects. A local agent can access resources outside the project under
+  its own policy and the user's OS permissions. Grida supplies no provider
+  credentials or general shell RPC, and adds no OS sandbox to live sessions.
+  The agent handles sign-in. Grida does not answer agent approvals silently.
+  Grida tool calls still require a current project and turn, including
+  after a permission change. [Process tests](desktop/src/main/acp-process.test.ts)
+  check the preview and session environments. [Signature tests](desktop/src/main/acp-claude-session.test.ts)
+  cover rejection of a different signed executable.
+  [Turn events](desktop/src/main/acp-turn-events.ts) and
+  [tool reports](desktop/src/main/acp-tool-report.ts) select bounded display
+  fields for local history. Command output and edits are sensitive even
+  after filtering. Do not export them as telemetry. Child notifications
+  must pass [session routing](desktop/src/main/acp-child-activity.ts).
+  [Questions](desktop/src/main/acp-questions.ts) admit known survey forms
+  during a live request. Answers are separate from permission options.
+  [Preview storage](desktop/src/main/acp-transcript-images.ts) admits bounded
+  inline PNG and JPEG data. Main checks active window and chat membership
+  before reading a digest, rejects links and verifies ownership, size and
+  content hash. A tool's file name or remote URL never grants a preview read.
+  Desktop can match a local image link to a retained result using a hash of
+  the exact output path supplied with the pixels. Only the retained content
+  digest can be used for display. For older Codex results without a path
+  hash, Main can check a bounded set of owned, regular PNGs in the original
+  session's fixed output directory. It accepts only a unique match to bytes
+  already in that chat. No Markdown destination selects a directory or file
+  for this check. [Recovery tests](desktop/src/main/acp-transcript-images.test.ts)
+  cover links, ownership permissions, ambiguity and resource limits.
+  [Workspace](desktop/src/main/acp-workspace.test.ts) and
+  [window tests](desktop/scripts/acp-chat-windows.test.ts) cover chat changes,
+  reload, corruption, deletion and pop-out handoff.
+  The [development app](desktop/scripts/acp-electron.ts) keeps Voice settings
+  in its own profile. It binds each window to its exact top-level document.
+  The [microphone policy](desktop/src/main/voice-microphone.ts) permits
+  audio capture only for a configured composer. The development session
+  permits fullscreen only for an admitted workspace main frame. Automatic
+  fullscreen and other permission requests remain denied.
+  The detached [composer bridge](desktop/src/bridge/composer-voice.ts)
+  can read and subscribe to secret-free settings, request transcription and
+  cancel its own upload. It can also open Voice settings. Only the separate
+  settings window can change the key or preferences. The local agent receives
+  submitted text through the existing prompt path. [Permission tests](desktop/src/main/voice-microphone.test.ts)
+  and [role tests](desktop/src/main/ipc-admission.test.ts) pin these limits.
+  The Personalization section has a separate window role that can read
+  preferences and update only the follow-up behavior in this development
+  profile. [Settings tests](desktop/src/main/settings-ipc.test.ts) cover
+  section changes and rejected writes. The [follow-up rules](editor/lib/agent-chat/acp-follow-ups.ts)
+  bound waiting work and preserve independent message identities. Main
+  checks the current chat, observed turn and queue revision before acting.
+  While editing, a checkout token binds changes to that exact edit even
+  when a different row advances. A new checkout replaces the token.
+  [Turn settings](desktop/src/main/acp-turn-settings.ts) bind each waiting
+  message to its choices. Only the idle session can apply those settings.
+  Main rechecks the live offers and the exact permission description before
+  dispatch. A saved choice is never proof of consent to elevate access.
+  Full access and custom profile confirmations expire with the connection.
+  The [client](desktop/src/main/acp-client.ts) uses negotiated steering
+  with an explicit idle response. A missing receipt cannot trigger a second
+  dispatch. Queued work starts without a later editor selection. Restart
+  and interruption hold pending work for explicit review.
+  This entry point stays outside the packaged app.
 - The private [chat protocol](crates/grida-agent/src/acp/extensions/chats.rs)
   binds [workspace access](crates/grida-agent/src/host/chats.rs),
   [input schemas](crates/grida-agent/src/host/chats/schema.rs),
@@ -1429,7 +1601,11 @@ actions.
   The renderer passes only the person's dropped, pasted or picked `File`; the
   [preload request owner](desktop/src/bridge/file-reference-request.ts)
   resolves its path with `webUtils.getPathForFile` and refuses a page-built
-  File or a page-supplied path, so the path never crosses into the renderer.
+  File or a page-supplied path. Absolute source paths and reference URIs stay
+  on the host. For a recorded project audio or video reference, Main can
+  project a bounded workspace-relative path when the file name and URI
+  match that path under the chat's working directory. The window's workspace
+  media protocol independently checks registration and containment on read.
   [Main](desktop/src/main/native-file-reference.ts) resolves it again to a
   canonical regular file or directory, derives its type and reads only its
   metadata. It refuses special files and any overlap with Grida's
@@ -1576,6 +1752,11 @@ actions.
   for its registered directory. A nested deck requires the exact canonical
   bundle under the committed workspace. Its worker and saved chats bind to
   both directory identities, and its file grant covers only the bundle.
+  [Profile staging](desktop/src/main/native-agent-permissions.ts) also
+  restricts the [command runtime](desktop/src/main/native-agent-command-profile.ts)
+  to the selected roots and runtime files. Only an ordinary workspace can
+  retain disk reads or offer Full access. The [worker test](desktop/src/main/native-desktop-agent.test.ts)
+  checks a file in the deck, its parent, a sibling and a link outside the deck.
   Main rechecks the nested bundle before delivery and drains its worker on
   replacement, after the last frame leaves, or on parent Forget. A standalone
   SVG requires the [exact native document owner](desktop/src/main/native-document-files.ts) and
@@ -1727,6 +1908,11 @@ actions.
   [Desktop worker owner](desktop/src/main/native-desktop-agent.ts) fences
   delivery and notification clicks by the current account, worker, chat and
   its model connection.
+  Both launchers bind [chat navigation](desktop/src/main/desktop-chat-navigation.ts)
+  to the same authorized workspace checks for restores, references,
+  notification clicks and pop-outs. The isolated launcher admits only its
+  current project. The [lifecycle observer](desktop/src/main/chat-lifecycle.ts)
+  reports failures by event kind without recording payloads.
   For a successful turn, [Main](desktop/src/main/agent-notifications.ts) can
   show the chat title and a bounded excerpt from that turn’s saved final reply.
   For a question, it can show the chat title and the question from the matching
@@ -1740,6 +1926,17 @@ actions.
   the saved model selector in its local URL fragment. Selecting any target
   still requires ordinary workspace and saved-connection admission. Attention
   events are transient and grant no execution, transcript, or filesystem access.
+  Development [local chat owners](desktop/src/main/acp-workspace.ts) publish
+  the same notification facts directly to Main. The [project binding](desktop/scripts/acp-project.ts)
+  checks the directory grant and open wait before showing a preview. A click
+  rechecks the signed-in account, registration, directory identity and chat.
+  [Reopening](desktop/scripts/home/notification-window.ts) a Videos project
+  requires a fresh window grant for the matching scope. The
+  [tests](desktop/scripts/home/notification-window.test.ts) cover replacement,
+  account changes and admission failure. No local chat ID, prompt or response
+  is added to the URL. The existing workspace index can carry a pending
+  destination. A read receipt applies only to the selected local chat and
+  matching reply revision. It grants no additional access.
 - **Saved-chat metadata.** [Native session listing](crates/grida-agent/src/host/catalog.rs)
   and the [dedicated ACP catalog](crates/grida-agent/src/acp/catalog_service.rs)
   expose public workspace chats. The dedicated host reads workspace and store
@@ -2451,7 +2648,7 @@ Today:
 - [packages/grida-daemon/src/workspaces/fs.ts](packages/grida-daemon/src/workspaces/fs.ts) — guarded file operations over a containment **scope** (a `{ id, root }`: the workspace or the session scratch directory). Every read and write realpath-checks containment to that scope's root. The streamed-media export (`openFile`) resolves containment once and pins the read to a contained file descriptor opened with `O_NOFOLLOW`. It streams in bounded chunks without a whole-file limit. Generic text and default byte reads have a 1 MiB limit. The buffered workspace-resource route has a separate 8 MiB limit.
 - [SVG document admission](packages/grida-daemon/src/files/svg-document.ts) limits registered standalone SVG documents and explicit workspace SVG document reads to 8 MiB. Workspace admission requires a `.svg` path and uses the existing containment or native worker checks. The compatibility reader checks the size and reads bounded bytes from the same descriptor. Native readers check worker metadata before allocating a buffer or requesting bytes. Size errors expose only the byte counts and, for a registered document, its basename.
 - [packages/grida-daemon/src/http/routes/workspaces.ts](packages/grida-daemon/src/http/routes/workspaces.ts) — `/workspaces/*` registry + fs routes, including the streamed, Range-aware `GET /workspaces/file` that the `grida-workspace://` scheme proxies to. Same Auth/Origin/Referer guards as the base64 readers; containment via `workspaceFs`.
-- [Workspace media protocol](desktop/src/main/workspace-media-protocol.ts), [Main registration](desktop/src/main/workspace-media-registry.ts), [profile selection](desktop/src/main/workspace-media-access.ts), [read worker owner](desktop/src/main/workspace-file-worker.ts) and [route tests](desktop/src/main/workspace-media-protocol.test.ts) — the `grida-workspace://` handler selects the compatibility proxy or an exact native registered directory. The native worker receives one range over private pipes with no network or fork grant, and Main bounds children until process close. The [shared Range response](packages/grida-daemon/src/http/workspace-file-response.ts) formats an already authorized byte reader.
+- [Workspace media protocol](desktop/src/main/workspace-media-protocol.ts), [shared display URLs](desktop/src/bridge/workspace-media.ts), [Main registration](desktop/src/main/workspace-media-registry.ts), [profile selection](desktop/src/main/workspace-media-access.ts), [read worker owner](desktop/src/main/workspace-file-worker.ts) and [route tests](desktop/src/main/workspace-media-protocol.test.ts) — the `grida-workspace://` handler selects the compatibility proxy or an exact native registered directory. The native worker receives one range over private pipes with no network or fork grant, and Main bounds children until process close. The [shared Range response](packages/grida-daemon/src/http/workspace-file-response.ts) formats an already authorized byte reader.
 - `desktop/src/preload.ts` exposes fixed channels through `contextBridge` on allowlisted bundled Desktop documents. Main owns the daemon credential and uses the [media transport](packages/grida-ai-host/src/media-transport.ts). Retained media IPC accepts opaque IDs and returns path-free descriptors and bounded bytes.
 - [packages/grida-desktop-bridge/src/index.ts](packages/grida-desktop-bridge/src/index.ts) — renderer-safe bridge protocol and DTO vocabulary, including the optional path-free media library contract.
 - `desktop/src/bridge/contract.ts` — Desktop-local IPC channel vocabulary plus re-export of the renderer-safe bridge contract.
@@ -2577,6 +2774,8 @@ Today:
 - [Library byte locations](editor/lib/library/storage.ts) and [their tests](editor/lib/library/storage.test.ts) — explicit provider selection and validated first-party image origin used by the CSP's Library `img-src` carve-out. They add no connection or provider authority.
 - [editor/lib/desktop/bridge.ts](editor/lib/desktop/bridge.ts) — typed client of `window.grida` + SSR-safe presence detector (`useDesktopBridge`).
 - [desktop/src/main/host-apps.ts](desktop/src/main/host-apps.ts) — private desktop UX registry for “Open in…” app detection/opening.
+- [Workspace media menu](desktop/src/main/window-context-menu.ts) — Main copies the displayed image at the click position. The [isolated player listener](desktop/src/bridge/media-player-menu.ts) handles trusted context clicks on custom controls and card backgrounds in the [workspace](desktop/src/preload.ts) and [chat pop-out](desktop/scripts/acp-chat-preload.ts). It passes the player kind and display URL to its own window, with no page bridge method. Main checks the active workspace frame, supported audio or video extension and canonical media URL, optionally with the viewer’s numeric revision. Revealing a file rechecks it through the window’s media protocol before calling the file manager.
+- [Workspace audio previews](desktop/src/main/window-media.ts) — The [isolated preload](desktop/src/bridge/workspace-audio-preview.ts) checks the live bundled workspace route on each request, including after navigation from Home. It accepts the display URL of a mounted audio player with a known duration up to 60 seconds. Main accepts one [preview request](desktop/src/bridge/workspace-media.ts) at a time per window from the current workspace frame. It checks the canonical audio URL and registered media scope, bounds the read to a complete file up to 2 MiB and discards stale results. Decoding stays in the preload. The page receives only 72 normalized peaks or an empty result.
 - [desktop/src/main/workspace-files.ts](desktop/src/main/workspace-files.ts) — move-to-trash for a workspace entry (file or folder); re-validates that `relPath` resolves inside the workspace root, and isn't the root itself, before `shell.trashItem`.
 - [desktop/src/main/terminal-host.ts](desktop/src/main/terminal-host.ts) — human-terminal PTY host: workspace-id-resolved cwd, per-WebContents terminal ownership, per-window PTY cap, kill-on-close; the unsandboxed-by-design surface described under "Human terminal" above.
 - [editor/scaffolds/desktop/workbench/terminal-pane.tsx](editor/scaffolds/desktop/workbench/terminal-pane.tsx) — xterm.js view over the `terminal` bridge namespace; renderer side of the human terminal.
@@ -2791,7 +2990,12 @@ preserves binary attachments and leaves the source available if the copy is
 interrupted. Account cookies remain in the default session.
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-005 .` to enumerate.
-Today:
+
+- The [Home development binding](desktop/scripts/home/desktop-agents.ts)
+  reads the verified subject from Main and releases local sessions on sign-out
+  or loss of main-window admission. The [launch environment](desktop/src/env.ts)
+  uses the same profile-defined origin and callback scheme for all agents.
+  Local development uses `http://localhost:3000`.
 
 - [Role admission tests](desktop/src/main/ipc-admission.test.ts) keep chat
   operations outside the sign-in and onboarding windows.
@@ -2814,6 +3018,16 @@ Today:
 - [Hosted account windows](desktop/src/main/hosted-account-windows.ts) open
   Account and the one-time onboarding migration document in the existing
   default session without a preload or native IPC.
+- [Development agent preferences](desktop/scripts/acp-agent-preferences.ts) —
+  the [Home entry](desktop/scripts/home/desktop-agents.ts) checks the
+  canonical onboarding role before admitting an agent preference request.
+  The [tests](desktop/scripts/acp-agent-preferences.test.ts) also cover
+  workspace navigation and role changes before a queued write. Choosing an
+  agent neither completes onboarding nor changes the account session.
+  Signing out or forgetting a workspace revokes the corresponding live chats.
+  The [lifetime tests](desktop/scripts/home/desktop-agents.test.ts) check
+  that a departing frame loses access immediately and a new attachment
+  cannot reuse the history until shutdown or removal finishes.
 - [desktop/src/main/desktop-preferences.ts](desktop/src/main/desktop-preferences.ts) — non-secret, versioned native onboarding authority; owns the durable one-time renderer-migration marker, writes are serialized and atomic, future schemas are read-only, and no generic renderer preferences capability exists (pinned by `desktop-preferences.test.ts`).
 - [desktop/src/main/desktop-entry-window.ts](desktop/src/main/desktop-entry-window.ts) — exact entry-window ownership, serialized role transitions, one-time fixed-surface onboarding migration, callback re-probe, role-aware blocked-navigation recovery, auxiliary-window admission, and close-before-sign-out ordering (pinned by `desktop-entry-window.test.ts`).
 - [desktop/src/main/ipc-handlers.ts](desktop/src/main/ipc-handlers.ts) + [desktop/src/main/ipc-admission.ts](desktop/src/main/ipc-admission.ts) — exact sender/role/path/channel validation for the one native account-sign-out transition and narrow sign-in/onboarding IPC capability sets (pinned by `ipc-admission.test.ts`).
@@ -3310,6 +3524,9 @@ context.
 
 **Files bound by this id.**
 
+- [Local-agent command and skill projection](desktop/src/main/acp-extensions.ts)
+  serves only compiled guides for verified programs in this launch. Requests
+  select manifest names from a fixed map and never resolve filesystem paths.
 - [Compiled extension declarations](crates/grida-agent/build.rs),
   [command selection](desktop/src/main/desktop-commands.ts),
   [native catalog and capture](crates/grida-agent/src/skills.rs),
@@ -3544,6 +3761,12 @@ platform credential store is a separate hardening step.
 
 - [Preload](desktop/src/preload.ts) exposes bounded operations and keeps
   the subscription credential outside renderer custody.
+- The [development launch](desktop/scripts/acp-native.ts) uses the same
+  [native subscription owner](desktop/src/main/native-workspace-chat.ts)
+  in its own profile. The [window registry](desktop/scripts/acp-electron.ts)
+  grants the model settings role only to the registered provider section.
+  [Role tests](desktop/src/main/ipc-admission.test.ts) pin the bounded
+  provider channels. A failed connection never selects a local agent.
 - [Prediction route resolution](desktop/src/main/native-prediction-route.ts)
   captures the economy model through the same subscription owner and verifies
   its sign-in scope. [Desktop subscription tests](desktop/src/main/native-subscription-profiles.test.ts)
@@ -4806,6 +5029,9 @@ durable or discard unrelated OAuth records.
    protects the native state and additional custody paths. The profile path
    changes with its contents, so simultaneous launches with different
    selections cannot substitute one another's scope before startup.
+   Staging limits the [command profile](desktop/src/main/native-agent-command-profile.ts)
+   to the selected workspace's read authority. A nested deck receives no
+   broader command reads, extra output root or Full access option.
    The [native chat store](desktop/src/main/native-chat-store.ts) refuses a
    native chat store that overlaps the selected credential home. The
    [Desktop catalog](desktop/src/main/native-desktop-chat-catalog.ts) takes
@@ -4865,6 +5091,12 @@ TypeScript custody owner, protocol fixtures and cross-language tests remain.
 
 **Files bound by this id.**
 
+- The [standalone chat host](desktop/scripts/acp-native.ts) passes the
+  private development home to its native services and protects the profile
+  from workspace registration and confined Grida tools. The
+  [development app](desktop/scripts/acp-electron.ts) supplies neither
+  Grida settings nor a credential route to local adapters. A CLI running
+  as the user retains its own filesystem permissions.
 - [Saved-chat delivery](crates/grida-agent/src/host/chats/delivery.rs)
   retains destination provider authority through
   [supervised requests](crates/grida-agent/tests/process/responses.rs). The
@@ -5318,7 +5550,11 @@ actual privileged top-level Workbench document.
    Background pages stay outside workbench presentation. Scope loss,
    global data clearing and guest teardown retire their authority. Native Act
    and the opt-in authenticated MCP export route calls to exact Main-owned
-   targets. Browser tools receive opaque page or tab handles and bounded domain
+   targets. [Local agent tools](desktop/src/main/acp-desktop-tools.ts) revoke
+   the browser lease when a chat leaves the view, even if the turn continues.
+   [Tests](desktop/src/main/acp-desktop-tools.test.ts) cover pending actions
+   and the exact tab selected for a close request.
+   Browser tools receive opaque page or tab handles and bounded domain
    results. The private debugger resolves actual guest contents, and document,
    frame and viewport guards limit interaction and capture to the requested
    live page. Main marks trusted automation input for the exact guest through
@@ -5369,6 +5605,10 @@ outside that tool surface. Users can open DevTools for an actual owned page.
 
 **Files bound by this id.**
 
+- [Development workbench](desktop/scripts/acp-electron.ts) and
+  [local-agent tools](desktop/src/main/acp-desktop-tools.ts) use the same Main
+  guest admission and exact project document lease. Browser action reviews
+  expire with the turn. The detached chat cannot own or mount a guest.
 - `desktop/src/main/browser-host.ts` — fixed guest preferences, profiles,
   admission, mount correlation, leases, navigation, downloads and teardown.
 - `desktop/src/main/browser-automation-window.ts`,
@@ -5427,8 +5667,16 @@ outside that tool surface. Users can open DevTools for an actual owned page.
   usage descriptions and native capability declarations.
 - `desktop/src/main/ipc-handlers.ts` and `desktop/src/main/ipc-admission.ts` —
   exact shell/frame and operation-specific workspace or Settings admission.
-- `desktop/src/main/ipc-sender.ts` — navigation and teardown revocation for
-  pending Settings confirmations.
+- [Frame observers](desktop/src/main/ipc-sender.ts) revoke pending Settings
+  confirmations and document grants independently even when multiple owners
+  share a frame. [Observer tests](desktop/src/main/ipc-sender.test.ts)
+  cover disposal, same-document travel and failed callbacks.
+- The [browser session](editor/scaffolds/desktop/workbench/workspace-browser-session.ts)
+  and [tabs](editor/scaffolds/desktop/workbench/workspace-browser-tabs.ts)
+  release renderer observers when a project document leaves. Main still owns
+  navigation revocation. Same-document disposal explicitly detaches the lease.
+  [Guest lifecycle tests](editor/scaffolds/desktop/workbench/browser-guest-mounts.test.tsx)
+  distinguish the two paths.
 - `desktop/src/main.ts` and `desktop/src/window.ts` — global attachment guard,
   fixed shell preferences, exact account-navigation observer and role teardown.
 - `desktop/src/preload.ts` and `desktop/src/bridge/contract.ts` — purpose-scoped

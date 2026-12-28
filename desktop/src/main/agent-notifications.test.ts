@@ -1,3 +1,4 @@
+// GRIDA-SEC-004 — navigation can proceed only after the current chat returns.
 import { EventEmitter } from "node:events";
 import { realpath } from "node:fs/promises";
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
@@ -15,6 +16,7 @@ import {
   focusNativeChat,
   nativeChatDraftWindowStatus,
   nativeChatWindowExtension,
+  notifyChat,
   notifyNativeChat,
   openNativeChatWindow,
   readNativeChatWindowState,
@@ -76,6 +78,27 @@ const event: NativeChatLifecycle = {
 
 function navigation() {
   return {
+    allowReopen: true,
+    focusGrida:
+      vi.fn<
+        (
+          window: BrowserWindow,
+          sessionId: string,
+          current: () => boolean
+        ) => void
+      >(),
+    chatPresentation: (sender: unknown, session: NativeChatSession) => {
+      const window = host
+        .windows()
+        .find((w) => (w as BrowserWindow).webContents === sender) as
+        | BrowserWindow
+        | undefined;
+      const url = window?.webContents.getURL();
+      if (!url) return;
+      const params = new URL(url).searchParams;
+      if (params.has("chat-window"))
+        return params.get("session") === session.id;
+    },
     can_open: () => true,
     admits: vi.fn<() => boolean>(() => true),
     register: vi.fn<(window: unknown) => boolean>(() => true),
@@ -141,6 +164,53 @@ beforeEach(() => {
   vi.clearAllMocks();
   host.windows.mockReturnValue([]);
   host.click = undefined;
+});
+
+it("checks a live grant and focus again before exposing a reply", async () => {
+  const authorized = Promise.withResolvers<boolean>();
+  const readPreview = vi.fn<() => Promise<{ title: null; text: null }>>();
+  let focused = false;
+  const pending = notifyChat(
+    {
+      ...event,
+      kind: "settled",
+      status: "succeeded",
+      session: { id: event.sessionId },
+      readPreview,
+    },
+    {
+      title: "Claude",
+      background: () => !focused,
+      current: () => true,
+      authorized: () => authorized.promise,
+      attend: () => {},
+    }
+  );
+  focused = true;
+  authorized.resolve(true);
+  await pending;
+  expect(readPreview).not.toHaveBeenCalled();
+  expect(host.shown).not.toHaveBeenCalled();
+});
+
+it("keeps the native model and latest session staged while a local pane returns", () => {
+  const target = workspaceWindow();
+  host.windows.mockReturnValue([target.window]);
+  const focusGrida =
+    vi.fn<NonNullable<Parameters<typeof focusNativeChat>[2]["focusGrida"]>>();
+  const nav = { ...navigation(), focusGrida };
+  const intent = { sessionId: "saved-chat", profileId: "1".repeat(64) };
+  focusNativeChat(workspaceId, { sessionId: "older" }, nav);
+  const older = focusGrida.mock.calls[0][2];
+  expect(older()).toBe(true);
+  focusNativeChat(workspaceId, intent, nav);
+  expect(older()).toBe(false);
+  const [window, id, current] = focusGrida.mock.calls[1];
+  expect(window).toBe(target.window);
+  expect(id).toBe(intent.sessionId);
+  expect(current()).toBe(true);
+  expect(target.take()).toEqual(intent);
+  expect(current()).toBe(false);
 });
 
 it("notifies for replies and manual compaction in another chat of the focused workspace", async () => {
@@ -353,7 +423,16 @@ it("pairs a Film pop-out to its admitted project and shares the comment channel 
   };
   film.activate(project, scope, true);
   await expect(
-    openNativeChatWindow(workspaceId, firstChat, navigation(), origin.invoke())
+    openNativeChatWindow(
+      workspaceId,
+      firstChat,
+      {
+        ...navigation(),
+        chatPresentation: (sender: unknown, session) =>
+          sender === popup.sender && session === firstChat.session,
+      },
+      origin.invoke()
+    )
   ).resolves.toBe(true);
   expect(host.path).toHaveBeenCalledWith(
     expect.objectContaining({ chat_film_entry: entry })
@@ -518,7 +597,9 @@ it("keeps both ends of a draft handoff until the paired popup confirms them", as
   expect(readNativeChatWindowState(workspace.invoke())).toEqual(originDetached);
   expect(readNativeChatWindowState(popup.invoke())).toEqual(popupPaired);
 
-  popup.window.close();
+  const refused = vi.fn<() => void>();
+  const returned = vi.fn<() => void>();
+  returnNativeChatToMainWindow(popup.invoke(), refused);
   expect(popup.state.destroyed).toBe(false);
   expect(readNativeChatWindowState(popup.invoke())).toEqual({
     ...popupPaired,
@@ -526,10 +607,14 @@ it("keeps both ends of a draft handoff until the paired popup confirms them", as
   });
   nativeChatDraftWindowStatus(popup.invoke(), "refused");
   expect(readNativeChatWindowState(popup.invoke())).toEqual(popupPaired);
-  returnNativeChatToMainWindow(popup.invoke());
+  expect(refused).not.toHaveBeenCalled();
+  returnNativeChatToMainWindow(popup.invoke(), returned);
+  expect(returned).not.toHaveBeenCalled();
   expect(readNativeChatWindowState(workspace.invoke())).toEqual(originDetached);
   nativeChatDraftWindowStatus(popup.invoke(), "returned");
   await vi.waitFor(() => expect(popup.state.destroyed).toBe(true));
+  expect(refused).not.toHaveBeenCalled();
+  expect(returned).toHaveBeenCalledOnce();
   expect(workspace.window.focus).toHaveBeenCalledOnce();
   expect(readNativeChatWindowState(workspace.invoke())).toMatchObject({
     ...standalone,
@@ -1005,7 +1090,10 @@ it("shows the chat title and a single-line response excerpt, even if one read is
   const nav = navigation();
   const readPreview = vi.fn<() => Promise<NativeChatCompletionPreview>>();
   readPreview
-    .mockResolvedValueOnce({ title: "Poster", text: "Ready.\n\n  Print it." })
+    .mockResolvedValueOnce({
+      title: "Poster",
+      text: '::browser-complete{title="Checked the poster"}\n**Ready.**\n\n  Print it.',
+    })
     .mockResolvedValueOnce({ title: null, text: "Still ready." })
     .mockResolvedValueOnce({ title: "Poster", text: "  \n" })
     .mockRejectedValueOnce(new Error("worker unavailable"));

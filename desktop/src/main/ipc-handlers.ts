@@ -74,6 +74,7 @@ import {
 } from "./workspace-watcher-host";
 import { trashWorkspaceEntry } from "./workspace-files";
 import { unavailableChatGptOAuth } from "./chatgpt-oauth";
+import type { DesktopChatNavigation } from "./desktop-chat-navigation";
 import type { NativeDesktopAgent } from "./native-desktop-agent";
 import {
   isPersonalizationChange,
@@ -90,7 +91,6 @@ import {
   NativeChatIpc,
   type ActiveNativeChat,
   type NativeChatNestedDeckOwner,
-  type NativeChatWindowTarget,
   type NativeWelcomeWorkspace,
 } from "./native-chat-ipc";
 import type { NativeDocumentFiles } from "./native-document-files";
@@ -130,7 +130,8 @@ type RegisterIpcHandlersOptions = {
   browser_history?: BrowserHistory;
   browser_downloads?: BrowserDownloads;
   on_browser_tools?: (tools: DesktopBrowserTools) => void;
-  on_native_chat?: (chat: NativeChatIpc) => void;
+  /** Only the synthetic chat benchmark and settings fixtures have no navigation. */
+  chat_navigation: DesktopChatNavigation | null;
   resolve_ipc_role: (window: BrowserWindow) => DesktopIpcRole | null;
   open_settings: (section?: DesktopSettingsSection) => void | Promise<void>;
   projects?: Pick<
@@ -145,18 +146,6 @@ type RegisterIpcHandlersOptions = {
   >;
   archives?: NativeArchives;
   chat_catalog?: DesktopChatCatalog;
-  open_restored_chat?: (workspaceId: string, sessionId: string) => boolean;
-  open_chat_reference?: (
-    workspaceId: string,
-    sessionId: string,
-    current: () => boolean
-  ) => boolean;
-  open_native_chat_window?: (
-    workspaceId: string,
-    target: NativeChatWindowTarget,
-    event: IpcMainInvokeEvent,
-    current: () => boolean
-  ) => Promise<boolean>;
   global_hooks?: NativeAgentHooks;
   chat_image_generation?: {
     preferences: Pick<
@@ -354,7 +343,10 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       return project.extensionId;
     }
   );
-  options.on_native_chat?.(nativeChat);
+  const navigation =
+    options.chat_navigation === null
+      ? undefined
+      : options.chat_navigation.bind(nativeChat);
   const externalAgent = new NativeExternalRunIpc(
     editorOrigin,
     (sender) => admittedWindow(sender) !== null,
@@ -552,12 +544,12 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   const archives = new NativeArchiveIpc(
     options.archives,
     (sender) => admittedWindow(sender) !== null,
-    options.open_restored_chat
+    navigation?.openRestored
   );
   const catalogIpc = new DesktopChatCatalogIpc(
     options.chat_catalog,
     (sender) => admittedWindow(sender) !== null,
-    options.open_chat_reference
+    navigation?.openReference
   );
   guarded(
     IPC_CHANNELS.NATIVE_CHAT_RESOLVE_REFERENCE,
@@ -617,8 +609,13 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     operation: (media: BundledMedia, ...args: A) => Promise<R>
   ) {
     guarded(channel, (event, ...args: A) => {
-      return windowRequest(event, "The Desktop service is unavailable.", () =>
-        operation(servicesSidecarClient.media(), ...args)
+      return windowRequest(
+        event,
+        "The Desktop service is unavailable.",
+        () => operation(servicesSidecarClient.media(), ...args),
+        undefined,
+        undefined,
+        "model-settings"
       );
     });
   }
@@ -1037,7 +1034,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     nativeChat.load(event, id)
   );
   guarded(IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW, (event, ...args: unknown[]) => {
-    const open = options.open_native_chat_window;
+    const open = navigation?.openWindow;
     return nativeChat.openWindow(
       event,
       open &&
@@ -1797,11 +1794,20 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     unavailable: string,
     run: (signal: AbortSignal, check: () => void) => Promise<T>,
     owner?: (window: BrowserWindow, frameUrl: string) => boolean,
-    onNavigation?: () => T
+    onNavigation?: () => T,
+    auxiliary?:
+      | "voice-composer"
+      | "voice-settings"
+      | "follow-up-settings"
+      | "model-settings"
   ): Promise<T> {
     const { sender, senderFrame: frame } = event;
     const window = BrowserWindow.fromWebContents(sender);
     const controller = new AbortController();
+    function hasRole(owner: BrowserWindow) {
+      const role = options.resolve_ipc_role(owner);
+      return role === "main" || (auxiliary !== undefined && role === auxiliary);
+    }
     const check = () => {
       if (
         controller.signal.aborted ||
@@ -1809,7 +1815,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         !frame ||
         sender.isDestroyed() ||
         frame !== sender.mainFrame ||
-        options.resolve_ipc_role(window) !== "main" ||
+        !hasRole(window) ||
         !ipc_sender.isAllowed(frame.url, editorOrigin) ||
         (owner && !owner(window, frame.url))
       )
@@ -1864,7 +1870,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       event,
       "provider endpoint request denied",
       (_signal, check) => run(check),
-      (_window, url) => ipc_sender.pathname(url) === "/desktop/settings"
+      (_window, url) => ipc_sender.pathname(url) === "/desktop/settings",
+      undefined,
+      "model-settings"
     );
   }
   guarded(
@@ -2009,7 +2017,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         broadcastState(IPC_CHANNELS.VOICE_SETTINGS_CHANGED, state);
         return state;
       },
-      (_window, url) => ipc_sender.pathname(url) === "/desktop/settings"
+      (_window, url) => ipc_sender.pathname(url) === "/desktop/settings",
+      undefined,
+      "voice-settings"
     );
   }
   guarded(IPC_CHANNELS.VOICE_SETTINGS_GET, (_event, ...args: unknown[]) => {
@@ -2064,7 +2074,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
             AbortSignal.any([signal, controller.signal])
           ),
         (_window, url) =>
-          ipc_admission.isVoiceComposer(ipc_sender.pathname(url))
+          ipc_admission.isVoiceComposer(ipc_sender.pathname(url)),
+        undefined,
+        "voice-composer"
       );
     } catch {
       return { ok: false, error: "cancelled" } as const;
@@ -2152,7 +2164,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         "personalization settings denied",
         (signal, check) =>
           personalization.setPersonalization(change, check, signal),
-        (_window, url) => ipc_sender.pathname(url) === "/desktop/settings"
+        (_window, url) => ipc_sender.pathname(url) === "/desktop/settings",
+        undefined,
+        "followUpBehavior" in change ? "follow-up-settings" : undefined
       );
     }
   );
@@ -2251,6 +2265,13 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     ) {
       throw new Error("settings window request denied");
     }
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    if (
+      owner &&
+      options.resolve_ipc_role(owner) === "voice-composer" &&
+      (args.length !== 1 || args[0] !== "voice")
+    )
+      throw new Error("settings window request denied");
     if (args.length === 0) return options.open_settings();
     if (args.length === 1 && (args[0] === "models" || args[0] === "voice"))
       return options.open_settings(args[0]);

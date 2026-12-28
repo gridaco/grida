@@ -2,6 +2,7 @@
 // GRIDA-GG: desktop — ensure a fresh GG token before generate (docs/wg/platform/hosted-ai.md)
 
 import { useVideoProviders } from "@/lib/desktop/video-providers";
+import { VideoPlayer } from "@/kits/video-player";
 import { useGGModels, useVisualModels } from "@/lib/desktop/gg-models";
 import { MediaModelAvailability } from "../shared/media-model-availability";
 
@@ -355,11 +356,11 @@ export function DesktopVideoPlayground({
             {active?.prompt ?? "Generated video"}
           </DialogTitle>
           {active?.src && (
-            <video
+            <VideoPlayer
               src={active.src}
-              controls
+              label={active.prompt || "Generated video"}
               autoPlay
-              className="max-h-[85vh] w-full object-contain"
+              className="max-h-[85vh]"
             />
           )}
           {active && (

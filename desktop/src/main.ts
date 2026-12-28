@@ -48,6 +48,7 @@ import {
   type ServicesSidecarInfo,
 } from "./main/services-sidecar-supervisor";
 import { registerIpcHandlers } from "./main/ipc-handlers";
+import { createDesktopChatNavigation } from "./main/desktop-chat-navigation";
 import { ChatRendererStartup } from "./main/chat-renderer-startup";
 import { ChatStartupTiming } from "./main/chat-startup-timing";
 import { BrowserHistory } from "./main/browser-history";
@@ -60,15 +61,8 @@ import {
   registerWorkspaceMediaScheme,
   handleWorkspaceMediaProtocol,
 } from "./main/workspace-media-protocol";
-import {
-  focusNativeChat,
-  hasNativeChatWindowHandoff,
-  notifyNativeChat,
-  openNativeChatWindow,
-} from "./main/agent-notifications";
+import { hasNativeChatWindowHandoff } from "./main/agent-notifications";
 import { isNativeChatWindowUrl } from "./bridge/native-chat-window";
-import type { NativeChatIpc } from "./main/native-chat-ipc";
-import type { NativeChatLifecycle } from "./main/native-agent-chat";
 import { NativeCommandProfiles } from "./main/native-agent-command-profile";
 import { protocol_router } from "./main/protocol-router";
 import { dirtyState } from "./main/dirty-state";
@@ -89,15 +83,22 @@ import {
 } from "./main/native-image-routes";
 import { VoiceService } from "./main/voice";
 import { installVoiceMicrophonePolicy } from "./main/voice-microphone";
-import { NativeChatSelections } from "./main/native-chat-selections";
+import type { NativeChatSelections } from "./main/native-chat-selections";
 import { ModelCatalogueStore } from "@grida/ai-host/model-catalogue";
 import { NativeDesktopAgent } from "./main/native-desktop-agent";
-import { NativeAgentProcess } from "./main/native-agent-process";
+import {
+  openNativeChatSelections,
+  nativeWorkspaceChatIpc,
+} from "./main/native-workspace-chat";
 import { NativeDesktopProfile } from "./main/native-desktop-profile";
 import { NativeDevelopmentResources } from "./main/native-development-resources";
 import { configurationErrorMessage } from "./main/native-agent-config";
 import { NativeMcpLaunch } from "./main/native-mcp-launch";
 import { NativeEditorMcpExport } from "./main/native-editor-mcp-export";
+import type {
+  LocalAgentHost,
+  DesktopLocalAgents,
+} from "./main/desktop-local-agents";
 import type { DesktopBrowserTools } from "./main/desktop-browser-tools";
 import { NativeExternalRuns } from "./main/native-external-runs";
 import {
@@ -202,6 +203,15 @@ if (ChatStartupTiming.enabled())
 let entryWindow: DesktopEntryWindow | null = null;
 let browserHost: ReturnType<typeof registerIpcHandlers> | undefined;
 let browserTools: DesktopBrowserTools | undefined;
+// The production entry has no factory or dependency on local agent adapters.
+type DevelopmentAgents = (host: LocalAgentHost) => DesktopLocalAgents;
+let agentsFactory: DevelopmentAgents | undefined;
+let localAgents: DesktopLocalAgents | undefined;
+export function registerDevelopmentAgents(factory: DevelopmentAgents) {
+  if (app.isPackaged || app.isReady() || agentsFactory)
+    throw new Error("Cannot enable development agents");
+  agentsFactory = factory;
+}
 let browserHistory: BrowserHistory | undefined;
 const workspaceReview = new NativeWorkspaceReview(
   RENDERER_BASE_URL,
@@ -1017,28 +1027,12 @@ app.on("ready", async () => {
     accountSession,
     (url, init) => session.defaultSession.fetch(url, init)
   );
-  let chatIpc: NativeChatIpc | undefined;
-  const chatNavigation = {
+  const chatNavigation = createDesktopChatNavigation({
     ...windowAdmission,
-    chatPresentation: (
-      ...args: Parameters<NativeChatIpc["chatPresentation"]>
-    ) => chatIpc?.chatPresentation(...args),
-  };
-  const onNativeLifecycle = (
-    workspaceId: string,
-    event: NativeChatLifecycle,
-    current: () => boolean,
-    profileId?: string
-  ) =>
-    notifyNativeChat(
-      workspaceId,
-      event,
-      chatNavigation,
-      current,
-      profileId
-    ).catch(() =>
-      console.warn("[agent-notifications] Could not deliver notification")
-    );
+    allowReopen: true,
+    focusGrida: (window, id, valid) =>
+      localAgents?.focusGrida(window, id, valid),
+  });
   let workspaceCatalog: NativeWorkspaceCatalog | undefined;
   let documentWorkers: ReturnType<typeof nativeWorkspaceMedia>;
   let desktopPreferences: DesktopPreferences;
@@ -1137,7 +1131,7 @@ app.on("ready", async () => {
           library: workbenchServices,
           bundledCommands,
           mcp,
-          onLifecycle: onNativeLifecycle,
+          onLifecycle: chatNavigation.onLifecycle,
           openExternal: (url: string) => shell.openExternal(url),
           workspaceCatalogRoot: path.dirname(catalog.directory),
           workspaceGrant: catalog.fileGrant.bind(catalog),
@@ -1255,7 +1249,7 @@ app.on("ready", async () => {
           profile.resourcesPath,
           protection,
           {
-            onLifecycle: onNativeLifecycle,
+            onLifecycle: chatNavigation.onLifecycle,
             bundledCommands,
             library: workbenchServices,
             openExternal: (url) => shell.openExternal(url),
@@ -1288,24 +1282,10 @@ app.on("ready", async () => {
       user_data_path: profile.userData,
     });
     if (nativeDesktopAgent) {
-      const native = nativeDesktopAgent;
-      chatSelections = await NativeChatSelections.open({
-        userDataPath: profile.userData,
-        choice: (workspaceId, profileId) =>
-          native.selectionChoice(workspaceId, profileId),
-        normalize: (workspaceId, selected) =>
-          native.normalizeSubscriptionChoice(workspaceId, selected),
-        initial: (workspaceId) => native.initialSelection(workspaceId),
-        legacy: (workspaceId, value) =>
-          native.legacySelection(workspaceId, value),
-        query: (workspaceId, sessionId, operation, body) =>
-          native.selectionRequest(workspaceId, sessionId, operation, body),
-      });
-      void chatSelections
-        .recover()
-        .catch(() =>
-          console.error("[grida] pending chat selection needs recovery")
-        );
+      chatSelections = await openNativeChatSelections(
+        nativeDesktopAgent,
+        profile.userData
+      );
     }
   } catch {
     console.error("[grida] desktop preferences could not be read");
@@ -1379,7 +1359,7 @@ app.on("ready", async () => {
     },
     preferences: desktopPreferences,
     startup_main_path:
-      startupBootstrap === "restore-last-workspace"
+      !agentsFactory && startupBootstrap === "restore-last-workspace"
         ? "/desktop/welcome?startup=restore-last-workspace"
         : "/desktop/welcome",
     before_authenticated_entry: async () => {
@@ -1394,18 +1374,22 @@ app.on("ready", async () => {
     },
     clear_hosted_session: async () => {
       nativeEditorMcp?.revoke();
-      await Promise.all([
+      // A failed service cleanup must not let a new account enter while
+      // another service is still retiring work from the previous account.
+      const outcomes = await Promise.allSettled([
+        localAgents?.clear(),
         workbenchServices.clearGateway(),
         nativeDesktopAgent?.clearAccount(),
-        nativeExternalRuns?.close().catch(() => {
-          console.error(
-            "[grida] external agent shutdown could not be verified"
-          );
-        }),
+        nativeExternalRuns?.close(),
       ]);
+      if (outcomes.some((outcome) => outcome.status === "rejected"))
+        console.error("[grida] account cleanup could not be verified");
     },
     on_role_change: (role) => {
       if (role !== "main") {
+        void localAgents?.clear().catch(() => {
+          console.error("[grida] local agent shutdown could not be verified");
+        });
         browserHost?.closeAll();
         videoEditor?.close();
       }
@@ -1420,7 +1404,29 @@ app.on("ready", async () => {
   // otherwise the renderer's first bridge call races the registration.
   const native = nativeDesktopAgent;
   const chatCatalog = createDesktopChatCatalog(native, profile.resourcesPath);
-  if (native && chatCatalog && chatSelections) {
+  const archives = createDesktopArchives(native, profile.resourcesPath);
+  if (native) {
+    if (!chatCatalog || !archives || !chatSelections)
+      throw new Error("native_chat_history_missing");
+    if (agentsFactory && ordinaryNativeChat) {
+      localAgents = agentsFactory({
+        profile,
+        navigation: windowAdmission,
+        projects: desktopProjects,
+        preferences: desktopPreferences,
+        onboarding: (window) =>
+          entryWindow?.ipcRoleFor(window) === "onboarding",
+        openAgentSettings: () =>
+          open_or_focus_settings(app, windowAdmission, "agents"),
+        catalog: chatCatalog,
+        archives,
+        subject: () => accountSession.currentSubject(),
+        followUp: () =>
+          native.personalization.personalizationSnapshot.followUpBehavior ??
+          "queue",
+        browserTools: () => browserTools,
+      });
+    }
     const route = native.bindChatRoutes(
       chatCatalog.live,
       chatSelections,
@@ -1451,12 +1457,14 @@ app.on("ready", async () => {
       const window = BrowserWindow.fromWebContents(sender);
       return (
         window?.webContents === sender &&
-        entryWindow?.ipcRoleFor(window) === "main"
+        (entryWindow?.ipcRoleFor(window) === "main" ||
+          !!localAgents?.ownsPopup(window))
       );
     },
     ready: () => isDesktopVoiceReady(voice.getSettings()),
   });
   browserHost = registerIpcHandlers({
+    chat_navigation: chatNavigation,
     profile,
     updates: desktopUpdates,
     chat_outputs: chatOutputs ?? undefined,
@@ -1473,9 +1481,6 @@ app.on("ready", async () => {
       shell.openExternal(
         new URL("/organizations/new", profile.editorBaseUrl).href
       ),
-    on_native_chat: (chat) => {
-      chatIpc = chat;
-    },
     browser_history: browserHistory,
     on_browser_tools: (tools) => {
       browserTools = tools;
@@ -1484,7 +1489,9 @@ app.on("ready", async () => {
       profile.userData,
       app.getPath("downloads")
     ),
-    resolve_ipc_role: (window) => entryWindow?.ipcRoleFor(window) ?? null,
+    resolve_ipc_role: (window) =>
+      entryWindow?.ipcRoleFor(window) ??
+      (localAgents?.ownsPopup(window) ? "voice-composer" : null),
     open_settings: (section) =>
       open_or_focus_settings(app, windowAdmission, section),
     projects: desktopProjects,
@@ -1511,16 +1518,8 @@ app.on("ready", async () => {
       });
     },
     voice,
-    archives: createDesktopArchives(native, profile.resourcesPath),
+    archives,
     chat_catalog: chatCatalog,
-    open_restored_chat: (workspaceId, sessionId) =>
-      focusNativeChat(workspaceId, { sessionId }, windowAdmission),
-    open_chat_reference: (workspaceId, sessionId, current) =>
-      windowAdmission.can_open() &&
-      current() &&
-      focusNativeChat(workspaceId, { sessionId }, windowAdmission, current),
-    open_native_chat_window: (workspaceId, target, event, current) =>
-      openNativeChatWindow(workspaceId, target, chatNavigation, event, current),
     global_hooks: native?.globalHooks,
     personalization: native?.personalization,
     chat_image_generation: native && {
@@ -1544,17 +1543,13 @@ app.on("ready", async () => {
     retire_workspace_surfaces: (event, viewId) =>
       nativeEditorMcp?.retireView(event, viewId),
     ...(native && {
-      resolve_native_chat: (_window, workspaceId, profileId) =>
-        native.currentForWindow(workspaceId, profileId),
-      ensure_native_chat: (workspaceId, requireCurrent) =>
-        native.ensure(workspaceId, requireCurrent),
-      supports_automatic_approval_review: () =>
-        NativeAgentProcess.supportsScopedApprovals(profile.resourcesPath),
-      native_chat_skills: (workspaceId) => native.skills(workspaceId),
+      ...nativeWorkspaceChatIpc(native, profile.resourcesPath),
       resolve_welcome_chat_workspace: (workspaceId) =>
         native.welcomeWorkspace(workspaceId),
-      forget_native_workspace: (workspaceId) =>
-        native.forgetWorkspace(workspaceId),
+      forget_native_workspace: (workspaceId) => {
+        const removal = native.forgetWorkspace(workspaceId);
+        return localAgents?.forget(workspaceId, removal) ?? removal;
+      },
       resolve_native_deck: workspaceCatalog
         ? workspaceCatalog.rootDeck.bind(workspaceCatalog)
         : ordinaryNativeChat
@@ -1578,22 +1573,6 @@ app.on("ready", async () => {
           native.ensureDocument(key, requireCurrent),
         close: (key) => native.closeDocument(key),
       },
-      native_chat_profiles: native.selectableProfiles
-        ? {
-            list: (workspaceId) => native.profiles(workspaceId),
-            isSavedSubscription: (workspaceId, profileId) =>
-              native.isSavedSubscription(workspaceId, profileId),
-            turnCapabilities: (workspaceId, profileId, model) =>
-              native.turnCapabilities(workspaceId, profileId, model),
-            select: (workspaceId, selection, requireCurrent) =>
-              native.selectProfile(workspaceId, selection, requireCurrent),
-            fallback: () => native.fallbackProfile(),
-            welcome: () => native.welcomeProfiles(),
-            welcomeSaved: (selection) =>
-              native.welcomeSavedSubscriptionChoice(selection),
-          }
-        : undefined,
-      native_chatgpt_oauth: native.chatgptOAuth,
     }),
     on_onboarding_complete: async ({ window, workspace_id: workspaceId }) => {
       try {
@@ -1724,7 +1703,8 @@ app.on("will-quit", (event) => {
   }
   entryWindow?.beginShutdown();
   if (
-    (!nativeDesktopAgent &&
+    (!localAgents &&
+      !nativeDesktopAgent &&
       !nativeEditorMcp &&
       !nativeExternalRuns &&
       !chatMedia &&
@@ -1742,6 +1722,7 @@ app.on("will-quit", (event) => {
   }
   event.preventDefault();
   nativeQuitDrain ??= Promise.allSettled([
+    localAgents?.close(),
     browserHistory
       ?.flush()
       .catch(() => console.warn("[grida] browser history could not be saved")),

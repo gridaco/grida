@@ -49,6 +49,20 @@ describe("Desktop linked package build", () => {
       /^pnpm run build:linked-packages && /
     );
   });
+
+  it.each([
+    ["dev", ""],
+    ["dev:insiders", " -- --insiders"],
+  ])(
+    "prepares the native host before the shared %s launcher",
+    (script, args) => {
+      const steps = manifest.scripts[script].split(" && ");
+      expect(steps.slice(0, -1)).toContain(
+        "node scripts/prepare-dev-native-agent.mjs"
+      );
+      expect(steps.at(-1)).toBe(`node scripts/start-dev.mjs${args}`);
+    }
+  );
 });
 
 describe("Desktop packaging entrypoints", () => {

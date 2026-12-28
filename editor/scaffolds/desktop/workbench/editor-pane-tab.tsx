@@ -204,7 +204,13 @@ function ModeBody({
         />
       );
     case "binary":
-      return <EditorPaneBinaryFile workspace={workspace} relPath={relPath} />;
+      return (
+        <EditorPaneBinaryFile
+          workspace={workspace}
+          relPath={relPath}
+          active={active}
+        />
+      );
     default:
       mode satisfies never;
       return null;

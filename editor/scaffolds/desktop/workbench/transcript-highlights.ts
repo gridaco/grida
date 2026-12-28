@@ -141,6 +141,7 @@ export class TranscriptHighlights {
       subtree: true,
       childList: true,
       characterData: true,
+      attributeFilter: ["data-transcript-overflow"],
     });
   }
 
@@ -299,6 +300,10 @@ export class TranscriptHighlights {
       this.schedule();
       return;
     }
+    // A React commit may arrive several frames after the reveal request.
+    // Keep the pending scroll until the observer sees the unclipped body.
+    if (this.pending && target.dataset.transcriptOverflow === "collapsed")
+      return;
     const list = this.paint(target);
     if (!list || hit.occurrence >= list.count) return;
     this.active = list.painted.get(hit.occurrence) ?? list.at(hit.occurrence);

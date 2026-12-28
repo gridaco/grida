@@ -1,13 +1,33 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { WorkspaceChatHost } from "./workspace-chat-host";
+import { useContext, useEffect, useState } from "react";
 import { useDesktopBridge } from "@/lib/desktop/bridge";
 import type { NativeChatWindowState } from "@grida/desktop-bridge";
 
 const docked: NativeChatWindowState = { poppedOut: false, canReturn: false };
 
 export function useNativeChatWindowState(enabled = true) {
-  const chat = useDesktopBridge()?.nativeChat;
+  const host = useContext(WorkspaceChatHost);
+  const native = useChatWindowState(useDesktopBridge()?.nativeChat, enabled);
+  const other = useChatWindowState(host?.placement, !!host && enabled);
+  if (!host) return native;
+  if (other.poppedOut) return other;
+  return { ...native, known: native.known && other.known };
+}
+
+/** Subscribe first so a live transfer always wins over an older snapshot. */
+export function useChatWindowState(
+  chat:
+    | {
+        getWindowState?(): Promise<NativeChatWindowState>;
+        onWindowStateChange?(
+          listener: (next: NativeChatWindowState) => void
+        ): () => void;
+      }
+    | undefined,
+  enabled = true
+) {
   const [state, setState] = useState<NativeChatWindowState>();
 
   useEffect(() => {

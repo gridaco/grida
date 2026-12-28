@@ -1,3 +1,4 @@
+import { FilmChatContext } from "../../../editor/lib/desktop/film-chat-context";
 import { imageData } from "@nothing-sdk/editor/preview";
 
 type Picture = Parameters<typeof imageData>[0];
@@ -113,6 +114,10 @@ export async function captureCommentImage(
   const image = await new Promise<Blob | null>((resolve) =>
     canvas.toBlob(resolve, "image/jpeg", 0.8)
   );
-  if (image?.type === "image/jpeg" && image.size > 0 && image.size <= 300_000)
+  if (
+    image?.type === "image/jpeg" &&
+    image.size > 0 &&
+    image.size <= FilmChatContext.maxFrameBytes
+  )
     return new File([image], "Video frame.jpg", { type: image.type });
 }

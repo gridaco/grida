@@ -15,6 +15,8 @@ const resultPath = process.argv[3];
 const downloadOnly = process.argv[5] === "download";
 const faviconOnly = process.argv[5] === "favicon";
 const previewOnly = process.argv[5] === "preview";
+const hidden = downloadOnly || faviconOnly || previewOnly;
+if (hidden) require("../../scripts/hidden-electron.cjs")(app);
 process.umask(0o077);
 app.commandLine.appendSwitch("use-mock-keychain");
 app.setPath("userData", process.argv[4]);
@@ -373,7 +375,7 @@ app
       );
     });
     const window = new BrowserWindow({
-      show: !downloadOnly && !faviconOnly && !previewOnly,
+      show: !hidden,
       width: 800,
       height: 600,
       webPreferences: {

@@ -1581,6 +1581,18 @@ This review maps its feature families to the
 | Scheduled wake-ups                                                                  | Persist timers, choose a continuation purpose and whether to notify.                             | Ordinary identified submissions and controls under existing authority, pause and allowance checks.                                     |
 | Reusable personal memory                                                            | Open product scope. If offered, choose retention, retrieval, correction and removal.             | Host storage and tools returning provenance-bearing content. Existing Context and authority contracts can consume it.                  |
 
+For a shared client, check the original agent, draft and history across reload,
+archive and window transfer. A delayed send receipt cannot lock the next
+draft or overwrite a newly attached view. Reopen history after changing
+agents on a cleared, refused draft. Check all Home selections again after
+the last setting changes, including a launch without text. Account teardown
+waits for interrupted and completed discovery processes to stop.
+Reject stale input and never replay a turn on navigation.
+If someone focuses a tool result while the composer is loading,
+Enter must open that result. An independent Desktop workspace can still
+use local agents during a supervised provider restart. Check that setup
+refusals remain terminal and no provider request runs before readiness.
+
 The review required a few clarifications within these boundaries. Queue edits
 replace unclaimed input atomically. Independent forks leave source work intact,
 while an active-history change handles its affected interactions. Usage updates

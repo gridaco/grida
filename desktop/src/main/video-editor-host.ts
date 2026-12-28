@@ -2,7 +2,7 @@
 import type { BrowserWindow, WebContents, WebFrameMain } from "electron";
 import { dialog, shell } from "electron";
 import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -17,11 +17,16 @@ import {
 import type { LocalOpenFailure } from "../bridge/local-open";
 import { ipc_sender } from "./ipc-sender";
 import { RecentTarget } from "./recent-target";
-import { VideoChatHost, videoWorkspaceUrl } from "./video-chat-host";
+import {
+  PROJECT_TIMELINE,
+  VideoChatHost,
+  videoProjectScope,
+  videoWorkspaceUrl,
+} from "./video-chat-host";
 import { VideoProjectCovers } from "./video-project-covers";
 
 type ChatScope = Pick<VideoHostState, "workspace" | "error">;
-const PROJECT_TIMELINE = "composition.timeline";
+export { PROJECT_TIMELINE };
 type VideoProject = {
   target: RecentTarget.Target;
   scope: ChatScope;
@@ -65,10 +70,6 @@ function viewerContents(
       removeHandler: ipc.removeHandler.bind(ipc),
     },
   } as WebContents;
-}
-
-function projectKey(project: string): string {
-  return createHash("sha256").update(project).digest("hex");
 }
 
 export class VideoEditorHost {
@@ -261,7 +262,7 @@ export class VideoEditorHost {
             projectRoot: grant.target.directory
               ? grant.target.path
               : path.dirname(grant.target.path),
-            chatScope: `video/${projectKey(grant.target.path)}`,
+            chatScope: videoProjectScope(grant.target.path),
             chatProjectEntry: grant.target.directory
               ? PROJECT_TIMELINE
               : path.basename(grant.target.path),

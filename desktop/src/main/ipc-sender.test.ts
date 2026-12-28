@@ -1,5 +1,7 @@
-// GRIDA-SEC-004 — sender admission and diagnostic-redaction pins.
-import { describe, expect, it } from "vitest";
+// GRIDA-SEC-004 / GRIDA-SEC-016 — sender admission, revocation and safe diagnostics.
+import { EventEmitter } from "node:events";
+import type { WebContents } from "electron";
+import { describe, expect, it, vi } from "vitest";
 import { ipc_sender } from "./ipc-sender";
 
 it("accepts only a single canonical workspace ID on the root deck route", () => {
@@ -142,4 +144,76 @@ describe("ipc_sender.diagnostic", () => {
   ])("uses a bounded label for %s", (url, expected) => {
     expect(ipc_sender.diagnostic(url)).toBe(expected);
   });
+});
+
+it("shares frame lifecycle events without sharing navigation permission or keeping released owners", () => {
+  const emitter = new EventEmitter();
+  const sender = emitter as unknown as WebContents;
+  const href = "grida-app://desktop/desktop/workspace?id=0123456789abcdef";
+  const same = vi.fn<() => void>();
+  const off = ipc_sender.watchNavigation(sender, same, (raw) => raw === href);
+  const revoked = vi.fn<() => void>();
+  const releases = Array.from({ length: 24 }, () => {
+    const release = ipc_sender.watchNavigation(sender, () => {
+      revoked();
+      release();
+    });
+    return release;
+  });
+  expect(emitter.listenerCount("did-start-navigation")).toBe(1);
+  emitter.emit("did-start-navigation", { isMainFrame: false, url: href });
+  expect(revoked).not.toHaveBeenCalled();
+  emitter.emit("did-start-navigation", {
+    isMainFrame: true,
+    isSameDocument: true,
+    url: href,
+  });
+  expect(revoked).toHaveBeenCalledTimes(24);
+  for (const release of releases) release();
+  emitter.emit("did-navigate-in-page", {}, href, true);
+  expect(same).not.toHaveBeenCalled();
+  emitter.emit("did-navigate-in-page", {}, href + "#other", true);
+  expect(same).toHaveBeenCalledOnce();
+  emitter.emit("did-start-navigation", {
+    isMainFrame: true,
+    isSameDocument: false,
+    url: href,
+  });
+  emitter.emit("render-process-gone");
+  emitter.emit("destroyed");
+  expect(same).toHaveBeenCalledTimes(4);
+  off();
+  off();
+  expect(emitter.eventNames()).toEqual([]);
+});
+
+it("fails closed for a broken continuation and still revokes every other owner", () => {
+  const events = new EventEmitter();
+  const sender = events as unknown as WebContents;
+  const cleanup = vi.fn<() => void>(() => {
+    throw Error("sensitive");
+  });
+  const remaining = vi.fn<() => void>();
+  const report = vi.spyOn(console, "error").mockImplementation(() => {});
+  const first = ipc_sender.watchNavigation(sender, cleanup, () => {
+    throw Error("expired");
+  });
+  const next = ipc_sender.watchNavigation(sender, remaining);
+  try {
+    events.emit(
+      "did-navigate-in-page",
+      {},
+      "grida-app://desktop/desktop/workspace",
+      true
+    );
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(remaining).toHaveBeenCalledOnce();
+    expect(report).toHaveBeenCalledExactlyOnceWith(
+      "[grida] Frame capability cleanup failed."
+    );
+  } finally {
+    report.mockRestore();
+    first();
+    next();
+  }
 });

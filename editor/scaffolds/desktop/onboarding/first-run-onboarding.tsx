@@ -5,7 +5,7 @@
  * First-run desktop onboarding.
  *
  * A short guide shown as the canonical entry window's onboarding surface:
- * Welcome → ChatGPT → Workspace. Each step has dedicated artwork.
+ * Welcome → optional ChatGPT connection for Grida → Workspace.
  *
  * Interaction contract: test/desktop-onboarding-chatgpt-subscription.md
  */
@@ -21,36 +21,18 @@ import type { OnboardingState, OnboardingStepProps } from "./types";
 import { WelcomeStep } from "./steps/welcome-step";
 import { WorkspaceStep } from "./steps/workspace-step";
 
-type StepDef = {
-  id: string;
-  Body: React.ComponentType<OnboardingStepProps>;
-  artwork: string;
-};
-
-const STEPS: StepDef[] = [
-  {
-    id: "welcome",
-    Body: WelcomeStep,
-    artwork: "/onboarding/welcome.webp",
-  },
-  {
-    id: "chatgpt",
-    Body: ChatGptStep,
-    artwork: "/onboarding/chatgpt.webp",
-  },
-  {
-    id: "workspace",
-    Body: WorkspaceStep,
-    artwork: "/onboarding/workspace.webp",
-  },
-];
+const artwork = {
+  welcome: "/onboarding/welcome.webp",
+  chatgpt: "/onboarding/chatgpt.webp",
+  workspace: "/onboarding/workspace.webp",
+} as const;
 
 export function FirstRunOnboarding({
   onDone,
 }: {
   onDone: (openedWorkspace?: Workspace) => void;
 }) {
-  const [index, setIndex] = useState(0);
+  const [step, setStep] = useState<keyof typeof artwork>("welcome");
   const [state, setState] = useState<OnboardingState>({
     openedWorkspace: null,
   });
@@ -62,19 +44,6 @@ export function FirstRunOnboarding({
   const complete = useCallback(() => {
     onDone(state.openedWorkspace ?? undefined);
   }, [onDone, state.openedWorkspace]);
-
-  const next = useCallback(() => {
-    if (index === STEPS.length - 1) complete();
-    else setIndex((current) => current + 1);
-  }, [complete, index]);
-
-  const step = STEPS[index];
-  const Step = step.Body;
-  const stepProps: OnboardingStepProps = {
-    state,
-    update,
-    next,
-  };
 
   return (
     <main
@@ -89,7 +58,7 @@ export function FirstRunOnboarding({
         <div className="relative aspect-[3/2] w-full shrink-0 overflow-hidden bg-neutral-950">
           {/* eslint-disable-next-line @next/next/no-img-element -- static same-origin asset; the Desktop CSP blocks the Next image optimizer */}
           <img
-            src={step.artwork}
+            src={artwork[step]}
             alt=""
             aria-hidden
             width={1536}
@@ -100,14 +69,24 @@ export function FirstRunOnboarding({
         </div>
 
         <div className="mx-auto flex min-h-96 w-full max-w-xl flex-1 flex-col px-8 py-7">
-          <Step {...stepProps} />
+          {step === "welcome" ? (
+            <WelcomeStep
+              next={(agent) =>
+                setStep(agent === "grida" ? "chatgpt" : "workspace")
+              }
+            />
+          ) : step === "chatgpt" ? (
+            <ChatGptStep next={() => setStep("workspace")} />
+          ) : (
+            <WorkspaceStep state={state} update={update} next={complete} />
+          )}
         </div>
       </div>
     </main>
   );
 }
 
-function ChatGptStep({ next }: OnboardingStepProps) {
+function ChatGptStep({ next }: Pick<OnboardingStepProps, "next">) {
   const subscription = useChatGptSubscription();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

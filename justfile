@@ -61,7 +61,7 @@ lint-supabase-db url="postgresql://postgres:postgres@127.0.0.1:54322/postgres" l
           'NF >= 7 && $3 ~ lvls { print "  [" $3 "] " $1 ": " $7 }' \
       | sort -u
 
-# Run Grida Desktop locally. Pass `hot` to rebuild the Desktop renderer on save.
+# Run Desktop locally. Use hot for renderer rebuilds or agents for the isolated workspace.
 desktop mode="":
     scripts/desktop-local/run.sh {{quote(mode)}}
 

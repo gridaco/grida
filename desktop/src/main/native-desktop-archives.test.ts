@@ -138,7 +138,7 @@ describe.runIf(process.platform !== "win32")(
                   account,
                   "/fixture/resources",
                   { workspace: [], launch: [] },
-                  { openExternal: async () => {} }
+                  { onLifecycle: () => {}, openExternal: async () => {} }
                 )
               : await NativeDesktopAgent.prepareFresh(
                   account,
@@ -146,6 +146,7 @@ describe.runIf(process.platform !== "win32")(
                   {
                     workspaceGrant,
                     provider: "gateway",
+                    onLifecycle: () => {},
                     openExternal: async () => {},
                   }
                 );

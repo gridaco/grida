@@ -28,3 +28,7 @@ export function isBundledRendererUrl(url: URL): boolean {
 export function isBundledRendererRoute(pathname: string): boolean {
   return routes.has(pathname);
 }
+
+export function isBundledWorkspaceUrl(url: URL | null): url is URL {
+  return url?.pathname === "/desktop/workspace" && isBundledRendererUrl(url);
+}

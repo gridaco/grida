@@ -56,3 +56,4 @@ minimumReleaseAgeExclude:
   - "@nothing-sdk/runtime-linux-x64-gnu@0.9.10"
   - "@nothing-sdk/runtime-win32-x64@0.9.10"
   - "libnothing@0.9.10"
+  - "@agentclientprotocol/claude-agent-acp@0.120.1"

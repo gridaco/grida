@@ -271,6 +271,7 @@ it.runIf(Boolean(resources) && process.platform !== "win32")(
         resources!,
         {
           provider: "gateway",
+          onLifecycle: () => {},
           openExternal: vi.fn<(url: string) => Promise<void>>(),
           mcp,
         }

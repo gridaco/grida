@@ -1,4 +1,6 @@
 "use client";
+import { EmptyChatAgent } from "./empty-chat-agent";
+import { useChatAgents, usePreferredDraft } from "./chat-agents";
 
 import {
   Fragment,
@@ -25,10 +27,13 @@ import { Spinner } from "@app/ui/components/spinner";
 import type { NativeComposerPrediction } from "@/lib/agent-chat/native-composer-prediction";
 import { GoalIcon, ImagesIcon, XIcon } from "lucide-react";
 import {
-  Conversation,
-  ConversationContent,
-  ConversationScrollButton,
-} from "@app/ui/ai-elements/conversation";
+  ChatComposerSkeleton,
+  ChatPaneSkeleton,
+  ChatPaneLayout,
+  ChatPrompts,
+  ChatSurface,
+  ChatTranscript,
+} from "./chat-layout";
 import {
   AgentPromptCard,
   ChatMessageView,
@@ -46,16 +51,10 @@ import {
   type NativeChatInitialComposer,
   type NativeChatFirstInput,
 } from "@/lib/agent-chat/native-chat-controller";
-import {
-  getDesktopBridge,
-  useDesktopBridge,
-  workspaces as bridgeWorkspaces,
-} from "@/lib/desktop/bridge";
+import { useDesktopBridge } from "@/lib/desktop/bridge";
 import { BrowserOpen } from "@/lib/desktop/browser-open-context";
 import { PanelIsPresented } from "./workbench-panel-content";
 import { subscribeToNativeNotificationFocus } from "@/lib/desktop/agent-focus-session";
-import type { ComposerTransfer } from "@/kits/composer/composer-transfer";
-import { ComposerDropArea } from "@/kits/composer/composer-drop-area";
 import type {
   ConnectionRecovery,
   LibraryRequestSource,
@@ -81,7 +80,7 @@ import {
 import { NativeChatFind } from "./native-chat-find";
 import { DeferredTranscript } from "./deferred-transcript";
 import { bindChatFindShortcut } from "./native-chat-find-shortcuts";
-import { NativeDisplayedReply } from "./native-displayed-reply";
+import { DisplayedReply, useDisplayedReplyTarget } from "./displayed-reply";
 import { NativeTurnActivity } from "./native-turn-activity";
 import { ChatReference, NativeMessageSender } from "./native-chat-reference";
 import { NativeCreatedChatCard } from "./native-created-chat-card";
@@ -98,7 +97,7 @@ import { ChatActivityIndicators } from "./chat-activity-indicators";
 import layout from "./native-chat-layout.module.css";
 import { ChatControllerDemand } from "./chat-controller-demand";
 import { useNativeChatWindowState } from "./use-native-chat-window-state";
-import { WorkspaceComposerDrop } from "./workspace-composer-drop";
+import { useChatDrops } from "./use-chat-drops";
 import type { NativeChatWindowDraft } from "@grida/desktop-bridge";
 import { toast } from "sonner";
 
@@ -247,6 +246,7 @@ export function NativeAgentPaneGate({
     initialSession !== null && releasedLaunch === initialSession;
   const launchSession = restoreSelection ? null : initialSession;
   const launchProfile = restoreSelection ? undefined : initialProfileId;
+  const waitingForProviders = useChatAgents()?.index.gridaStarting;
   const [attempt, setAttempt] = useState(0);
   const [selection, setSelection] = useState<{
     bridge: DesktopNativeChat;
@@ -260,6 +260,7 @@ export function NativeAgentPaneGate({
       setSelection(undefined);
       return;
     }
+    if (waitingForProviders) return;
     // Start with the connection chosen for the first message or saved chat
     // before falling back to the workspace's remembered model.
     const message = firstMessage?.waiting() ? firstMessage : undefined;
@@ -298,6 +299,7 @@ export function NativeAgentPaneGate({
     selectionKey,
     firstMessage,
     needsController,
+    waitingForProviders,
     launchProfile,
     launchSession,
     workspaceId,
@@ -499,6 +501,8 @@ export function NativeAgentPane({
   attachmentDemand?: ChatControllerDemand;
 } & NativeChatPresentation) {
   const connectionRequired = !!recovery;
+  const multiAgent = useChatAgents();
+  const newGrida = multiAgent?.newGrida;
   const controller = useMemo(() => {
     const created = new NativeChatController(
       bridge,
@@ -513,6 +517,7 @@ export function NativeAgentPane({
       COMPOSER_DRAFTS,
       (windowDraft ? selectionKey : draftScope) ?? workspaceId ?? "standalone",
       {
+        preferDraft: newGrida,
         sessionId:
           initialSession ?? firstMessage?.composer?.preparedSessionId ?? null,
         home: firstMessage?.waiting() ? firstMessage.composer : undefined,
@@ -531,6 +536,7 @@ export function NativeAgentPane({
     bridge,
     selectionKey,
     draftScope,
+    newGrida,
     windowDraft,
     editorSurfaces,
     workspaceId,
@@ -599,10 +605,10 @@ export function NativeAgentPane({
   }, [controller]);
 
   async function openDraftWindow() {
-    const id = controller.windowDraftId;
-    if (!id || !bridge.openDraftWindow) return;
+    if (!bridge.openDraftWindow) return;
     setDraftOpening(true);
     try {
+      const id = await controller.prepareWindowDraft();
       const checkpoint = await controller.checkpointWindowDraft(readDraft);
       if (controller.windowDraftId !== id)
         throw new Error("The selected draft changed.");
@@ -611,6 +617,24 @@ export function NativeAgentPane({
       setDraftOpening(false);
     }
   }
+
+  useEffect(() => {
+    if (!windowDraft || windowDraft.applied || !bridge.draftWindowStatus)
+      return;
+    const status = bridge.draftWindowStatus;
+    if (starting || connectionRequired) {
+      let active = true;
+      const stop = afterDesktopFrameLoad(() => {
+        void controller.prepareWindowDraft().catch(() => {
+          if (active) void status("refused").catch(() => {});
+        });
+      });
+      return () => {
+        active = false;
+        stop?.();
+      };
+    }
+  }, [bridge, controller, windowDraft, starting, connectionRequired]);
 
   useEffect(() => {
     if (!windowDraft || windowDraft.applied || !bridge.draftWindowStatus)
@@ -645,8 +669,6 @@ export function NativeAgentPane({
 
   useLayoutEffect(() => {
     if (
-      starting ||
-      connectionRequired ||
       !allowChatWindow ||
       !showMainChat ||
       !selectionKey ||
@@ -658,10 +680,15 @@ export function NativeAgentPane({
     )
       return;
     resumedDraftWindows.set(selectionKey, draftReturned.id);
-    void controller.resumeWindowDraft(draftReturned.draftId).catch(() => {
-      resumedDraftWindows.delete(selectionKey);
-      toast.error("Couldn’t restore this draft in the main window.");
-    });
+    void controller
+      .resumeWindowDraft(
+        draftReturned.draftId,
+        !!starting || connectionRequired
+      )
+      .catch(() => {
+        resumedDraftWindows.delete(selectionKey);
+        toast.error("Couldn’t restore this draft in the main window.");
+      });
   }, [
     allowChatWindow,
     connectionRequired,
@@ -800,11 +827,13 @@ export function NativeAgentPane({
           state={state}
           workspaceId={workspaceId}
           workingDirectory={workingDirectory}
-          disabled={starting || connectionRequired}
+          disabled={(starting || connectionRequired) && !multiAgent}
           onChatSelected={() => draft.current?.focus()}
           onOpenWindow={allowChatWindow ? bridge.openWindow : undefined}
           onOpenDraftWindow={
-            allowChatWindow && bridge.openDraftWindow
+            allowChatWindow &&
+            bridge.openDraftWindow &&
+            !firstMessage?.waiting()
               ? openDraftWindow
               : undefined
           }
@@ -1003,26 +1032,30 @@ function NativeChatPane({
       : undefined;
   const activityOpen = !!SubagentOverlay && !!subagentActivity?.open;
   const panelPresented = useContext(PanelIsPresented);
-  const dropAvailable =
-    panelPresented && !activityOpen && !homeInput && !windowHandoff;
-  const dropOwner = useRef<object | null>(null);
   const queuedInput = state.queueDraft?.inputId;
   const queueCheckout = state.queueDraft?.checkoutId;
-  useLayoutEffect(() => {
-    dropOwner.current = dropAvailable ? {} : null;
-    return () => {
-      dropOwner.current = null;
-    };
-  }, [
+  const drops = useChatDrops({
+    draft,
     controller,
-    dropAvailable,
-    state.scope,
+    available: panelPresented && !activityOpen && !homeInput && !windowHandoff,
+    scope: state.scope,
     queuedInput,
     queueCheckout,
     workspaceId,
     workingDirectory,
     readWorkspaceDirectory,
-  ]);
+    isCurrent: () => {
+      const current = controller.read();
+      return (
+        !controller.composerHandoffBlocked &&
+        current.scope === state.scope &&
+        current.queueDraft?.inputId === queuedInput &&
+        current.queueDraft?.checkoutId === queueCheckout
+      );
+    },
+    attach: (resources) =>
+      controller.pickTransferredAttachment(state.scope, resources),
+  });
   const conversationPane = useRef<HTMLDivElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
   const earlierAnchor = useRef<number | null>(null);
@@ -1228,19 +1261,7 @@ function NativeChatPane({
     : undefined;
   const replyId = readState?.replyId;
   const sessionId = state.selected;
-  const [drawnReply, setDrawnReply] = useState<{
-    node: HTMLDivElement;
-    replyId: string;
-    sessionId: string;
-  } | null>(null);
-  const bindReply = useCallback(
-    (node: HTMLDivElement | null) => {
-      setDrawnReply(
-        node && replyId && sessionId ? { node, replyId, sessionId } : null
-      );
-    },
-    [replyId, sessionId]
-  );
+  const replyTarget = useDisplayedReplyTarget(sessionId, replyId);
   const renderMessage = (
     message: NativeChatMessage,
     completedAnswer = false,
@@ -1269,7 +1290,7 @@ function NativeChatPane({
           )
         }
         revealText={finding?.reveal === message.messageId}
-        ref={replyId === message.messageId ? bindReply : undefined}
+        ref={replyId === message.messageId ? replyTarget.bind : undefined}
         loadAttachmentPreview={loadAttachmentPreview}
         loadToolImage={loadToolImage}
         loadGeneratedMedia={loadGeneratedMedia}
@@ -1330,49 +1351,105 @@ function NativeChatPane({
     );
   };
 
-  // A drop anywhere in the pane takes the same intake as one on the composer
-  // editor; the composer consumes its own drops first, so each is handled once.
-  // (see test/desktop-agent-chat-pane-drop.md)
-  const transferAttachment = (event: ComposerTransfer.Event) => {
-    const owner = dropOwner.current;
-    if (!owner) return;
-    const pathForFile = getDesktopBridge()?.shell.get_path_for_file;
-    const readDirectory =
-      readWorkspaceDirectory ??
-      (workspaceId &&
-        ((path: string) => bridgeWorkspaces.readdir(workspaceId, path)));
-    void WorkspaceComposerDrop.deliver(event, {
-      workspace:
-        workingDirectory && pathForFile && readDirectory
-          ? { root: workingDirectory, pathForFile, readDirectory }
-          : undefined,
-      isCurrent: () => {
-        const current = controller.read();
-        return (
-          dropOwner.current === owner &&
-          !controller.composerHandoffBlocked &&
-          current.scope === state.scope &&
-          current.queueDraft?.inputId === queuedInput &&
-          current.queueDraft?.checkoutId === queueCheckout
-        );
-      },
-      appendReferences: draft.current?.appendWorkspaceMentions,
-      attach: (resources) =>
-        controller.pickTransferredAttachment(state.scope, resources),
-    });
-  };
-
-  if (unavailableNotice && !state.messages.length) return unavailableNotice;
+  const host = useChatAgents();
+  const empty =
+    !!host &&
+    testId === "workspace-native-chat" &&
+    !firstMessage?.waiting() &&
+    !state.selected &&
+    !state.messages.length &&
+    !state.outgoing.length &&
+    !running;
+  const { opening, retryDefault } = usePreferredDraft("grida", () => {
+    if (
+      !empty ||
+      (initialSession && !controller.windowDraftId) ||
+      homeInput ||
+      windowHandoff ||
+      libraryRequest ||
+      librarySelection ||
+      state.attachmentReading ||
+      state.attachmentDraft ||
+      state.batchAttachments?.length ||
+      state.draftMessageContext ||
+      state.goalIntent ||
+      state.operatingRegime === "plan" ||
+      state.profileBusy ||
+      state.permissionModeReview ||
+      state.submitting
+    )
+      return "owned";
+    // The startup composer knows about a saved session before its messages
+    // arrive. Wait for draft restoration (including attachments) if connected.
+    if (!controller.canOpenWindowDraft) return "owned";
+    const offline = recovery || unavailableNotice || host?.index.gridaStarting;
+    if (!controller.windowDraftId && !offline) return "pending";
+    const binding = controller.composerDraft();
+    if (!binding) return "owned";
+    const { key, store } = binding;
+    const hasText = () =>
+      !!(draft.current?.readDraftDocument(binding) || store.read(key));
+    if (hasText() || store.readMessageContext(key)) return "owned";
+    if (controller.windowDraftId) return "empty";
+    // A fresh local chat doesn't depend on the Grida service starting. In
+    // that case the native controller hasn't restored non-text drafts yet.
+    const modes = store.readModes(key);
+    if (modes.goal || modes.plan) return "owned";
+    return (async () => {
+      if (
+        (await store.readPending(key)) ||
+        (await store.readAttachment(key)) ||
+        (await store.readAttachmentBatch(key)) ||
+        (await store.readMissingAttachment(key)) ||
+        hasText()
+      )
+        return "owned" as const;
+      return "empty" as const;
+    })();
+  });
+  if (!host && unavailableNotice && !state.messages.length)
+    return unavailableNotice;
 
   const profileAlert = controller.profileAlert;
   const chatContent = (
     <>
-      <div
+      <ChatPaneLayout
         ref={conversationPane}
         inert={activityOpen}
-        className="relative flex min-h-0 flex-1 flex-col"
+        header={header(state, openFind)}
+        composer={
+          composerModule === "error" ? (
+            <p role="alert" className="text-sm">
+              Couldn’t load the composer.
+            </p>
+          ) : composerModule ? (
+            <composerModule.NativeChatComposerPane
+              controller={controller}
+              bridge={bridge}
+              state={state}
+              predictionPreferences={predictionPreferences}
+              presented={panelPresented && !activityOpen}
+              initialSession={initialSession}
+              workspaceId={workspaceId}
+              readWorkspaceDirectory={readWorkspaceDirectory}
+              libraryRequestSource={libraryRequestSource}
+              recovery={recovery}
+              draftRef={bindComposer}
+              autofocus={autofocus}
+              homeInput={!!homeInput}
+              turn={turn}
+              running={running}
+              pausing={pausing}
+              onAttachmentTransfer={drops.onTransfer}
+              libraryRequest={libraryRequest}
+              onDismissLibraryRequest={() => setLibraryRequest(null)}
+              renderOutgoingStatus={renderOutgoingStatus}
+            />
+          ) : (
+            <ChatComposerSkeleton />
+          )
+        }
       >
-        <div className="min-w-0 shrink-0">{header(state, openFind)}</div>
         {unavailableNotice}
         {(profileAlert ||
           state.catalogEntryError ||
@@ -1386,7 +1463,7 @@ function NativeChatPane({
               state.permissionModeError}
           </p>
         )}
-        {recovery && (
+        {recovery && !empty && (
           <div
             className={`py-1 text-xs text-muted-foreground ${layout.contentInset}`}
           >
@@ -1413,36 +1490,67 @@ function NativeChatPane({
             </Button>
           </div>
         )}
-        <workspace_links.Opener.Provider
-          value={
-            controller.canOpenTranscriptWorkspaceLinks
-              ? openWorkspaceLink
-              : null
-          }
-        >
-          <Conversation
-            className={questions.length ? "min-h-8 flex-1" : "min-h-0 flex-1"}
-            initial="instant"
-            resize={running ? "smooth" : "instant"}
+        {empty ? (
+          <EmptyChatAgent agent="grida" onReselect={retryDefault} />
+        ) : (
+          <workspace_links.Opener.Provider
+            value={
+              controller.canOpenTranscriptWorkspaceLinks
+                ? openWorkspaceLink
+                : null
+            }
           >
-            {/* See test/desktop-agent-chat-scrollbar.md. */}
-            <ConversationContent
-              scrollbar="custom"
-              className={`gap-4 pb-4 ${layout.contentInset} ${layout.transcript}`}
-              scrollClassName="desktop-native-drag-scroll-viewport scroll-fade-y scroll-fade-4 scroll-py-5"
+            <ChatTranscript
+              running={running}
+              working={stillWorking || compacting}
+              questions={questions.length > 0}
+              navigator={
+                findEnabled &&
+                state.selected && (
+                  <NativeConversationNavigator
+                    key={state.scope}
+                    controller={controller}
+                    state={state}
+                    earlierAnchor={earlierAnchor}
+                    reveal={navigationTarget}
+                    onReveal={revealRequest}
+                  />
+                )
+              }
+              find={
+                finding &&
+                conversationPane.current && (
+                  <NativeChatFind
+                    earlierAnchor={earlierAnchor}
+                    deferred={deferred}
+                    input={findInput}
+                    pane={conversationPane.current}
+                    controller={controller}
+                    blocks={blocks}
+                    editing={state.revisionDraft?.messageId}
+                    onReveal={revealMatch}
+                    onClose={() => {
+                      setFind(null);
+                      if (finding.restore?.isConnected)
+                        finding.restore.focus({ preventScroll: true });
+                      else
+                        conversationPane.current
+                          ?.querySelector<HTMLElement>(
+                            '[data-slot="scroll-area-viewport"]'
+                          )
+                          ?.focus({ preventScroll: true });
+                    }}
+                  />
+                )
+              }
             >
               {sessionId && readState && (
-                <NativeDisplayedReply
+                <DisplayedReply
                   controller={controller}
                   sessionId={sessionId}
                   readState={readState}
                   pane={conversationPane}
-                  message={
-                    drawnReply?.sessionId === sessionId &&
-                    drawnReply.replyId === replyId
-                      ? drawnReply.node
-                      : null
-                  }
+                  message={replyTarget.message}
                   historyLoaded={controller.hasOpenedHistory}
                   presented={
                     panelPresented && !activityOpen && !state.connectionRecovery
@@ -1627,43 +1735,9 @@ function NativeChatPane({
                   controller={controller}
                 />
               )}
-            </ConversationContent>
-            {findEnabled && state.selected && (
-              <NativeConversationNavigator
-                key={state.scope}
-                controller={controller}
-                state={state}
-                earlierAnchor={earlierAnchor}
-                reveal={navigationTarget}
-                onReveal={revealRequest}
-              />
-            )}
-            <ConversationScrollButton working={stillWorking || compacting} />
-            {finding && conversationPane.current && (
-              <NativeChatFind
-                earlierAnchor={earlierAnchor}
-                deferred={deferred}
-                input={findInput}
-                pane={conversationPane.current}
-                controller={controller}
-                blocks={blocks}
-                editing={state.revisionDraft?.messageId}
-                onReveal={revealMatch}
-                onClose={() => {
-                  setFind(null);
-                  if (finding.restore?.isConnected)
-                    finding.restore.focus({ preventScroll: true });
-                  else
-                    conversationPane.current
-                      ?.querySelector<HTMLElement>(
-                        '[data-slot="scroll-area-viewport"]'
-                      )
-                      ?.focus({ preventScroll: true });
-                }}
-              />
-            )}
-          </Conversation>
-        </workspace_links.Opener.Provider>
+            </ChatTranscript>
+          </workspace_links.Opener.Provider>
+        )}
         {!state.revisionDraft && state.revisionSubmitting ? (
           <div
             role="status"
@@ -1768,10 +1842,7 @@ function NativeChatPane({
           </div>
         )}
         {(approval || questions.length > 0 || librarySelection) && (
-          // The scroll viewport's padding leaves room for the card shadows.
-          <div
-            className={`relative z-10 -my-1 flex min-h-0 max-h-[75%] flex-col gap-3 overflow-y-auto py-3 empty:hidden [&>[data-question-prompt]:not(:only-child)]:min-h-44 ${layout.contentInset}`}
-          >
+          <ChatPrompts>
             {approval && (
               <AgentApprovalPrompt
                 approval={approval}
@@ -1874,7 +1945,7 @@ function NativeChatPane({
                 </div>
               </AgentPromptCard>
             )}
-          </div>
+          </ChatPrompts>
         )}
         {state.catalogEntry?.archived && (
           <p
@@ -1884,88 +1955,25 @@ function NativeChatPane({
             Unarchive this chat to send a message.
           </p>
         )}
-        {composerModule === "error" ? (
-          <p
-            role="alert"
-            className={`pt-3 pb-4 text-sm ${layout.contentInset}`}
-          >
-            Couldn’t load the composer.
-          </p>
-        ) : composerModule ? (
-          <composerModule.NativeChatComposerPane
-            controller={controller}
-            bridge={bridge}
-            state={state}
-            predictionPreferences={predictionPreferences}
-            presented={panelPresented && !activityOpen}
-            initialSession={initialSession}
-            workspaceId={workspaceId}
-            readWorkspaceDirectory={readWorkspaceDirectory}
-            libraryRequestSource={libraryRequestSource}
-            recovery={recovery}
-            draftRef={bindComposer}
-            autofocus={autofocus}
-            homeInput={!!homeInput}
-            turn={turn}
-            running={running}
-            pausing={pausing}
-            onAttachmentTransfer={transferAttachment}
-            libraryRequest={libraryRequest}
-            onDismissLibraryRequest={() => setLibraryRequest(null)}
-            renderOutgoingStatus={renderOutgoingStatus}
-          />
-        ) : (
-          <div
-            role="status"
-            aria-label="Loading composer"
-            className={`shrink-0 pt-3 pb-4 ${layout.contentInset}`}
-          >
-            <div className="h-24 rounded-2xl bg-muted" />
-          </div>
-        )}
-      </div>
+      </ChatPaneLayout>
       {SubagentOverlay && <SubagentOverlay subagents={state.subagents} />}
     </>
   );
 
   return (
-    <ComposerDropArea
-      inert={windowHandoff}
-      data-testid={testId}
-      data-chat-list-swipe-surface=""
-      className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeSurface}`}
-      onTransfer={transferAttachment}
-      onReferenceDrop={{
-        accepts: () =>
-          !!dropOwner.current &&
-          !controller.composerHandoffBlocked &&
-          !!draft.current?.appendWorkspaceMentions,
-        receive: (references) =>
-          draft.current?.appendWorkspaceMentions?.(references) ?? false,
-      }}
-    >
-      {(dropOverlay) => (
-        <>
-          <div aria-hidden className={layout.chatListSwipeSpacer} />
-          <AgentPermissionConfirmation
-            review={
-              state.permissionModeReview && {
-                workspaceName: state.permissionModeReview.workspaceName,
-                workspaceId: projectFolderId,
-              }
-            }
-            onAnswer={(confirmed) =>
-              controller.answerPermissionModeReview(confirmed)
-            }
-          />
-          <div
-            className={`relative flex min-h-0 flex-1 flex-col ${layout.chatListSwipeViewport}`}
-          >
-            {chatContent}
-            {dropOverlay}
-          </div>
-        </>
-      )}
-    </ComposerDropArea>
+    <ChatSurface inert={windowHandoff} data-testid={testId} drops={drops}>
+      <AgentPermissionConfirmation
+        review={
+          state.permissionModeReview && {
+            workspaceName: state.permissionModeReview.workspaceName,
+            workspaceId: projectFolderId,
+          }
+        }
+        onAnswer={(confirmed) =>
+          controller.answerPermissionModeReview(confirmed)
+        }
+      />
+      {empty && opening ? <ChatPaneSkeleton /> : chatContent}
+    </ChatSurface>
   );
 }

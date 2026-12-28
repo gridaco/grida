@@ -81,7 +81,8 @@ anything, type `/plan` or choose **+ → Plan mode** before you send.
 On macOS and Linux, open a `.canvas` deck in its own window to start or reopen
 its chat. Ask about files inside the deck by name while you work in the slide
 editor. A deck opened from inside a project has its own saved chats and can
-reach only the files within the deck.
+reach only the files within the deck. To work with the parent folder or a
+sibling deck, open the project’s workspace chat.
 [Edit selected text](#edit-selected-text-in-an-svg-or-slide)
 [Work with an SVG selection](#work-with-an-svg-selection)
 
@@ -158,6 +159,17 @@ recognized product such as FX Viewer. Desktop requests the metadata and images
 before you open the link. Both the link and **Open**
 follow your web-link preference in **Settings → Browser**, even if the
 preview is unavailable.
+
+## Use project files with Claude or Codex
+
+In the Desktop development preview, drop a file or folder from your
+project onto the chat pane. Its path appears in the draft. You can also
+type `@` or choose **+ → Files**, including in a pop-out. To share a file
+from outside the project, copy it into the project first.
+
+If the chat names an unavailable command or tool, you can still send text.
+If a selection or video frame can’t be shared, check the target before
+sending the request again.
 
 ## Attach an image
 

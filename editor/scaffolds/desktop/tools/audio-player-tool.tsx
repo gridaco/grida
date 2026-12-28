@@ -13,7 +13,7 @@ import {
 } from "@app/ui/components/empty";
 import type { MediaItem } from "@/lib/desktop/bridge";
 import { AudioCompatibility } from "../media-formats/audio-compatibility";
-import { LocalAudioPlayer } from "../media-formats/local-audio-player";
+import { AudioPlayer } from "@/kits/audio-player";
 import { FileDownloadButton } from "../shared/file-download-button";
 
 type StoredFile = Readonly<{
@@ -117,11 +117,18 @@ export function AudioPlayerTool({
         {file ? (
           <div className="flex h-full items-center justify-center overflow-auto rounded-lg border bg-muted/20 p-6">
             <div className="w-full max-w-2xl">
-              <LocalAudioPlayer
-                file={file}
-                active
+              <AudioPlayer
+                source={file}
+                title={file.name}
+                subtitle={support?.label}
                 onDurationChange={setDuration}
               />
+              {support?.tier === "conditional" && (
+                <p role="status" className="mt-2 text-xs text-muted-foreground">
+                  {support.label} playback depends on the codecs available in
+                  this Desktop build.
+                </p>
+              )}
             </div>
           </div>
         ) : (

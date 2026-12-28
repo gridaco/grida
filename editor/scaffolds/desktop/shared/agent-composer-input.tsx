@@ -35,8 +35,8 @@ import {
 import {
   ArrowUpIcon,
   LoaderCircleIcon,
-  MicIcon,
   SquareIcon,
+  Undo2Icon,
 } from "lucide-react";
 import { isDesktopVoiceReady } from "@grida/desktop-bridge";
 import type { NativeChatSkillReference } from "@grida/desktop-bridge";
@@ -51,9 +51,9 @@ import { AgentComposerEditSession } from "./agent-composer-edit-session";
 import type { ComposerVoice } from "./composer-voice";
 import {
   DictationActivity,
-  DictationButton,
   DictationSetupButton,
-  openVoiceSettings,
+  DictationToggle,
+  useOpenVoiceSettings,
   useComposerVoice,
 } from "./composer-dictation-controls";
 import voiceStyles from "./composer-dictation.module.css";
@@ -105,6 +105,8 @@ export type AgentComposerDraft = Pick<
 };
 
 export type AgentComposerInputProps = {
+  /** For hosts that own a serialized prompt and acknowledge clearing it. */
+  prompt?: { text: string; onChange(text: string): void };
   /** Borrow this input for an existing message; the ordinary draft is retained. */
   editing?: Readonly<{
     id: string;
@@ -119,7 +121,9 @@ export type AgentComposerInputProps = {
    *  of the catalog's own commands, and intercepted on submit. */
   commandActions?: ComposerCommandAction[];
   /** Handle intent commands when selected, before they become prompt chips. */
-  onCommandSelect?: (command: ComposerCatalog["commands"][number]) => boolean;
+  onCommandSelect?: (
+    command: ComposerCatalog["commands"][number]
+  ) => boolean | "retain";
   /**
    * Receives the lowered prompt and the document captured at Send.
    * Empty submissions are filtered unless `allowEmptySubmit` is set.
@@ -219,11 +223,13 @@ export function AgentComposerInput({
   ...rest
 }: AgentComposerInputProps) {
   // Surface action commands in the `/` menu alongside catalog commands.
+  const controlled = rest.prompt !== undefined;
   const effectiveCatalog = useMemo<ComposerCatalog>(() => {
     if (editing)
       return {
         commands: [],
         mentions: catalog.mentions,
+        searchMentions: controlled ? catalog.searchMentions : undefined,
         skillMentions: undefined,
       };
     if (!commandActions || commandActions.length === 0) return catalog;
@@ -236,7 +242,7 @@ export function AgentComposerInput({
       ...catalog,
       commands: [...actionCommands, ...catalog.commands],
     };
-  }, [catalog, commandActions, !!editing]);
+  }, [catalog, commandActions, controlled, !!editing]);
 
   return (
     <ComposerProvider
@@ -257,6 +263,7 @@ function AgentComposerInner({
   commandActions,
   onSubmit,
   onCapture,
+  prompt,
   onSkillMenuOpen,
   onSubmitError,
   readOnly: inputReadOnly = false,
@@ -293,6 +300,7 @@ function AgentComposerInner({
     if (skillMenuOpen) onSkillMenuOpen?.();
   }, [skillMenuOpen, onSkillMenuOpen]);
   const openLink = useContext(BrowserOpen);
+  const openVoiceSettings = useOpenVoiceSettings();
   const { readDocument, restoreDocument } = composer;
   const [editSession] = useState(() => new AgentComposerEditSession());
   // Restore this chat's unsent draft once the editor exists, then keep every
@@ -319,7 +327,12 @@ function AgentComposerInner({
     () => voice.cancel,
     [voice, draftKey, draftStore, bindingRevision, submissionScope, editing?.id]
   );
+  // ComposerContent handles first focus after mounting. Refocus on a
+  // subsequent draft change only, so a late mount cannot steal a keystroke.
+  const mountedEditor = useRef(false);
   useLayoutEffect(() => {
+    const alreadyMounted = mountedEditor.current;
+    mountedEditor.current = composer.ready;
     if (
       draft &&
       binding.restore(
@@ -327,6 +340,7 @@ function AgentComposerInner({
         composer,
         editSession.ordinaryEditor(editOwner, composer)
       ) === "restored" &&
+      alreadyMounted &&
       autofocus &&
       !editing
     )
@@ -375,6 +389,14 @@ function AgentComposerInner({
   );
 
   const editingId = editing?.id;
+  const controlled = prompt !== undefined;
+  const { focusSelection } = composer;
+  useLayoutEffect(() => {
+    // A controlled checkout removes the row that owned the Edit menu. Keep
+    // the mounted textbox and leave any new keyboard destination alone.
+    if (controlled && editingId && document.activeElement === document.body)
+      focusSelection();
+  }, [controlled, editingId, focusSelection]);
   const [submission] = useState(() => new AgentComposerSubmission());
   const submitScope = useMemo(
     () => ({}),
@@ -386,8 +408,10 @@ function AgentComposerInner({
     () =>
       submitScopeRef.current === submitScope &&
       isDraftBound() &&
-      (editingId === undefined || editSession.owns(editingId, editOwner)),
-    [submitScope, isDraftBound, editingId, editSession, editOwner]
+      (controlled ||
+        editingId === undefined ||
+        editSession.owns(editingId, editOwner)),
+    [submitScope, isDraftBound, controlled, editingId, editSession, editOwner]
   );
   const pendingSubmission = useSyncExternalStore(
     submission.subscribe,
@@ -455,6 +479,9 @@ function AgentComposerInner({
     [history, editing?.id]
   );
   useLayoutEffect(() => {
+    // A controlled host owns the swap between an edit and the ordinary draft.
+    // Restoring a second document here would overwrite its serialized prompt.
+    if (controlled) return;
     const result = editSession.sync(
       editing,
       editOwner,
@@ -464,6 +491,7 @@ function AgentComposerInner({
     if (result === "changed" || result === "rejected") notify(null);
     if (result === "rejected") editing?.onCancel();
   }, [
+    controlled,
     editSession,
     editing,
     editOwner,
@@ -511,6 +539,7 @@ function AgentComposerInner({
     editor: {
       ...composer,
       clearForHistory: (sent) => {
+        if (prompt) return;
         if (draft) binding.sent(draft);
         composer.clearForHistory(sent);
       },
@@ -535,9 +564,21 @@ function AgentComposerInner({
   const requestSubmit = () =>
     submission.request(() => submitIntentRef.current, voice);
 
-  const primaryAction =
+  const empty = !allowEmptySubmit && !composer.snapshot.text.trim();
+  const cancelEdit =
+    editing && empty && !voiceState.active
+      ? {
+          label: "Cancel edit",
+          icon: <Undo2Icon className="size-4" />,
+          onClick: () => {
+            focusSelection();
+            editing.onCancel();
+          },
+        }
+      : undefined;
+  const primaryAction: AgentComposerInputProps["emptyAction"] =
     voiceState.active || editing
-      ? undefined
+      ? cancelEdit
       : isStreaming
         ? {
             label: "Stop",
@@ -545,16 +586,14 @@ function AgentComposerInner({
             onClick: onStop,
             confirmWithEscape: true,
           }
-        : !allowEmptySubmit && !composer.snapshot.text.trim()
+        : empty
           ? emptyAction
           : undefined;
   const sending = isQueueing || submitting || voiceState.sendPending;
-  const actionBusy = sending || readOnly;
+  const actionBusy = sending || (readOnly && !(prompt && isStreaming));
   const canStopDictation =
     voiceState.state.phase === "starting" ||
     voiceState.state.phase === "recording";
-  const finishingDictation = voiceState.state.phase === "finishing";
-  const showDictationProgress = finishingDictation && !voiceState.sendPending;
   const escapeAction =
     !sending && !voiceState.active && primaryAction?.confirmWithEscape
       ? primaryAction
@@ -571,7 +610,7 @@ function AgentComposerInner({
     : (primaryAction?.label ?? submitLabel);
   const actionKey = actionBusy
     ? undefined
-    : escapeAction
+    : escapeAction || cancelEdit
       ? "Escape"
       : primaryAction
         ? undefined
@@ -701,6 +740,9 @@ function AgentComposerInner({
             ? { text: predictedText, take: prediction.take }
             : undefined
         }
+        editorAriaLabel="Message"
+        prompt={prompt?.text}
+        onPromptChange={prompt?.onChange}
         onDraftChange={prediction && reportDraft}
         readOnly={readOnly}
         onTransfer={onAttachmentTransfer}
@@ -754,24 +796,11 @@ function AgentComposerInner({
         </div>
         {voiceState.supported &&
           (isDesktopVoiceReady(voiceState.settings) ? (
-            <DictationButton
-              escapeShortcut={canStopDictation}
-              label={
-                showDictationProgress
-                  ? "Transcribing…"
-                  : voiceState.active
-                    ? "Stop dictation"
-                    : "Dictate"
-              }
-              aria-disabled={finishingDictation || undefined}
-              className="aria-disabled:opacity-50"
-              disabled={!voiceState.active && (actionBusy || !composer.ready)}
-              onClick={(event) => {
-                if (finishingDictation) return;
-                if (voiceState.active) {
-                  stopDictation();
-                  return;
-                }
+            <DictationToggle
+              state={voiceState}
+              disabled={actionBusy || !composer.ready}
+              onStop={stopDictation}
+              onStart={(event) => {
                 if (!ownsDraft()) return;
                 const compact =
                   composer.isEmptyDraft() && !attachments && !selectionLabel;
@@ -786,21 +815,7 @@ function AgentComposerInner({
                   );
                 });
               }}
-            >
-              {showDictationProgress ? (
-                <LoaderCircleIcon
-                  aria-hidden="true"
-                  className="size-4 animate-spin motion-reduce:animate-none"
-                />
-              ) : voiceState.active ? (
-                <SquareIcon
-                  aria-hidden="true"
-                  className="size-3 fill-current"
-                />
-              ) : (
-                <MicIcon aria-hidden="true" className="size-4" />
-              )}
-            </DictationButton>
+            />
           ) : (
             <DictationSetupButton
               label={
@@ -815,7 +830,7 @@ function AgentComposerInner({
         <div className="shrink-0">
           <ComposerToolbarTooltip
             label={actionBusy ? undefined : primaryAction?.label}
-            shortcut={escapeAction ? "Esc ×2" : undefined}
+            shortcut={escapeAction ? "Esc ×2" : cancelEdit ? "Esc" : undefined}
           >
             <Button
               type="button"
@@ -839,7 +854,12 @@ function AgentComposerInner({
                 if (primaryAction) {
                   setConfirmUntil(0);
                   primaryAction.onClick();
-                } else void requestSubmit();
+                } else {
+                  // Return focus before the button can become Stop or disable
+                  // itself. An asynchronous receipt must never take focus.
+                  focusSelection();
+                  void requestSubmit();
+                }
               }}
             >
               {actionBusy ? (

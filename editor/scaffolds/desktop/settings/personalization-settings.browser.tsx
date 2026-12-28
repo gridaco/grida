@@ -89,6 +89,32 @@ it("persists each chat preference, reflects an external edit, and restores it on
   await expect.element(search).toBeChecked();
 });
 
+it("offers only Follow-up behavior when the external agent owns its other preferences", async () => {
+  const defaults: DesktopPersonalizationSettings = {
+    followUpBehavior: "queue",
+    suggestedPrompts: false,
+    webSearch: "disabled",
+    revision: 0,
+  };
+  const set = vi.fn<NonNullable<DesktopBridge["personalization"]>["set"]>(
+    async () => ({
+      ...defaults,
+      followUpBehavior: "steer" as const,
+      revision: 1,
+    })
+  );
+  await mount({
+    api: { get: async () => defaults, set, onChange: () => () => {} },
+    followUpOnly: true,
+  });
+  const behavior = page.getByRole("combobox", { name: "Follow-up behavior" });
+  await expect.element(behavior).toHaveValue("queue");
+  await expect.element(page.getByRole("switch")).not.toBeInTheDocument();
+  await act(() => behavior.selectOptions("steer"));
+  expect(set).toHaveBeenCalledExactlyOnceWith({ followUpBehavior: "steer" });
+  await expect.element(behavior).toHaveValue("steer");
+});
+
 it("keeps Suggested prompts usable on a Desktop build with just the predictions bridge", async () => {
   const set = vi.fn<NonNullable<DesktopBridge["composerPredictions"]>["set"]>(
     async (enabled) => ({ enabled, revision: 1 })

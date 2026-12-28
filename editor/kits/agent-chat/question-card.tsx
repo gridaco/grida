@@ -365,7 +365,9 @@ export function QuestionPrompt({
         current < 0
           ? down
             ? 0
-            : buttons.length
+            : input
+              ? buttons.length
+              : buttons.length - 1
           : Math.min(buttons.length, Math.max(0, current + (down ? 1 : -1)));
       const button = buttons[index];
       if (!button) {
@@ -625,67 +627,68 @@ export function QuestionPrompt({
       )}
 
       <div className="flex flex-wrap items-end gap-2 rounded-lg pe-1 ring-1 ring-transparent ring-inset transition-colors hover:bg-muted/45 has-[textarea:focus]:ring-foreground">
-        <div
-          className={cn(
-            "flex min-w-0 flex-1 basis-44 items-start gap-2 px-2 py-2.5",
-            submitted && "opacity-70"
-          )}
-        >
-          <span
-            aria-hidden="true"
-            className="grid size-5 shrink-0 place-items-center text-muted-foreground"
-          >
-            <PencilIcon className="size-3.5" />
-          </span>
-          <Textarea
-            ref={writeInInput}
-            aria-labelledby={questionId}
-            value={writeIn}
-            onClick={
-              submitted
-                ? undefined
-                : () => setSurvey((current) => current.selectWriteIn(qi))
-            }
-            onChange={(e) =>
-              setSurvey((current) => current.setWriteIn(qi, e.target.value))
-            }
-            onKeyDown={(event) => {
-              if (
-                event.key !== "Enter" ||
-                event.shiftKey ||
-                event.nativeEvent.isComposing ||
-                event.keyCode === 229
-              )
-                return;
-              event.preventDefault();
-              event.stopPropagation();
-              if (!event.repeat && survey.isAnswered(qi)) advance();
-            }}
-            readOnly={submitted}
-            rows={1}
-            placeholder={hasOptions ? "Write your own…" : "Type your answer…"}
+        {q.allowCustom !== false && (
+          <div
             className={cn(
-              "max-h-24 min-h-5 min-w-0 resize-none border-0 bg-transparent p-0 shadow-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent",
-              questionTextClassName
+              "flex min-w-0 flex-1 basis-44 items-start gap-2 px-2 py-2.5",
+              submitted && "opacity-70"
             )}
-          />
-          {writeIn && !submitted && (
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              className="size-5 shrink-0 text-muted-foreground"
-              aria-label="Clear custom answer"
-              onClick={() => {
-                writeInInput.current?.focus();
-                setSurvey((current) => current.clearCustom(qi));
-              }}
+          >
+            <span
+              aria-hidden="true"
+              className="grid size-5 shrink-0 place-items-center text-muted-foreground"
             >
-              <XIcon aria-hidden="true" />
-            </Button>
-          )}
-        </div>
-
+              <PencilIcon className="size-3.5" />
+            </span>
+            <Textarea
+              ref={writeInInput}
+              aria-labelledby={questionId}
+              value={writeIn}
+              onClick={
+                submitted
+                  ? undefined
+                  : () => setSurvey((current) => current.selectWriteIn(qi))
+              }
+              onChange={(e) =>
+                setSurvey((current) => current.setWriteIn(qi, e.target.value))
+              }
+              onKeyDown={(event) => {
+                if (
+                  event.key !== "Enter" ||
+                  event.shiftKey ||
+                  event.nativeEvent.isComposing ||
+                  event.keyCode === 229
+                )
+                  return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (!event.repeat && survey.isAnswered(qi)) advance();
+              }}
+              readOnly={submitted}
+              rows={1}
+              placeholder={hasOptions ? "Write your own…" : "Type your answer…"}
+              className={cn(
+                "max-h-24 min-h-5 min-w-0 resize-none border-0 bg-transparent p-0 shadow-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent",
+                questionTextClassName
+              )}
+            />
+            {writeIn && !submitted && (
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                className="size-5 shrink-0 text-muted-foreground"
+                aria-label="Clear custom answer"
+                onClick={() => {
+                  writeInInput.current?.focus();
+                  setSurvey((current) => current.clearCustom(qi));
+                }}
+              >
+                <XIcon aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+        )}
         <div className="ml-auto flex h-10 shrink-0 items-center gap-1.5">
           <Button
             type="button"

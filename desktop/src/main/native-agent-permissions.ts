@@ -43,7 +43,8 @@ export type NativeWorkspaceSelection = Readonly<{
   id: string;
   primary: Directory;
   additionalReadRoots: readonly Directory[];
-  /** The full workspace chat may request per-action access. */
+  /** Only a full workspace can request extra directories, keep the command
+   * profile's disk reads or offer Full access. An omitted grant stays local. */
   allowScopedAccess?: true;
   /** Desktop-owned state, credentials, media, or other protected locations. */
   protectedPaths: readonly string[];
@@ -234,6 +235,10 @@ export class NativeAgentPermissions {
           launchProtectedPaths.includes(workspace.generatedOutputRoot)))
     )
       throw invalidProfile();
+    // The same scope must govern the command sandbox and directory grants.
+    // A shell in a nested deck must respect the same bundle boundary as
+    // other file tools (see test/desktop-agent-chat-nested-deck.md).
+    const ordinary = workspace.allowScopedAccess === true;
     const { reviewDirectories = [], ...wireCommand } = command ?? {};
     const commandDirectories = [];
     for (const request of reviewDirectories) {
@@ -243,7 +248,7 @@ export class NativeAgentPermissions {
         within(request.path, primary.path)
       )
         throw invalidProfile();
-      if (!workspace.allowScopedAccess) continue;
+      if (!ordinary) continue;
       const selected = await captureCommandDirectory(
         request,
         [...directories, ...commandDirectories],
@@ -252,7 +257,7 @@ export class NativeAgentPermissions {
       if (selected) commandDirectories.push(selected);
     }
     const scopedAccess =
-      command && workspace.allowScopedAccess
+      command && ordinary
         ? {
             workspaceId: workspace.id,
             project: primary,
@@ -276,10 +281,14 @@ export class NativeAgentPermissions {
       ...(workspace.generatedOutputRoot && {
         generatedOutputRoot: workspace.generatedOutputRoot,
       }),
-      ...(command ? { allowFullAccess: true } : {}),
+      ...(command && ordinary ? { allowFullAccess: true } : {}),
       ...(hooks ? { hooks: hooks.hooks } : {}),
       ...(command
-        ? { command: wireCommand }
+        ? {
+            command: ordinary
+              ? wireCommand
+              : { ...wireCommand, diskRead: false },
+          }
         : hooks
           ? { command: hooks.command }
           : {}),

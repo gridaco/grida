@@ -1,6 +1,7 @@
 export {
   ActivityGroupView,
   ChatMessageView,
+  messageRevisionNote,
   CompactionNotice,
   CompactionProgress,
   PendingTurnIndicator,

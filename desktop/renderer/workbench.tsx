@@ -8,7 +8,7 @@ import {
 } from "../src/bridge/video-comment";
 import { VideoWorkspaceLoading } from "./video-editor/editor-skeleton";
 import { VideoProjects } from "./video-projects";
-import { DesktopReplyImages } from "./reply-images";
+import { DesktopReplyMedia } from "./reply-media";
 
 const Home = lazy(() => import("@/scaffolds/desktop/home/home-page"));
 const VideoWorkspace = lazy(() => import("./video-workspace"));
@@ -42,7 +42,7 @@ export default function BundledWorkbench({
   const Page = isHome || isVideo ? null : pages[route];
   const params = useSearchParams();
   return (
-    <DesktopReplyImages>
+    <DesktopReplyMedia>
       <Suspense
         fallback={
           isVideo ? (
@@ -83,6 +83,6 @@ export default function BundledWorkbench({
           )}
         </div>
       </Suspense>
-    </DesktopReplyImages>
+    </DesktopReplyMedia>
   );
 }

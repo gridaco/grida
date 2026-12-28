@@ -48,7 +48,7 @@ export type DesktopWindowAdmission = {
 export function open_or_focus_settings(
   app: App,
   admission?: DesktopWindowAdmission,
-  section?: DesktopSettingsSection
+  section?: DesktopSettingsSection | "agents"
 ) {
   if (admission && !admission.can_open()) {
     admission.focus_entry();

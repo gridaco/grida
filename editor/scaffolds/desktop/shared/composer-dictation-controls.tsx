@@ -9,7 +9,13 @@ import {
   useSyncExternalStore,
   type ComponentProps,
 } from "react";
-import { MicIcon, SettingsIcon, XIcon } from "lucide-react";
+import {
+  LoaderCircleIcon,
+  MicIcon,
+  SettingsIcon,
+  SquareIcon,
+  XIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@app/ui/components/button";
 import { LiveWaveform } from "@app/ui/components/live-waveform";
@@ -74,6 +80,44 @@ export function DictationButton({
   );
 }
 
+export function DictationToggle({
+  state: { state, active, sendPending },
+  disabled,
+  onStart,
+  onStop,
+}: {
+  state: ReturnType<ComposerVoice["getSnapshot"]>;
+  disabled?: boolean;
+  onStart: NonNullable<ComponentProps<typeof Button>["onClick"]>;
+  onStop(): void;
+}) {
+  const finishing = state.phase === "finishing";
+  const transcribing = finishing && !sendPending;
+  return (
+    <DictationButton
+      escapeShortcut={active && !finishing}
+      label={
+        transcribing ? "Transcribing…" : active ? "Stop dictation" : "Dictate"
+      }
+      aria-disabled={finishing || undefined}
+      className="aria-disabled:opacity-50"
+      disabled={!active && disabled}
+      onClick={finishing ? undefined : active ? onStop : onStart}
+    >
+      {transcribing ? (
+        <LoaderCircleIcon
+          aria-hidden="true"
+          className="size-4 animate-spin motion-reduce:animate-none"
+        />
+      ) : active ? (
+        <SquareIcon aria-hidden="true" className="size-3 fill-current" />
+      ) : (
+        <MicIcon aria-hidden="true" className="size-4" />
+      )}
+    </DictationButton>
+  );
+}
+
 export function DictationActivity({
   state,
   cancel,
@@ -120,14 +164,18 @@ export function DictationActivity({
   );
 }
 
-export function openVoiceSettings() {
-  void app.openSettings("voice").catch(() => {
-    toast.error("Couldn’t open Voice settings.");
-  });
+export function useOpenVoiceSettings() {
+  const host = useContext(ComposerVoiceHostContext);
+  return () => {
+    void (host?.openSettings?.() ?? app.openSettings("voice")).catch(() => {
+      toast.error("Couldn’t open Voice settings.");
+    });
+  };
 }
 
 /** The mic opens Voice Settings while audio capture is unavailable. */
 export function DictationSetupButton({ label }: { label: string }) {
+  const openVoiceSettings = useOpenVoiceSettings();
   const [open, setOpen] = useState(false);
 
   return (

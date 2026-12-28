@@ -322,15 +322,26 @@ describe("Retained generated-video preview", () => {
       .poll(() => container.querySelector("video")?.readyState ?? 0)
       .toBeGreaterThanOrEqual(2);
     const video = container.querySelector("video")!;
-    expect(video.controls).toBe(true);
+    expect(video.controls).toBe(false);
     expect(video.src).toMatch(/^blob:/);
     expect(video.getAttribute("aria-label")).toBe("Generated video");
     expect(load).toHaveBeenCalledExactlyOnceWith("retained-video");
     expect(container.querySelector('[data-state="collapsed"]')).not.toBeNull();
-    video.muted = true;
+    const clickControl = (name: string) =>
+      act(() => page.getByRole("button", { name, exact: true }).click());
+    await clickControl("Mute");
+    await expect.poll(() => video.muted).toBe(true);
+    const speed = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Playback speed"]'
+    )!;
+    speed.value = "1.5";
+    speed.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(video.playbackRate).toBe(1.5);
     try {
-      await video.play();
+      await clickControl("Play");
       await expect.poll(() => video.currentTime).toBeGreaterThan(0);
+      await clickControl("Pause");
+      await expect.poll(() => video.paused).toBe(true);
     } finally {
       video.pause();
     }

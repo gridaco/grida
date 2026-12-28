@@ -599,6 +599,7 @@ just desktop
 ```
 
 `just desktop` starts local services as needed and compiles the renderer.
+On Apple silicon, both regular and hot starts include [local agents](#local-agents).
 Use `just desktop hot` to rebuild the Desktop renderer on save and reload
 eligible Desktop windows after a successful build. A reload resets view state
 such as the active menu or focused control. Windows reporting unsaved file edits
@@ -652,8 +653,319 @@ sibling directories inside a private temporary root, then launch it from a
 development or Insiders build with `--native-chat`.
 
 Stable loads `https://grida.co` and registers `grida://`. Insiders and both
-source launches load `http://localhost:3000` and register `grida-dev://`.
+source launches use `http://localhost:3000` by default and register `grida-dev://`.
 A disposable launch inherits those settings from its build.
+
+### Local agents
+
+On an Apple silicon Mac, run **`just desktop`** to start Grida Dev on Home.
+It starts or reuses the editor on port 3000. The regular development account,
+Settings, recent projects and workspace windows carry over. Local chat history
+is private to this account and project. The same agents are available with
+`just desktop hot` and `pnpm --dir desktop dev`.
+Packaged builds do not include local agent support. Use native CLI
+installations. Grida rejects executables resolved through `node_modules`,
+including global npm shims.
+
+Choose **Grida**, **Claude** or **Codex** in **Settings → Agents**. The model
+menu's **Agent settings…** shortcut takes you there. Choose **LLM Providers**
+on that page to manage Grida's model connections. Grida is the default.
+If Desktop finds a local agent during first run, you can choose it on Welcome
+and go straight to workspace selection. The choice stays with this Desktop
+profile across restarts. Home and new chats in workspaces, Videos and pop-outs
+use it. An empty workspace chat or pop-out offers a quick picker for Grida
+and installed agents. With only Grida available, the icon stays static.
+**Settings → Agents** lists missing agents as **Not installed**. Choose
+**Set up ↗** to open the installation guide. Desktop checks again when
+you return and keeps your default until you choose a different one.
+
+Pick a workspace and send a message, or use the arrow on an empty composer
+to open the workspace. Home sends only the chosen draft. Claude and Codex
+discover their settings automatically for the selected folder. The workspace
+checks them again before sending. If an option changed, review the unsent
+draft there. A reload never repeats the send. Gallery workflows use Grida.
+
+To use **Full access** from the first message, choose Claude or Codex, open
+the shield menu on Home and select **Full access** if the agent offers it.
+Confirm for this chat in the selected project. Cancel keeps the draft and
+previous mode. Switching agents or projects clears the approval. You can
+also open the workspace with an empty draft to check the mode before sending.
+
+For an isolated project without the account or Home, run **`just desktop agents`**.
+This opens a separate development app with Grida, Claude and Codex in the
+same workspace. It builds the bundled renderer, adapters and extensions.
+No editor server or Supabase instance is required. For a build alone, use
+`pnpm --dir desktop dev:acp --build-only`. Quit the previous instance before
+reopening an existing build with `pnpm --dir desktop dev:acp --no-build`.
+
+The isolated app has its own **Settings → Agents** preference. Grida uses
+its own model connections. Open **Settings → LLM Providers** to connect
+one in this profile. The standalone launcher has no hosted Grida account
+session. Claude and Codex use their existing local sign-ins. If a selected
+installation is missing, reinstall it or choose another agent in Settings.
+Desktop checks again on focus and keeps your choice while it is unavailable.
+
+The chat list and search include all three agents in the current project.
+Claude and Codex chats have an agent icon. Grida chats start with the title.
+Search by title or agent name. **Archived** shows archived chats separately.
+Open a chat to manage it with its own agent. The title menu includes
+**Unarchive** for archived conversations. A new chat leaves earlier chats
+unselected. Changing the default leaves existing chats, unsent drafts,
+permission requests and queued messages with their original agent.
+Choose **New chat** from the chat list to use the new default.
+If archiving a local chat opens a Grida draft, choose **View → Unarchive**
+to restore the archived chat.
+
+The same preference and history work in a pop-out. When switching between
+Grida and a local agent, the workspace opens a replacement chat window
+after the first one returns safely. If it cannot open the new window, the
+chat stays in the workspace. Saved Grida conversations keep a separate unsent
+draft in each window. A new Grida draft moves with the chat, as do drafts in
+Claude and Codex.
+
+You can leave Claude or Codex running while you use another chat. The chat
+list shows which conversations are running, need input or have unread
+replies. Reopen a chat to catch up, answer a request or press **Stop**.
+Queued messages stay with that chat.
+
+With `just desktop`, you can also reload the workspace or pop-out, or close
+the workspace and reopen it from Home while Grida is still running. Leave
+the Home composer empty to return to your chat. Sending a new prompt from
+Home starts a separate chat. Closing a window releases its editor and browser
+access. Work already sent to the agent can continue. Quitting Grida, signing
+out or forgetting the workspace ends that work. Reopening an interrupted
+chat never resends its prompt automatically.
+
+With system notifications enabled, replies and questions from other chats
+can notify you while you work. Approval requests can notify you when the
+project is in the background. Click to return to the original conversation,
+including in a pop-out. A reply stays unread until you view it in a focused
+chat. You can also choose **Mark unread** to come back to it later.
+
+Model and effort choices load automatically for the active chat. While the
+agent starts, Home, workspace and detached pickers can display its last
+reported list and the last known selection for this chat. For new chats
+they can use the agent's most recent selection. The profile holds one list
+and up to 32 recent selection hints per agent. These hints never enter a
+send request. Live options replace the list and enable changes.
+
+A read-only options request can start the selected CLI without opening a
+conversation or sending a prompt.
+When the agent identifies its default as a listed model, the picker shows
+that name once. The default still follows the agent until you choose a
+different model.
+
+In the workspace and pop-out, Send moves the message into the transcript
+immediately. You can write another draft while Claude or Codex connects.
+If startup stops before handoff, Desktop restores the message to an empty
+composer or keeps it [beside your newer draft](../docs/agent/controls.md#send-while-a-local-agent-connects).
+
+While a reply is running, press Enter or click Send to queue a follow-up.
+You can edit, reorder or remove waiting messages above the composer. Use
+**Steer** on a row to give that message to the current turn. To make Send
+steer by default, choose **Settings → Personalization → Follow-up behavior**
+with **⌘,**. Both windows use this preference. Claude and Codex support
+steering through a concurrent ACP v2 prompt. The adapter can hold that
+prompt until it finishes the current work.
+
+A waiting message runs after the previous turn finishes normally. **Stop**
+pauses the queue until you choose **Resume**. Opening a saved project never
+resends an unfinished turn. Check the transcript before retrying a message
+marked unconfirmed. A correction stays in the queue until the agent confirms
+it entered the conversation. An explicit refusal pauses the queue for review.
+
+For Claude and Codex, follow-ups accept text, inline workspace file
+references and [Videos comments](../docs/editor/video/comments.md).
+A comment carries the original clip or frame even if you move the playhead.
+It leaves the composer draft alone. You can queue another message while
+a correction is pending. Send session commands when the agent is idle.
+Clear an active editor selection before sending a typed follow-up.
+
+The development app keeps up to 20 waiting messages per chat. Press ↑ in an
+empty composer to edit the last waiting message. Enter saves the edit and
+Escape restores the original. Both leave the composer ready for typing.
+
+You can change the model, effort, access and other available options while
+a reply runs. Each [queued message](../docs/agent/controls.md#queue-work-for-later)
+keeps the choices you made when you sent it. **Steer** uses the running
+turn’s settings. A new Plan request always gets its own turn.
+
+Use the microphone next to Send to dictate in the workspace or popped-out
+chat. On first use it opens [Voice settings](../docs/agent/desktop-settings.md#voice-dictation).
+This development app has its own profile. Configure Voice once here for all
+three agents. Return to **Settings → Voice** to change it later. Stop adds editable text to
+your draft. Send during recording finishes dictation and sends the prompt.
+Only your chosen transcription provider receives the recording.
+
+Account usage loads automatically. Open the context meter in the composer
+to see remaining allowances, local reset times and any reported credit
+balance or monthly spending limit. Before the chat reports context usage,
+the ring mirrors the first remaining percentage in the panel. If only a
+balance or reset time is available, the ring shows an empty outline. Once
+context usage arrives, the ring shows how much context the chat has used.
+Hover over the ring to see which reading it shows. Codex can report usage
+before the first message. Claude needs a live session with access to account
+usage. Grida hides unavailable readings and keeps them out of chat history.
+
+Both agents use their existing local sign-in. Use the signed native Claude
+CLI on macOS. Grida verifies it before starting a session. Claude handles
+Keychain access itself. If sign-in fails on the first message, your draft
+stays in the composer.
+
+Work in a trusted folder. Automatic model discovery runs in a separate
+sandbox. Once you start or resume a session, each agent uses its own shell,
+settings and permissions through its adapter. Its commands, hooks and
+configured tools may have access outside the project. Grida keeps its own
+tool approvals and does not supply account tokens or select Full access.
+The development launcher uses the default agent configuration directories.
+It does not forward shell overrides for `CODEX_HOME` or `CLAUDE_CONFIG_DIR`.
+
+Use **File → Open Folder** to select a trusted project. Choose **+ → Files**
+to append up to eight project file references to a draft, or type `@` and
+part of a filename. Picking files leaves the draft unsent. The agent can
+read the referenced paths in the project when you send the message.
+You can also drop a project file or folder anywhere in the docked chat.
+In a local pop-out, use **+ → Files** or `@`. If a bundled command or
+the Grida tool connection is unavailable, the chat says what is missing.
+You can keep chatting with the tools that are available.
+
+Use the access button next to **+** to change permissions for the current
+session. Each agent supplies its own choices. For example, **Ask for approval**
+lets Codex edit project files while Claude asks before making changes.
+When offered, **Full access** requires confirmation in the picker.
+Use **+ → Plan mode** or `/plan` to plan before
+making changes. Codex keeps its access setting while planning. For Claude,
+removing Plan restores the previous standard mode when available. Otherwise
+it returns to **Ask for approval**. It never restores Full access automatically.
+
+Expand a finished turn to inspect the activity the agent reported. A search
+can include a query and sources, a command can include output and an exit
+code, and a file change can include a diff. Open a child agent's row to read
+its assignment, activity and reply. The list is read-only. A checklist or a
+proposed plan appears when the adapter sends one. A suggested follow-up
+fills the draft for review. Answering a question and approving a tool are
+separate actions. Only the outcome of the interaction is recorded by the
+card. The agent may repeat the answer in its reply.
+
+Inline PNG and JPEG previews open in the image viewer. A path alone won't
+load an image from disk. Preview files live beside this workspace's private
+chat history. Each project can retain 32 distinct previews up to 6 MiB each.
+A fork keeps previews it references when the original chat is deleted.
+The agent can retain separate copies. Command excerpts, diffs and other
+reported content can include private project data.
+
+The [transcript gallery](<../editor/app/(dev)/ui/components/transcript/page.tsx>)
+is available at `/ui/components/transcript` on the editor dev server. In
+**UI Components → Transcript gallery**, open an example, switch between
+320, 420 and 740 px, or reset the example. The gallery uses scripted turns
+and never starts an agent. Its permission choices and edits affect only
+sample state. In **Queue and Steer**, move a row into the reply, stop the turn
+and resume the remaining work. **Voice dictation** uses a scripted transcript and leaves the
+microphone off. The adjacent Native Chat playground covers Grida's own agent.
+
+Pop out the chat to keep working in the editor. The conversation follows
+the window, including its draft, tool requests and Stop button. An SVG
+selection captured on Send can receive undoable, unsaved edits.
+[Edit and resubmit](../docs/agent/history.md#try-a-different-direction)
+replaces a text turn and later messages in the same chat. **Fork chat**
+starts a separate conversation. Both actions leave project files in place.
+
+Each chat remembers its own file and browser tabs. Open a link in a reply
+to show a project file in the main window, including when chat is detached.
+A completed reply with a single local development URL can show the same
+web preview as Grida Chat in the workbench.
+
+Use **File → Open Folder…** (⌘O) to open a Videos project containing
+`composition.timeline`. You can also pass `--acp-folder=/absolute/project`
+at launch. Open a chat and comment on a picture, a clip or a Media
+item. The comment goes to the selected chat and leaves your composer draft
+alone. The target appears beside your note. A picture comment can send a
+small still to the agent. This also works with chat popped out. The usual
+Videos viewer refreshes when the agent saves the edit. Those disk writes
+are outside the editor's Undo history. In a busy chat the comment follows
+your queue or steer preference and keeps its original target. A failed
+handoff leaves the note available for review.
+
+The project window owns editor and browser access. Main registers scoped
+MCP tools for the session. A local agent uses its own account, permission
+policy and supported tools. Both agents can run the bundled
+`grida-python`, `grida-fx` and `nothing` commands with their usual permissions.
+For example, ask for an animated film using local FX to resize a layer,
+Python to author the timeline and Nothing to check and export an MP4.
+This runs in the project folder. The development launcher does not provide
+Grida media credentials or a shared Python installer.
+The launcher keeps its browser profile and plaintext chat history under
+`~/Library/Application Support/Grida ACP Dev`. Local agents can also retain
+their own history. Use the standard launches above for a signed-in Grida
+account and the full desktop settings.
+
+### Local agent ownership
+
+Both development launches register the same project chat IPC and session
+implementation. The regular launch supplies account and window authority
+through [LocalAgentHost](src/main/desktop-local-agents.ts). The isolated
+launcher supplies its own project and profile. Neither changes Grida's
+native agent loop or gives the renderer a command launcher.
+
+- Desktop Main retains each workspace's chat history, live connections,
+  pending submissions and queues. Closing a view releases editor access.
+  Sign-out and quit also wait for model discovery processes to stop.
+- Claude and Codex own execution and permission decisions. Main checks the
+  complete set of choices on the live connection before dispatch. The same
+  check applies to Home, drafts and queued work.
+- The renderer shares composer and transcript controls. Pending input belongs
+  to a single subscription. A returning pane reads the current draft and
+  turn from Main. An old window's receipt cannot change that state.
+
+### Verify local agent history
+
+Desktop uses ACP v2 for Claude and Codex. With both CLIs installed and
+signed in, run the opt-in check from the repo root.
+
+```sh
+GRIDA_DESKTOP_TEST_ACP=1 pnpm --dir desktop exec vitest run scripts/acp-smoke.test.ts
+```
+
+This uses real account quota. It sends synthetic markers in empty temporary
+projects, reopens the chats, edits an earlier turn and checks which markers
+the agent remembers. It also checks that an explicit fork has a separate
+session. The test runs without opening Electron. The CLIs may retain their
+own session history.
+
+### Adding a chat backend or control
+
+[Workspace events](../docs/wg/ai/agent/events.md#the-seam-under-a-foreign-backend)
+are the contract between a running chat and Desktop. Use these boundaries
+when adding a feature.
+
+- **Execution.** Each adapter owns the wire protocol, accepted turn,
+  persistence and recovery. Report [lifecycle events](src/main/chat-lifecycle.ts)
+  from that owner, including confirmed cancellation. Keep a stable session,
+  turn and wait identity through view changes. Reopening a view reads state.
+  Only a live transition can trigger attention.
+- **Desktop Main.** Both launchers bind [navigation](src/main/desktop-chat-navigation.ts)
+  for pop-outs, saved chats and references. Both backends call the same
+  [notification policy](src/main/agent-notifications-policy.ts) through
+  [delivery](src/main/agent-notifications.ts). Supply current ownership,
+  visibility, authorization and click routing. Keep previews lazy and
+  recheck ownership after asynchronous reads.
+- **Presentation.** Put app controls in the [shared composer](../editor/scaffolds/desktop/shared/agent-composer.tsx).
+  Each adapter supplies the action or explicitly declines it. Share
+  [file intake](../editor/scaffolds/desktop/workbench/use-chat-drops.ts)
+  and keep the original draft identity through asynchronous lookups.
+  The [preload](scripts/acp-bridge-preload.ts) must supply each service
+  admitted for its own window role.
+- **Negotiated features.** Add choices to the [shared settings](../editor/lib/agent-chat/acp-contract.ts)
+  and map each adapter to its exact [option](src/main/acp-client.ts) or
+  `null`. Apply the model first. Revalidate choices and elevated access
+  against the live offer before sending. A dropped tool connection leaves
+  text chat usable. A missing requested capture must leave the draft unsent.
+
+Typecheck the real launchers. Exercise each changed boundary with one
+representative scenario across agents. For lifecycle changes, include
+a background turn, a lost view, and a stale or revoked target. Test new
+protocol cases at the adapter. Keep the account, directory and frame
+checks in Main even when all panes render the same controls.
 
 ## Testing
 
@@ -665,6 +977,20 @@ pnpm --dir desktop typecheck
 
 Use `@grida/ai-host` tests for retained-service behavior. Use desktop tests for Electron
 adapter behavior.
+
+For notification previews and click routing, use the mocked Electron tests.
+They capture the notification payload without starting an app or showing banners.
+
+```bash
+pnpm --dir desktop exec vitest run src/main/agent-notifications scripts/home/desktop-agents.test.ts
+```
+
+Keep `GRIDA_DESKTOP_TEST_ELECTRON` unset for routine checks. When testing a
+native integration, select the specific fixture you need. The full browser
+host and browser automation tests deliberately focus windows and can switch
+macOS Spaces. For hidden fixtures, call `configureHiddenElectron(app)` from
+`scripts/hidden-electron.cjs` before `app.whenReady()` and create windows with
+`show: false`.
 
 ### Chat startup benchmark
 
@@ -735,7 +1061,7 @@ Run the shared browser favicon fixtures in Electron and an installed Chrome
 from the repository root. Both use disposable profiles and a loopback server.
 
 ```bash
-GRIDA_DESKTOP_TEST_ELECTRON=1 pnpm --dir desktop exec vitest run src/main/browser-host.electron.test.ts
+GRIDA_DESKTOP_TEST_ELECTRON=1 pnpm --dir desktop exec vitest run src/main/browser-host.electron.test.ts -t 'favicon pixels'
 node desktop/scripts/verify-browser-favicons-chrome.cjs
 ```
 

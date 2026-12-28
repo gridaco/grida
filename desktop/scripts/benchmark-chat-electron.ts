@@ -32,6 +32,9 @@ import {
   measureChatSwitch,
   type FixtureChat,
 } from "./benchmark-chat-renderer";
+import configureHiddenElectron from "./hidden-electron.cjs";
+
+configureHiddenElectron(app);
 
 const args = new Map(
   process.argv.slice(2).map((argument) => {
@@ -440,6 +443,7 @@ async function benchmark() {
       user_data_path: profile.userData,
     });
     registerIpcHandlers({
+      chat_navigation: null,
       profile,
       resolve_ipc_role: (window) => (admitted.has(window) ? "main" : null),
       open_settings: () => {},

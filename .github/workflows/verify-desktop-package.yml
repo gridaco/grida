@@ -122,6 +122,16 @@ jobs:
           pnpm --dir desktop run build:linked-packages
           pnpm --dir desktop run build:renderer-packages
 
+      # Packaged builds omit local agents. Exercise the shared host and
+      # development launch paths with offline peers, without CLI sign-in.
+      - name: Verify local agent lifecycle and window admission
+        if: matrix.image == 'macos-26' && matrix.arch == 'arm64'
+        run: |
+          pnpm exec vitest run --maxWorkers 4 \
+            scripts/start-dev.test.ts scripts/home/ scripts/acp- \
+            src/main/desktop-profile.test.ts src/main/acp- \
+            src/preload-chat-catalog.test.ts src/main/window-context-menu.test.ts
+
       - name: Verify Film runtime and command admission
         run: pnpm exec vitest run film-extension.test.ts
 

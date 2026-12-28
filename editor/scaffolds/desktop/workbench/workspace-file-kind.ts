@@ -1,3 +1,4 @@
+import { PlaybackFile } from "@/lib/file/playback";
 import { dotcanvas } from "dotcanvas";
 import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
@@ -122,20 +123,7 @@ export namespace WorkspaceFileKind {
     ".tif",
   ]);
 
-  const VIDEO_EXTENSIONS = new Set([
-    ".mp4",
-    ".m4v",
-    ".webm",
-    ".mov",
-    ".ogv",
-    ".ogg",
-    ".mpg",
-    ".mpeg",
-    ".avi",
-    ".mkv",
-    ".3gp",
-    ".3g2",
-  ]);
+  const VIDEO_EXTENSIONS = new Set(Object.keys(PlaybackFile.video));
 
   const BINARY_EXTENSIONS_BY_FAMILY: Record<
     Exclude<BinaryFamily, "binary">,
@@ -152,17 +140,7 @@ export namespace WorkspaceFileKind {
       ".xz",
       ".zst",
     ]),
-    audio: new Set([
-      ".mp3",
-      ".wav",
-      ".flac",
-      ".aac",
-      ".m4a",
-      ".opus",
-      ".oga",
-      ".aiff",
-      ".wma",
-    ]),
+    audio: new Set([...Object.keys(PlaybackFile.audio), ".wma"]),
     document: new Set([
       ".pdf",
       ".doc",
@@ -224,18 +202,8 @@ export namespace WorkspaceFileKind {
     ".tiff": "image/tiff",
     ".tif": "image/tiff",
     ".svg": "image/svg+xml",
-    ".mp4": "video/mp4",
-    ".m4v": "video/x-m4v",
-    ".webm": "video/webm",
-    ".mov": "video/quicktime",
-    ".ogv": "video/ogg",
-    ".ogg": "video/ogg",
-    ".mpg": "video/mpeg",
-    ".mpeg": "video/mpeg",
-    ".avi": "video/x-msvideo",
-    ".mkv": "video/x-matroska",
-    ".3gp": "video/3gpp",
-    ".3g2": "video/3gpp2",
+    ...PlaybackFile.video,
+    ...PlaybackFile.audio,
     ".zip": "application/zip",
   };
 

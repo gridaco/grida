@@ -1,23 +1,10 @@
 /**
  * GRIDA-SEC-004 — route attention within the current authorized workspace.
  *
- * Main-process notifications for native workspace chat lifecycle facts.
- *
- * Main-process owned, deliberately NOT renderer-driven: a turn can
- * finish (a queue drain) or block on an approval with no renderer
- * attached to the chat at all. The native worker reports each fact for a
- * verified, current workspace; this module applies the focus gate and the
- * attention policy and shows native `Notification`s.
- *
- * The PURE policy (which facts notify, the copy) lives in
- * `agent-notifications-policy.ts`, unit-tested headless. This module is
- * the wiring: window resolution and click-to-attend.
- *
- * Click-to-attend (RFC `events` §click-to-attend): focus the workspace
- * window presenting the chat; reopen it when closed (the fresh window
- * carries `&session=` on the URL — no IPC race against a renderer with no
- * listener yet); for a live window stage the target and push
- * AGENT_FOCUS_SESSION over IPC so the agent pane takes it.
+ * Main owns notification delivery even when no renderer is attached.
+ * The shared policy chooses visibility and content. Each host supplies its
+ * own grant checks and the route back to the original chat. Grida can
+ * open a saved session directly. Local chat targets stay in Main.
  */
 
 import {
@@ -33,7 +20,11 @@ import type {
   NativeChatNotificationFocus,
   NativeChatWindowState,
 } from "@grida/desktop-bridge";
-import { agent_notifications } from "./agent-notifications-policy";
+import {
+  agent_notifications,
+  FALLBACK_TITLE,
+} from "./agent-notifications-policy";
+import type { ChatLifecycle } from "./chat-lifecycle";
 import { IPC_CHANNELS } from "../bridge/contract";
 import {
   CHAT_WINDOW_FILM_ENTRY,
@@ -46,7 +37,6 @@ import { ipc_sender } from "./ipc-sender";
 import type { NativeChatWindowTarget } from "./native-chat-ipc";
 import { VideoChatHost } from "./video-chat-host";
 import type {
-  NativeChatCompletionPreview,
   NativeChatLifecycle,
   NativeChatSession,
 } from "./native-agent-chat";
@@ -67,6 +57,8 @@ type ChatWindowExtension = {
 const preparingChatWindows = new WeakMap<
   BrowserWindow,
   {
+    origin: BrowserWindow;
+    current: () => boolean;
     confirm: (draft?: "ready" | "refused") => void;
     extension?: ChatWindowExtension;
   }
@@ -80,6 +72,7 @@ type ChatWindowHandoff = {
   release: () => void;
   extension?: ChatWindowExtension;
   capturedInputChannel?: string;
+  afterReturn?: () => void;
   draft?: {
     url: string;
     closing: boolean;
@@ -93,6 +86,12 @@ const returnedDrafts = new WeakMap<
   BrowserWindow,
   NonNullable<NativeChatWindowState["draftReturned"]>
 >();
+
+/** A popup may request its project list before acknowledging presentation. */
+export function nativeChatOrigin(popup: BrowserWindow) {
+  const pair = byPopup.get(popup) ?? preparingChatWindows.get(popup);
+  return pair?.current() ? pair.origin : undefined;
+}
 
 export function hasNativeChatWindowHandoff(window: BrowserWindow): boolean {
   const { poppedOut, canReturn } = windowState(window);
@@ -228,12 +227,18 @@ function resolveWorkspaceWindow(
   );
 }
 
-type AgentNotificationNavigation = {
+export type AgentNotificationNavigation = {
+  allowReopen: boolean;
+  focusGrida: (
+    window: BrowserWindow,
+    sessionId: string,
+    current: () => boolean
+  ) => void;
   can_open: () => boolean;
   admits: (window: BrowserWindow) => boolean;
   register: (window: BrowserWindow) => boolean;
   focus_entry: () => void;
-  chatPresentation?: (
+  chatPresentation: (
     sender: WebContents,
     session: NativeChatSession
   ) => boolean | undefined;
@@ -333,6 +338,7 @@ export function nativeChatDraftWindowStatus(
     throw new Error("native_chat_window_unavailable");
   draft.closing = false;
   if (status === "refused") {
+    handoff.afterReturn = undefined;
     draft.focusOrigin = false;
     publishWindowState(popup);
   } else {
@@ -343,12 +349,32 @@ export function nativeChatDraftWindowStatus(
   }
 }
 
-export function returnNativeChatToMainWindow(event: IpcMainInvokeEvent): void {
+export function returnNativeChatToMainWindow(
+  event: IpcMainInvokeEvent,
+  afterReturn?: () => void
+): void {
   const popup = requestWindow(event);
   const handoff = popup && byPopup.get(popup);
   const url = URL.parse(event.senderFrame?.url ?? "");
   if (!popup || !handoff?.current() || !url || !isNativeChatWindowUrl(url))
     throw new Error("native_chat_window_origin_unavailable");
+  returnPopup(handoff, afterReturn);
+}
+
+/** Use the same draft-preserving return path for a Main-owned click. */
+export function returnNativePopup(
+  origin: BrowserWindow,
+  afterReturn: () => void
+) {
+  const handoff = byOrigin.get(origin);
+  if (!handoff?.current()) return afterReturn();
+  returnPopup(handoff, afterReturn);
+}
+
+function returnPopup(handoff: ChatWindowHandoff, afterReturn?: () => void) {
+  const { popup } = handoff;
+  if (handoff.draft?.closing) return;
+  handoff.afterReturn = afterReturn;
   if (handoff.draft) {
     handoff.draft.focusOrigin = true;
     popup.close();
@@ -437,7 +463,7 @@ export async function openNativeChatWindow(
         !new URLSearchParams(
           new URL(existing.webContents.getURL()).hash.slice(1)
         ).has(CHAT_WINDOW_FILM_ENTRY) &&
-        navigation.chatPresentation?.(existing.webContents, intent.session) ===
+        navigation.chatPresentation(existing.webContents, intent.session) ===
           true;
       const popup = reused
         ? existing
@@ -466,14 +492,14 @@ export async function openNativeChatWindow(
             isDraft
               ? draftStatus === "ready"
               : !draftStatus &&
-                (!navigation.chatPresentation ||
-                  navigation.chatPresentation(contents, intent.session) ===
-                    true)
+                navigation.chatPresentation(contents, intent.session) === true
           )
             ready.resolve(true);
         };
         // Keep the old window alive until the new renderer presents the chat.
         preparingChatWindows.set(popup, {
+          origin,
+          current,
           confirm,
           extension: extension && {
             id: extension.id,
@@ -545,6 +571,12 @@ export async function openNativeChatWindow(
               }
             }
             publishWindowState(origin);
+            // Only a completed return can continue a pending navigation.
+            if (
+              popup.isDestroyed() &&
+              (!handoff.draft || handoff.draft.closeAllowed)
+            )
+              handoff.afterReturn?.();
           }
           if (!popup.isDestroyed() && navigation.admits(popup))
             publishWindowState(popup);
@@ -642,7 +674,7 @@ function attendSession(
     presented &&
     ((window: BrowserWindow) =>
       (question !== undefined || !ordinaryWorkspace(window)) &&
-      navigation.chatPresentation?.(window.webContents, presented.session) !==
+      navigation.chatPresentation(window.webContents, presented.session) !==
         undefined);
   focusNativeChat(
     workspaceId,
@@ -692,9 +724,12 @@ export function focusNativeChat(
       : resolveWorkspaceWindow(
           workspaceId,
           navigation,
-          (window) => canAttend(window) && ordinaryWorkspace(window)
+          (window) =>
+            canAttend(window) &&
+            (ordinaryWorkspace(window) ||
+              (!navigation.allowReopen && VideoChatHost.isChatVisible(window)))
         ));
-  if (!target && intent.side) return false;
+  if (!target && (intent.side || !navigation.allowReopen)) return false;
   // macOS can leave the app in the background after BrowserWindow.focus().
   app.focus({ steal: true });
   if (target) {
@@ -715,6 +750,15 @@ export function focusNativeChat(
       () => admitted() && current()
     );
     wakeFocus(target.webContents, workspaceId);
+    if (!intent.side) {
+      const sender = target.webContents;
+      navigation.focusGrida(
+        target,
+        intent.sessionId,
+        () =>
+          admitted() && current() && pendingFocus.get(sender)?.intent === intent
+      );
+    }
     return true;
   }
   const window = open_workspace_window({
@@ -727,74 +771,83 @@ export function focusNativeChat(
   return navigation.register(window);
 }
 
-/** Native attention is already attributed to a verified, current worker. */
-export async function notifyNativeChat(
+/** A host resolves its own grants and presentation. Delivery always goes
+ * through the same suppression, authorization and preview checks. */
+export async function notifyChat(
+  event: ChatLifecycle.Event,
+  target: {
+    title: string;
+    current(): boolean;
+    authorized(): boolean | Promise<boolean>;
+    background(scope: "workspace" | "chat"): boolean;
+    attend(): void;
+  }
+): Promise<void> {
+  const decision = agent_notifications.decide(event, target.title);
+  if (!decision || !Notification.isSupported()) return;
+  const eligible = () => target.current() && target.background(decision.scope);
+  if (!eligible()) return;
+  const access = target.authorized();
+  if (typeof access === "boolean") {
+    if (!access) return;
+  } else if (!(await access) || !eligible()) return;
+  let preview: ChatLifecycle.Preview | undefined;
+  if (decision.readPreview) {
+    preview = await decision.readPreview().catch(() => undefined);
+    if (!eligible()) return;
+  }
+  showNotification(decision.content(preview), target.attend);
+}
+
+export function notifyNativeChat(
   workspaceId: string,
   event: NativeChatLifecycle,
   navigation: AgentNotificationNavigation,
   current: () => boolean,
   profileId?: string
 ): Promise<void> {
-  if (event.kind === "automatic_compaction_settled") return;
-  const mayNotify = () =>
-    current() &&
-    navigation.can_open() &&
-    Notification.isSupported() &&
-    shouldNotifyInBackground(workspaceId, event, navigation);
-  if (!mayNotify()) return;
-  let preview: NativeChatCompletionPreview | undefined;
-  if (
-    event.kind === "settled" &&
-    event.status === "succeeded" &&
-    event.readPreview
-  ) {
-    preview = await event.readPreview().catch(() => undefined);
-    if (!mayNotify()) return;
-  }
-  const decision = agent_notifications.decideNative(event, preview);
-  if (decision)
-    showNotification(decision, () => {
-      if (current())
-        attendSession(event, workspaceId, navigation, current, profileId);
-    });
-}
-
-function shouldNotifyInBackground(
-  workspaceId: string,
-  event: NativeChatLifecycle,
-  navigation: AgentNotificationNavigation
-): boolean {
-  if (event.kind === "question_asked" || event.kind === "settled") {
-    const presentation = (window: BrowserWindow) =>
-      navigation.chatPresentation?.(window.webContents, event.session);
-    const sideQuestion = event.kind === "question_asked" && event.side;
-    if (
-      sideQuestion &&
-      !resolveWorkspaceWindow(
+  return notifyChat(event, {
+    title: FALLBACK_TITLE,
+    current: () => current() && navigation.can_open(),
+    authorized: navigation.can_open,
+    background: (scope) => {
+      if (scope === "workspace")
+        return !resolveWorkspaceWindow(
+          workspaceId,
+          navigation,
+          (w) => w.isFocused() && hasVisibleChat(w)
+        );
+      if (!("session" in event)) return false;
+      const presentation = (window: BrowserWindow) =>
+        navigation.chatPresentation(window.webContents, event.session);
+      const side = event.kind === "question_asked" && event.side;
+      if (
+        side &&
+        !resolveWorkspaceWindow(
+          workspaceId,
+          navigation,
+          (w) => presentation(w) !== undefined
+        )
+      )
+        return false;
+      return !resolveWorkspaceWindow(
         workspaceId,
         navigation,
-        (w) => presentation(w) !== undefined
-      )
-    )
-      return false;
-    return !resolveWorkspaceWindow(
-      workspaceId,
-      navigation,
-      (w) =>
-        w.isFocused() &&
-        (sideQuestion || hasVisibleChat(w)) &&
-        presentation(w) === true
-    );
-  }
-  return !resolveWorkspaceWindow(
-    workspaceId,
-    navigation,
-    (w) => w.isFocused() && hasVisibleChat(w)
-  );
+        (w) =>
+          w.isFocused() &&
+          (side || hasVisibleChat(w)) &&
+          presentation(w) === true
+      );
+    },
+    attend: () => {
+      if (current())
+        attendSession(event, workspaceId, navigation, current, profileId);
+    },
+  });
 }
 
 function showNotification(
-  decision: agent_notifications.Decision,
+  decision: agent_notifications.Content,
   attend: () => void
 ): void {
   const notification = new Notification({

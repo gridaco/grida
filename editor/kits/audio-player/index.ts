@@ -1,4 +1,4 @@
-export { AudioPlayer } from "./audio-player";
+export { AudioPlayer, AudioWaveformLoader } from "./audio-player";
 export type {
   AudioPlayerAction,
   AudioPlayerArtwork,

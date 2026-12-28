@@ -7,9 +7,10 @@ tags: [agent-chat, models, providers, settings, focus]
 status: untested
 severity: medium
 date: 2026-11-15
-updated: 2026-12-18
+updated: 2026-12-28
 automatable: false
 covered_by:
+  - editor/scaffolds/desktop/settings/agent-settings.browser.tsx
   - editor/scaffolds/desktop/workbench/native-chat-controls.test.tsx
   - editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx
   - editor/scaffolds/desktop/workbench/native-chat-subscription.browser.tsx
@@ -41,9 +42,10 @@ For an explicit current connection, the list opens with up to five of that
 connection's models, including the selected model. Show all models reveals
 the full catalogue grouped by provider and Default. The expanded list stays
 open until leaving or closing the picker.
-Manage models opens or focuses the native Desktop Settings window from the
-expanded list, like Cmd+Comma, leaving the chat in its original window. Older
-native builds without this action do not offer Manage models.
+The picker has one settings shortcut. With agent selection, Agent settings…
+opens Agents and its LLM Providers shortcut. On Grida-only builds, Manage
+models opens LLM Providers directly from the expanded list when the host
+supports it. Both paths reuse the same Desktop Settings window.
 Search always covers every connection, and clearing it restores the chosen
 list view. Without a known current connection, the full list appears.
 
@@ -87,11 +89,12 @@ list view. Without a known current connection, the full list appears.
     all models again. Confirm Gateway and the other configured connections
     remain listed; catalogue refresh must not depend on a default-model
     worker still running. Confirm the current selection and draft remain.
-16. With an unsent draft, open Show all models and select Manage models.
-    Confirm the picker closes and Desktop Settings opens in a separate window.
-    Confirm the chat and draft remain in their original window. Select Manage
-    models again and confirm the existing Settings window is focused rather
-    than duplicated. Compare with Cmd+Comma; it should focus that same window.
+16. With an unsent draft, choose Show all models. On a build with agent
+    selection, verify that only Agent settings… appears as a settings action.
+    Open it and choose LLM Providers below the agents. On a Grida-only build
+    with native Settings, use Manage models instead. Check that the picker
+    closes, the chat and draft stay in place, and opening Settings again
+    focuses the same window. Check that Cmd+Comma also focuses that window.
 17. With a controlled subscription fixture, keep a message queued and delay
     the current account response. Serve a newer Models V2 snapshot with a
     different Codex minor or major version and unchanged selector minima.

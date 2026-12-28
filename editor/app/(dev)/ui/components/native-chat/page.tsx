@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { DesktopImagePolicy } from "@/lib/desktop/image-policy";
-import { ReplyImageSourceProvider } from "@/kits/agent-chat/reply-images";
+import { ReplyImageSourceProvider } from "@/kits/agent-chat/reply-media";
 import { NativeChatPlayground } from "./playground";
 
 export const metadata: Metadata = {

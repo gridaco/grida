@@ -1,6 +1,5 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFromMarkdown } from "mdast-util-gfm";
-import { gfm } from "micromark-extension-gfm";
+import { MarkdownPreview } from "@/lib/agent-chat/markdown-preview";
 
 /** Bounded, visible transcript excerpts for an informational tab preview. */
 export namespace ChatTabPreview {
@@ -22,19 +21,6 @@ export namespace ChatTabPreview {
   }>;
 
   export const MAX_EXCERPT_LENGTH = 360;
-  const MAX_MARKDOWN_LENGTH = 16 * 1024;
-  const markdownOptions = {
-    extensions: [gfm()],
-    mdastExtensions: [gfmFromMarkdown()],
-  };
-
-  type MarkdownNode = Readonly<{
-    type: string;
-    value?: string;
-    alt?: string | null;
-    children?: readonly MarkdownNode[];
-  }>;
-
   /** The last visible message of each role, in transcript order. */
   export function latest(messages: readonly Message[]): readonly Excerpt[] {
     const excerpts: Excerpt[] = [];
@@ -55,59 +41,18 @@ export namespace ChatTabPreview {
 
   function plainText(markdown: string): string {
     // Parsing is bounded independently of how much transcript text was retained.
-    const source = markdown.slice(0, MAX_MARKDOWN_LENGTH);
-    let root: MarkdownNode;
+    const source = markdown.slice(0, MarkdownPreview.MAX_SOURCE_LENGTH);
+    let root: MarkdownPreview.MarkdownNode;
     try {
-      root = fromMarkdown(source, markdownOptions);
+      root = fromMarkdown(source, MarkdownPreview.options);
     } catch {
       // Pathological nesting must not take down the tab's informational preview.
       return compact(source, markdown.length > source.length);
     }
-    const pending: (MarkdownNode | string)[] = [root];
-    const fragments: string[] = [];
-    while (pending.length) {
-      const node = pending.pop()!;
-      if (typeof node === "string") {
-        fragments.push(node);
-        continue;
-      }
-      switch (node.type) {
-        case "text":
-        case "inlineCode":
-        case "code":
-        // HTML source remains literal text; the preview never interprets it.
-        case "html":
-          fragments.push(node.value ?? "");
-          break;
-        case "image":
-        case "imageReference":
-          fragments.push(node.alt ?? "");
-          break;
-        case "break":
-          fragments.push(" ");
-          break;
-        case "definition":
-          break;
-        default: {
-          const children = node.children ?? [];
-          const inline = [
-            "paragraph",
-            "heading",
-            "emphasis",
-            "strong",
-            "delete",
-            "link",
-            "linkReference",
-            "tableCell",
-          ].includes(node.type);
-          for (let index = children.length - 1; index >= 0; index--) {
-            pending.push(children[index]);
-            if (index > 0 && !inline) pending.push(" ");
-          }
-        }
-      }
-    }
-    return compact(fragments.join(""), markdown.length > source.length);
+    return compact(
+      MarkdownPreview.text(root, "tab"),
+      markdown.length > source.length
+    );
   }
 
   function compact(text: string, truncated = false): string {

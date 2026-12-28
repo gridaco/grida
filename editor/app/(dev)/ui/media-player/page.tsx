@@ -3,6 +3,7 @@
 import { MediaObject } from "@/components/mediaviewer";
 import { ContentAudio } from "@/components/mediaviewer/pip-audio-content";
 import { Card } from "@app/ui/components/card";
+import { VideoPlayer } from "@/kits/video-player";
 import React from "react";
 
 export default function MediaPlayerDevPage() {
@@ -48,13 +49,11 @@ function PipPlayerContent({
 
   if (contentType?.startsWith("video/")) {
     return (
-      <video
-        src={mediaSrc?.src}
-        controls
-        className="max-w-full max-h-full aspect-video"
-      >
-        Your browser does not support the video tag.
-      </video>
+      <VideoPlayer
+        src={mediaSrc.src}
+        label={mediaSrc.title || "Video"}
+        className="h-full"
+      />
     );
   }
 

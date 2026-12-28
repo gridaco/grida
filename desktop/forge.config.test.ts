@@ -53,6 +53,8 @@ const manifest = JSON.parse(
 
 describe("Desktop package file filter", () => {
   it("excludes development native resources from the application archive", () => {
+    expect(ignore("/.acp-dev/home/chat-preload.js")).toBe(true);
+    expect(ignore("/.acp-dev/home/adapters/claude.mjs")).toBe(true);
     expect(ignore("/.native-resources")).toBe(true);
     expect(ignore("/.native-resources/native-agent/grida-agent")).toBe(true);
     expect(
@@ -518,6 +520,23 @@ describe("Desktop native agent package", () => {
       }
     }
   );
+});
+
+it("rejects packaging a development Home launch", async () => {
+  vi.stubEnv("GRIDA_DESKTOP_LOCAL_AGENTS", "1");
+  vi.resetModules();
+  try {
+    const { default: home } = await import("./forge.config");
+    const prePackage = home.hooks?.prePackage;
+    if (typeof prePackage !== "function")
+      throw new Error("Missing Desktop packaging guard");
+    await expect(
+      prePackage(home as ResolvedForgeConfig, "darwin", "arm64")
+    ).rejects.toThrow("GRIDA_DESKTOP_LOCAL_AGENTS");
+  } finally {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  }
 });
 
 it("keeps native wheel loading scoped to the bundled interpreter", async () => {

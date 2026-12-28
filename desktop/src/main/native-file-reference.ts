@@ -9,7 +9,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { containsPath, ProtectedRoots } from "@grida/daemon/server";
 import type { NativeChatAttachmentPreview } from "@grida/desktop-bridge";
 
@@ -190,16 +190,50 @@ export namespace NativeFileReference {
     };
   }
 
-  /** The preview a replayed reference link carries, when it is well formed. */
-  export function replayedPreview(
-    meta: unknown
-  ): NativeChatAttachmentPreview | undefined {
+  function replayedDetails(meta: unknown): Record<string, unknown> | undefined {
     if (!meta || typeof meta !== "object" || Array.isArray(meta))
       return undefined;
     const details = (meta as Record<string, unknown>)[DETAILS];
     if (!details || typeof details !== "object" || Array.isArray(details))
       return undefined;
-    return preview((details as Record<string, unknown>).preview);
+    return details as Record<string, unknown>;
+  }
+
+  /** The preview a replayed reference link carries, when it is well formed. */
+  export function replayedPreview(
+    meta: unknown
+  ): NativeChatAttachmentPreview | undefined {
+    return preview(replayedDetails(meta)?.preview);
+  }
+
+  /** Project audio and video can use the workspace media viewer. Only expose the
+   * recorded relative path when it still names the exact reference URI.
+   * The viewer independently checks live registration and containment. */
+  export function replayedMediaPath(
+    cwd: string,
+    name: string,
+    uri: unknown,
+    meta: unknown
+  ): string | undefined {
+    const relative = replayedDetails(meta)?.workspacePath;
+    if (
+      typeof relative !== "string" ||
+      Buffer.byteLength(relative) > MAX_PATH_BYTES ||
+      /[\\\p{Cc}]/u.test(relative) ||
+      relative
+        .split("/")
+        .some((part) => !part || part === "." || part === "..") ||
+      path.basename(relative) !== name ||
+      typeof uri !== "string" ||
+      !uri.startsWith("file:///") ||
+      /[?#]/.test(uri)
+    )
+      return;
+    try {
+      if (path.join(cwd, relative) === fileURLToPath(uri)) return relative;
+    } catch {
+      // Invalid URL. Keep the existing attachment card.
+    }
   }
 
   function within(value: unknown, min: number, max: number): value is number {

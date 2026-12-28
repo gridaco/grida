@@ -10,6 +10,17 @@ the document captured at Send to the caller so a late acknowledgment can
 retire that draft while a newer one stays editable. The binding, submission,
 and attachment recovery tests run headlessly.
 
+Hosts that retain the authored prompt as Markdown can bind `ComposerContent`
+through `prompt` and `onPromptChange`. Restoring a draft preserves inline file
+references and does not report a new edit. Only the host clears a submitted
+prompt. If dictation appends text and the host submits it in the same update,
+the editor follows the final host value even when the prompt starts and ends
+empty.
+
+With prompt history enabled, Up and Down browse recent prompts until the user
+edits the text or moves the caret. Down past the latest prompt returns to the
+original draft.
+
 ## Install Surface
 
 Import from the kit entrypoint:
@@ -161,11 +172,12 @@ Use the provider/controller for behavior:
 - `dismissTrigger()`
 
 `ComposerProvider` accepts an optional synchronous
-`onCommandSelect?: (command: ComposerCommand) => boolean`. It runs once when a
+`onCommandSelect?: (command: ComposerCommand) => boolean | "retain"`. It runs once when a
 command is explicitly selected through the keyboard or menu, never when a prefix
 is merely typed. Return `true` to handle that command as a host action: the kit
 removes only the typed slash trigger, closes its menu, and retains editor focus.
 Other draft text, formatting, references, attachments, and context remain intact.
+Return `"retain"` to dismiss the menu and keep the trigger text while waiting for confirmation.
 Return `false`, or omit the callback, to insert the usual command chip. Mentions
 do not invoke this callback. The callback receives only catalog command data;
 its implementation and result never become message parts.

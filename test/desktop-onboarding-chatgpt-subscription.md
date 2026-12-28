@@ -7,9 +7,10 @@ tags: [chatgpt, oauth, artwork, first-run, workspace]
 status: untested
 severity: high
 date: 2026-07-28
-updated: 2026-11-15
+updated: 2026-12-28
 automatable: false
 covered_by:
+  - editor/scaffolds/desktop/settings/agent-settings.browser.tsx
   - desktop/src/main/desktop-entry-window.test.ts
   - desktop/src/main/protocol-router.test.ts
   - desktop/src/window.test.ts
@@ -65,6 +66,14 @@ and funding. Subscription choices and saved chats stay with their exact
 subscription connection: sign-out withdraws that connection, and reconnecting
 requires choosing it for a new chat. Connecting another account must never
 resume a chat using the earlier account's authority.
+
+## Local agent development preview
+
+On first run with Claude or Codex installed, check that Welcome offers
+Grida and the installed agents. Choose a local agent and continue. Verify
+that workspace selection appears immediately, then check the saved choice
+in **Settings → Agents**. Repeat with Grida and confirm the normal ChatGPT
+step below. With no local agents installed, Welcome omits the choice.
 
 ## Steps
 

@@ -2,6 +2,8 @@ import { expect, it, vi } from "vitest";
 import type { WorkspaceFsEntry } from "@grida/desktop-bridge";
 import { WorkspaceViewState } from "@/lib/desktop/workspace-view-state";
 import { WorkspaceChatWorkbench } from "./workspace-chat-workbench";
+import type { AcpHandoff, AcpIndex } from "@/lib/agent-chat/acp-contract";
+import { handoffChat, localWorkbenchId } from "./chat-workbench-handoff";
 
 const current = () => true;
 const chat = (id: string) => ({ kind: "chat" as const, id });
@@ -137,4 +139,114 @@ it("opens the latest routed file when an earlier path is still being validated",
       active: "/plan.svg",
     })
   );
+});
+
+const index = (grida: boolean, chatId = "same-id"): AcpIndex => ({
+  grida,
+  chatId,
+  agent: "claude",
+  agents: [],
+  chats: [],
+});
+
+it("assigns files to the visible saved chat before a model connects, even for equal IDs", async () => {
+  const { create } = fixture();
+  const w = create();
+  const local = chat(localWorkbenchId("same-id"));
+  await w.activateWorkbench(local, current);
+  await w.open("/brief.md", current);
+  const native = { agent: "grida", id: "same-id", from: "same-id" } as const;
+  const commit = vi.fn<(request: AcpHandoff) => Promise<AcpIndex>>(async () =>
+    index(true)
+  );
+  await handoffChat(w, native, commit, current);
+  expect(commit).toHaveBeenCalledWith({ type: "grida", chatId: "same-id" });
+  expect(w.readEditorSurfaces().open).toEqual([]);
+  await w.open("/plan.svg", current);
+  // An offline provider can fall back to the project, then attach much later.
+  await w.openProjectView();
+  const original = w.read().session;
+  await w.activateWorkbench(chat("same-id"), current);
+  expect(w.read().session).toBe(original);
+  expect(w.readEditorSurfaces().open).toEqual(["/plan.svg"]);
+
+  await handoffChat(
+    w,
+    { ...native, agent: "claude" },
+    async () => index(false),
+    current
+  );
+  await w.activateWorkbench(local, current);
+  expect(w.readEditorSurfaces().open).toEqual(["/brief.md"]);
+  await handoffChat(w, native, commit, current);
+  await vi.waitFor(() => expect(w.read().ready).toBe(true));
+  expect(w.readEditorSurfaces().open).toEqual(["/plan.svg"]);
+  w.forgetWorkbench(local.id);
+  const restarted = create();
+  await restarted.activateWorkbench(chat("same-id"), current);
+  expect(restarted.readEditorSurfaces().open).toEqual(["/plan.svg"]);
+  await restarted.activateWorkbench(local, current);
+  expect(restarted.readEditorSurfaces().open).toEqual([]);
+});
+
+it("keeps files opened in a new composer through draft assignment and first send", async () => {
+  const w = fixture().create();
+  await w.activateWorkbench(chat(localWorkbenchId("previous")), current);
+  await w.open("/brief.md", current);
+  await handoffChat(
+    w,
+    { agent: "grida", id: null, from: "previous" },
+    async () => index(true),
+    current
+  );
+  const fresh = w.read().session;
+  expect(w.readEditorSurfaces().open).toEqual([]);
+  await w.open("/slides.svg", current);
+  await w.activateWorkbench({ kind: "draft", id: "new-draft" }, current);
+  w.promoteWorkbench("new-draft", "new-session");
+  expect(w.read().session).toBe(fresh);
+  expect(w.readEditorSurfaces().open).toEqual(["/slides.svg"]);
+
+  await handoffChat(
+    w,
+    { agent: "claude", id: null, from: "previous" },
+    async () => index(false, "created"),
+    current
+  );
+  const assigned = w.read().session;
+  await w.activateWorkbench(chat(localWorkbenchId("created")), current);
+  expect(w.read().session).toBe(assigned);
+  expect(w.readEditorSurfaces().open).toEqual([]);
+  await w.activateWorkbench(chat("new-session"), current);
+  expect(w.readEditorSurfaces().open).toEqual(["/slides.svg"]);
+});
+
+it("leaves the group untouched for vetoed, refused and superseded transfers", async () => {
+  const w = fixture().create();
+  await w.activateWorkbench(chat("one"), current);
+  const previous = w.read().session;
+  const dest = { agent: "claude", id: "one", from: "prev" } as const;
+  const cancel = vi.spyOn(w, "cancelWorkbenchChange");
+  const prepare = vi
+    .spyOn(w, "beforeWorkbenchChange")
+    .mockReturnValueOnce(false);
+  const commit = vi.fn<(request: AcpHandoff) => Promise<AcpIndex>>(async () =>
+    index(false)
+  );
+  expect(await handoffChat(w, dest, commit, current)).toBeUndefined();
+  expect(prepare).toHaveBeenCalledWith(current, chat(localWorkbenchId("one")));
+  expect(commit).not.toHaveBeenCalled();
+
+  commit.mockRejectedValueOnce(new Error("Closed"));
+  await expect(handoffChat(w, dest, commit, current)).rejects.toThrow("Closed");
+  expect(cancel).toHaveBeenCalledOnce();
+
+  let live = true;
+  commit.mockImplementationOnce(async () => {
+    live = false;
+    return index(false);
+  });
+  expect(await handoffChat(w, dest, commit, () => live)).toBeUndefined();
+  expect(w.read().session).toBe(previous);
+  expect(cancel).toHaveBeenCalledOnce();
 });

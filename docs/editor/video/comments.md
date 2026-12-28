@@ -23,8 +23,20 @@ picture and “move this earlier” can refer to a clip.
    target appears as a chip on the sent message.
 
 To move an open draft, right-click the new target or click it with **Comment**
-active. Grida carries your note to the new target. Press **Esc** to cancel a
-draft or **V** to return to **Select**.
+active. Grida carries your note to the new target. When you're not recording,
+press **Esc** to cancel a draft or **V** to return to **Select**.
+
+## Dictate a note
+
+After you [set up Voice](../../agent/desktop-settings.md#voice-dictation),
+choose **Dictate** and speak. While recording, you can do either of the following.
+
+- Choose **Stop dictation** or press **Esc** to review and edit the transcript.
+- Choose **Send to Chat** or press **Enter** to stop and send in one step.
+  Grida adds the transcript to any text you typed before sending the comment.
+
+If Grida recognizes no speech or you switch chats before transcription finishes,
+the draft stays open for review.
 
 ## What the agent receives
 
@@ -42,9 +54,18 @@ draft or **V** to return to **Select**.
 
 Comments go to the current project chat, including when that chat is
 [open in its own window](../../agent/history.md#open-a-chat-in-its-own-window).
-Review the edit in the timeline or preview and send another comment when you
-have a follow-up.
+You can send another comment while the agent works. By default, the comment
+[waits above the chat composer](../../agent/controls.md#queue-work-for-later)
+with its original target. Moving the playhead won’t change the frame you sent.
+Any draft in the chat composer stays in place.
 
-If Grida can’t confirm the send, a notice appears above the editor. Choose
-**Retry** when the original chat is available, or **Dismiss** to clear the
-notice. A retry goes to the original chat.
+In Claude and Codex chats, choosing **Steer** under **Settings →
+Personalization → Follow-up behavior** lets the agent use your comment
+[during the current turn](../../agent/controls.md#steer-the-current-turn).
+If steering is unavailable, the comment waits in the queue.
+
+If the first comment is still sending, the second comment box stays open.
+Press **Enter** again once the first comment reaches Chat. If Grida can’t
+confirm a send, a notice above the editor shows the target and your note.
+Choose **Retry** to send the same comment to the original chat, or
+**Dismiss** to clear the notice.

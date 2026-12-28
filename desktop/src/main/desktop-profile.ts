@@ -5,6 +5,7 @@ import path from "node:path";
 import type { App } from "electron";
 import { home } from "@grida/home";
 import type { DeepLinkScheme } from "../deep-link";
+import { nativeChatLaunch } from "./native-chat-launch.mjs";
 
 export type DesktopProfile = Readonly<
   DesktopProfile.Launch & {
@@ -44,7 +45,7 @@ export namespace DesktopProfile {
     agentDisabled: boolean;
   }>;
 
-  export type NativeChat = "ordinary" | "preview" | "disabled";
+  export type NativeChat = ReturnType<typeof nativeChatLaunch>["nativeChat"];
 
   type LaunchInput = Readonly<{
     platform: NodeJS.Platform;
@@ -75,22 +76,8 @@ export namespace DesktopProfile {
       appName: isPackaged ? "Grida" : developmentName(isInsiders),
       editorBaseUrl: local ? "http://localhost:3000" : "https://grida.co",
       deepLinkScheme: local ? "grida-dev" : "grida",
-      nativeChat: nativeChat(isInsiders, input),
-      agentDisabled: input.argv.includes("--disable-agent"),
+      ...nativeChatLaunch(input, input.defaultApp === true || isInsiders),
     });
-  }
-
-  function nativeChat(
-    insiders: boolean,
-    { argv, platform, defaultApp }: LaunchInput
-  ): NativeChat {
-    if (argv.includes("--disable-agent")) return "disabled";
-    if (argv.includes("--native-chat"))
-      return defaultApp === true || insiders ? "preview" : "disabled";
-    return (platform === "darwin" || platform === "linux") &&
-      !argv.some((arg) => arg.startsWith("--native-chat-"))
-      ? "ordinary"
-      : "disabled";
   }
 
   /** Apply the choice before Electron initializes its session and instance lock. */

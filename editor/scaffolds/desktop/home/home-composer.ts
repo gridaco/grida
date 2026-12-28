@@ -1073,6 +1073,9 @@ export class HomeComposer {
               : attachments.length > 1
                 ? "Inspect the attachments."
                 : "Inspect the attached file."));
+        // A real first message chooses Grida over any previously open local
+        // chat. Entering an empty workspace leaves its selection alone.
+        if (host.preferGrida) await host.preferGrida(workspace.id);
         const prepared =
           accessRequest && (await this.startApprovedChat(accessRequest));
         if (
@@ -1239,6 +1242,7 @@ export namespace HomeComposer {
   }>;
   export type Host = Readonly<{
     defaultWorkspace(): Promise<Workspace | null>;
+    preferGrida?(workspaceId: string): Promise<void>;
     stash(workspaceId: string, message: WelcomeMessage): boolean;
     open(workspace: Workspace): void;
   }>;

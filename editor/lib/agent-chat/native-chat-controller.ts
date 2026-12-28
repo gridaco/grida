@@ -510,7 +510,7 @@ type Scope = {
     review?: { reviewId: string; confirmed: boolean };
   };
   selection?: NativeChatSelectionState;
-  selectionReady?: Promise<void>;
+  selectionReady?: Promise<boolean>;
   selectionChange?: Promise<void>;
   subscriptionRecovering?: true;
   subscriptionAttachmentRetired?: true;
@@ -518,7 +518,7 @@ type Scope = {
   /** A receipt can arrive before the first nonempty native observation. */
   acceptedUserInput?: true;
   /** The document the person could edit before the host confirmed this draft. */
-  startupComposer?: { key: string; original: unknown };
+  startupComposer?: { key: string; original: unknown; isDraft: boolean };
   /** Preserved only when the same send activates a different worker route. */
   submission?: object;
   effortRead?: Promise<void>;
@@ -635,6 +635,8 @@ type Scope = {
     revision: number;
     delivery?: Promise<void>;
   };
+  /** A window handoff can restore an unsent draft before any model is ready. */
+  draftOnly?: true;
   draftReady?: Promise<void>;
   draftRestored?: true;
   pendingRestoreFailed?: true;
@@ -1075,6 +1077,45 @@ export class NativeChatController {
     return this.scope?.attachment?.attachmentId;
   }
 
+  get canOpenWindowDraft(): boolean {
+    if (!this.drafts || !this.remembersSelection || this.view.selected)
+      return false;
+    const scope = this.scope;
+    if (!scope) return !!this.startupComposer?.isDraft;
+    return (
+      !!this.windowDraftId ||
+      (scope.requested === null &&
+        !scope.startsWithMessage &&
+        !scope.pendingRestoreFailed &&
+        (this.view.loading || !!scope.draftOnly || !!scope.draftReady))
+    );
+  }
+
+  /** Admit the draft in Main and restore its composer, without starting a turn. */
+  async prepareWindowDraft(): Promise<string> {
+    if (!this.canOpenWindowDraft)
+      throw new Error("native_chat_window_unavailable");
+    let scope = this.scope;
+    if (!scope || (scope.draftOnly && !scope.selection && !this.view.loading)) {
+      const saved = this.restore();
+      this.recents = saved.sessions;
+      this.profileId = this.view.profiles?.active ?? saved.profileId;
+      scope = await this.bind(null, {
+        draftOnly: true,
+        preferredDraftId: this.initialWindowDraftId ?? saved.draftId,
+      });
+    }
+    if (scope && !scope.draftRestored) {
+      if (!(await scope.selectionReady) || !this.owns(scope))
+        throw new Error("native_chat_window_unavailable");
+      await scope.draftReady;
+    }
+    const id = this.windowDraftId;
+    if (!id || !scope || !this.owns(scope))
+      throw new Error("native_chat_window_unavailable");
+    return id;
+  }
+
   get windowDraftId(): string | undefined {
     return this.scope?.draftRestored &&
       !this.scope.pendingRestoreFailed &&
@@ -1147,7 +1188,10 @@ export class NativeChatController {
   }
 
   /** Restore this handoff, including a promotion interrupted by window loss. */
-  async resumeWindowDraft(originDraftId: string): Promise<void> {
+  async resumeWindowDraft(
+    originDraftId: string,
+    draftOnly = false
+  ): Promise<void> {
     const { drafts, memory } = this;
     if (!drafts || !memory) return;
     const handoff = new NativeChatDraftHandoff(
@@ -1175,6 +1219,7 @@ export class NativeChatController {
       this.editorSurfaces?.promoteWorkbench?.(originDraftId, sessionId);
     let missing = false;
     await this.bind(sessionId ?? null, {
+      draftOnly: !sessionId && draftOnly,
       reattach: handoff.target.kind !== "fresh",
       preferredDraftId:
         handoff.target.kind === "draft" ? originDraftId : undefined,
@@ -1260,6 +1305,7 @@ export class NativeChatController {
   }
 
   private drafts?: { store: ComposerDrafts; workspace: string };
+  private preferDraft = false;
   private windowDraft?: { handoff: NativeChatDraftHandoff; applied: boolean };
   private startupComposer?: Scope["startupComposer"];
   private returnedComposer?: { key: string; bindingRevision: symbol };
@@ -1272,6 +1318,8 @@ export class NativeChatController {
     store: ComposerDrafts,
     workspace: string,
     opening?: {
+      /** An explicit new chat may reuse the open draft but never an old conversation. */
+      preferDraft?: boolean;
       sessionId: string | null;
       home?: NativeChatInitialComposer;
       windowDraft?: {
@@ -1282,6 +1330,7 @@ export class NativeChatController {
     }
   ): void {
     this.drafts = { store, workspace };
+    this.preferDraft = opening?.preferDraft === true;
     if (opening?.windowDraft && this.memory) {
       const draft = opening.windowDraft;
       this.windowDraft = {
@@ -1302,13 +1351,18 @@ export class NativeChatController {
       const newChat = opening.home?.requestId
         ? `draft/${opening.home.requestId}`
         : "new";
+      const session = opening.sessionId ?? this.recoveredWindowSession(saved);
       const target =
-        opening.sessionId ??
-        this.recoveredWindowSession(saved) ??
+        session ??
         (initialDraft ? `draft/${initialDraft}` : undefined) ??
         (opening.home ? newChat : (remembered ?? "new"));
       const key = this.draftKeyFor(target)!;
-      this.startupComposer = { key, original: store.read(key) };
+      this.startupComposer = {
+        key,
+        original: store.read(key),
+        isDraft:
+          !session && !opening.home && (!!initialDraft || !saved.selected),
+      };
     }
   }
 
@@ -1994,9 +2048,18 @@ export class NativeChatController {
     );
     const workbench = { origin: kind };
     if (this.remembersSelection) {
-      this.restoredDraftId = initialDraftId ?? saved.draftId;
       void this.listChats();
-      const opening = this.bind(target, workbench);
+      // Startup can finish while Main is admitting the draft for pop-out.
+      // Keep that binding and its checkpoint alive as the model comes online.
+      const opening =
+        !target && this.scope?.draftOnly
+          ? this.connectDraft(this.scope)
+          : this.bind(target, {
+              ...workbench,
+              preferredDraftId: target
+                ? undefined
+                : (initialDraftId ?? saved.draftId),
+            });
       if (recovered)
         void opening.then((scope) => {
           if (scope)
@@ -2543,6 +2606,7 @@ export class NativeChatController {
   /** Begin listing this workspace's chats and connections. */
   private beginConnection() {
     const saved = this.restore();
+    this.preferDraft = false;
     this.chatStart = undefined;
     this.pendingFocus = undefined;
     this.catalogConnection = {};
@@ -2824,7 +2888,7 @@ export class NativeChatController {
 
   /** Inspect connection choices without starting the default provider or opening history. */
   connectForSelection(): void {
-    if (this.scope || this.catalogConnection) return;
+    if ((this.scope && !this.scope.draftOnly) || this.catalogConnection) return;
     this.catalogConnection = {};
     this.update({
       profiles: null,
@@ -2842,7 +2906,7 @@ export class NativeChatController {
   ): Promise<boolean> {
     const connection = this.catalogConnection;
     if (
-      this.scope ||
+      (this.scope && !this.scope.draftOnly) ||
       !connection ||
       !this.bridge.selectProfile ||
       this.view.profileBusy
@@ -3021,6 +3085,11 @@ export class NativeChatController {
       target.kind === "chat" ? { sessionId: target.id } : { draftId: target.id }
     );
     if (!state || !this.owns(scope)) return;
+    if (scope.draftOnly) {
+      scope.selection = state;
+      this.save();
+      return;
+    }
     this.presentSelection(scope, state);
     this.save();
 
@@ -3306,7 +3375,7 @@ export class NativeChatController {
       observation: null,
       replay: true,
       selection: previous.selection,
-      selectionReady: Promise.resolve(),
+      selectionReady: Promise.resolve(true),
       subscriptionRecovering: previous.subscriptionRecovering,
       subscriptionAttachmentRetired: previous.subscriptionAttachmentRetired,
       workbench: previous.workbench,
@@ -3577,6 +3646,7 @@ export class NativeChatController {
       manualApproval,
       initialWorkbenchPath,
       origin,
+      draftOnly,
       skipWorkbenchGuard = false,
       preferredDraftId,
       onMissing,
@@ -3585,6 +3655,7 @@ export class NativeChatController {
       prepared?: { profileId: string | null };
       manualApproval?: true;
       skipWorkbenchGuard?: boolean;
+      draftOnly?: boolean;
       preferredDraftId?: string;
       onMissing?(): void;
     } & WorkbenchStart = {}
@@ -3655,6 +3726,7 @@ export class NativeChatController {
       observation: null,
       replay: true,
       restoringRevision: retainedRevision?.attempt,
+      ...(draftOnly && { draftOnly: true as const }),
       manualApproval,
       startupComposer:
         this.startupComposer ??
@@ -3705,7 +3777,6 @@ export class NativeChatController {
     const selectionRead = this.remembersSelection
       ? this.restoreSelection(scope, target)
       : undefined;
-    scope.selectionReady = selectionRead;
     const selection = selectionRead?.then(
       () => true,
       (error: unknown) => {
@@ -3725,6 +3796,9 @@ export class NativeChatController {
         return false;
       }
     );
+    // Share the same admission result with any action requested while opening.
+    // The binding starts draft restoration before a waiting action resumes.
+    scope.selectionReady = selection;
     if (selection && !browsing && (!(await selection) || !this.owns(scope))) {
       attachmentReady.resolve();
       const current = this.owns(scope);
@@ -3733,20 +3807,18 @@ export class NativeChatController {
       await savedDraft;
       return current ? scope : undefined;
     }
+    if (draftOnly) {
+      await this.restoreDraft(scope);
+      if (this.owns(scope)) this.update({ loading: false });
+      return scope;
+    }
+    if (sessionId === null && !this.fixed) return this.connectDraft(scope);
     if (!prepared) {
       if (browsing && selection) {
         void selection.then((ready) => {
           if (ready && this.owns(scope)) void this.readEffortCapability(scope);
         });
       } else void this.readEffortCapability(scope);
-    }
-    if (sessionId === null && !this.fixed) {
-      const inputs = this.readInputCapabilities(scope);
-      const draft = this.restoreDraft(scope, inputs);
-      this.update({ loading: false });
-      await Promise.all([inputs, draft]);
-      if (this.owns(scope)) this.save();
-      return scope;
     }
     try {
       if (prepared) {
@@ -3831,6 +3903,26 @@ export class NativeChatController {
       attachmentReady.resolve();
       await savedDraft;
     }
+    return scope;
+  }
+
+  private async connectDraft(scope: Scope): Promise<Scope | undefined> {
+    if (scope.draftOnly) {
+      if (
+        !(await scope.selectionReady) ||
+        !this.owns(scope) ||
+        !scope.selection
+      )
+        return;
+      scope.draftOnly = undefined;
+      this.presentSelection(scope, scope.selection);
+    }
+    void this.readEffortCapability(scope);
+    const inputs = this.readInputCapabilities(scope);
+    const draft = this.restoreDraft(scope, inputs);
+    this.update({ loading: false });
+    await Promise.all([inputs, draft]);
+    if (this.owns(scope)) this.save();
     return scope;
   }
 
@@ -3941,6 +4033,7 @@ export class NativeChatController {
     const batch = input ? input.attachments : this.scope?.attachmentBatch;
     return (
       !!this.scope &&
+      !this.scope.draftOnly &&
       !this.scope.preparedStart &&
       (!this.view.catalogEntry?.archived || !!pending) &&
       !this.scope.workbenchOpening &&
@@ -4154,7 +4247,7 @@ export class NativeChatController {
       const mimeType =
         resource.kind === "directory"
           ? DIRECTORY_MIME_TYPE
-          : file.type || undefined;
+          : video_attachment.mediaType(file);
       const preview =
         resource.kind === "file"
           ? video_attachment.isVideo(file)
@@ -13033,10 +13126,13 @@ export class NativeChatController {
   }
 
   private restore() {
-    return NativeChatController.readMemory(
+    const saved = NativeChatController.readMemory(
       this.memory,
       this.selectionMemoryKey()
     );
+    return this.preferDraft && saved.selected
+      ? { ...saved, selected: null, draftId: undefined }
+      : saved;
   }
 
   private static readMemory(

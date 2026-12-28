@@ -18,7 +18,9 @@ import { SettingsGroup, SettingsSection } from "./settings-layout";
 export function PersonalizationSettings({
   api,
   legacyPredictions,
+  followUpOnly = false,
 }: {
+  followUpOnly?: boolean;
   api?: DesktopBridge["personalization"];
   legacyPredictions?: DesktopBridge["composerPredictions"];
 }) {
@@ -37,7 +39,11 @@ export function PersonalizationSettings({
       className="@container"
     >
       {controller ? (
-        <PreferenceRows controller={controller} legacy={!api} />
+        <PreferenceRows
+          controller={controller}
+          legacy={!api}
+          followUpOnly={followUpOnly}
+        />
       ) : (
         <p className="text-sm text-muted-foreground">
           Update Desktop to configure your chat preferences.
@@ -50,7 +56,9 @@ export function PersonalizationSettings({
 function PreferenceRows({
   controller,
   legacy,
+  followUpOnly,
 }: {
+  followUpOnly: boolean;
   controller: SettingsPersonalization;
   legacy: boolean;
 }) {
@@ -104,22 +112,24 @@ function PreferenceRows({
             </NativeSelect>
           </PreferenceRow>
         )}
-        <PreferenceRow
-          id="suggested-prompts"
-          label="Suggested prompts"
-          description="Suggest a follow-up after a reply. Suggestions use an extra model request and may count toward your provider’s usage limits."
-        >
-          <Switch
+        {!followUpOnly && (
+          <PreferenceRow
             id="suggested-prompts"
-            aria-describedby="suggested-prompts-description"
-            disabled={disabled}
-            checked={preference?.suggestedPrompts ?? false}
-            onCheckedChange={(suggestedPrompts) =>
-              void controller.set({ suggestedPrompts })
-            }
-          />
-        </PreferenceRow>
-        {!legacy && (
+            label="Suggested prompts"
+            description="Suggest a follow-up after a reply. Suggestions use an extra model request and may count toward your provider’s usage limits."
+          >
+            <Switch
+              id="suggested-prompts"
+              aria-describedby="suggested-prompts-description"
+              disabled={disabled}
+              checked={preference?.suggestedPrompts ?? false}
+              onCheckedChange={(suggestedPrompts) =>
+                void controller.set({ suggestedPrompts })
+              }
+            />
+          </PreferenceRow>
+        )}
+        {!legacy && !followUpOnly && (
           <PreferenceRow
             id="web-search"
             label="Web search"

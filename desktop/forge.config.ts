@@ -33,6 +33,9 @@ if (IS_INSIDERS) {
 // .env
 dotenv.config();
 
+// The development launcher enables the bridge on supported hosts.
+const localAgents = process.env.GRIDA_DESKTOP_LOCAL_AGENTS === "1";
+
 // variable build config
 const productName = IS_INSIDERS ? "Grida Insiders" : "Grida";
 const appBundleId = IS_INSIDERS ? "co.grida.insiders" : "co.grida.desktop";
@@ -237,6 +240,10 @@ const config: ForgeConfig = {
   },
   hooks: {
     prePackage: async () => {
+      if (localAgents)
+        throw new Error(
+          "Local agents are development-only. Unset GRIDA_DESKTOP_LOCAL_AGENTS before packaging."
+        );
       packageVerified = false;
       nativeArtifactRoot();
       includeRuntimePackage = undefined;
@@ -378,12 +385,12 @@ const config: ForgeConfig = {
       // If you are familiar with Vite configuration, it will look really familiar.
       build: [
         {
-          entry: "src/main.ts",
+          entry: localAgents ? "scripts/home/main.ts" : "src/main.ts",
           config: "vite.main.config.ts",
           target: "main",
         },
         {
-          entry: "src/preload.ts",
+          entry: localAgents ? "scripts/home/preload.ts" : "src/preload.ts",
           config: "vite.preload.config.ts",
           target: "preload",
         },

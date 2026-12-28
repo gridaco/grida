@@ -31,8 +31,12 @@ search palette for the current page, or choose **Older chats** to browse more. C
 at the top of the list to open a blank draft. The chat is created when you
 send its first message. Each chat keeps its own draft when you switch, even
 while a send is being confirmed.
-Desktop also restores each chat's open tabs and their order. Unsaved document
-edits stay in the workspace window when you switch chats. Browser tabs reopen
+Desktop also restores each chat's open tabs and their order. In the development
+app, switching agents restores the destination's tabs even while the model
+connection is starting. Files opened during that time stay with the chat.
+If Grida history is temporarily unavailable in a local chat, the list
+retries once automatically. You can still browse the local entries.
+Unsaved document edits stay in the workspace window when you switch chats. Browser tabs reopen
 at their saved addresses, and a site can ask you to stay before leaving.
 You can read the transcript while Desktop loads any pending questions or
 permissions. Review them before continuing. [Guide and interrupt work](./controls.md)
@@ -78,8 +82,8 @@ they load above as you go, without moving what you are reading. Reading
 earlier messages leaves ongoing work running, and new replies arrive at the
 bottom. Attachments appear outside the message's text bubble. A supported
 image shows just the image, without a card frame or caption; other files keep
-individual cards. Supported images and retained video poster frames offer a
-preview after you reopen the chat. An older Desktop build without retained
+individual cards. When you reopen the chat, project audio and video players
+read the current file. Retained images and video posters show the saved preview. An older Desktop build without retained
 image support keeps the file card. An unavailable retained image shows an
 unavailable notice.
 [Inspect attachments](./results.md#inspect-an-attachment)
@@ -247,6 +251,9 @@ messages, replies, code and commentary, including text behind **Show more**
 and **Worked**. Drafts, tool details and attachment contents stay out of the
 results.
 
+Find expands a clipped message and scrolls the match into view. Closing
+Find restores the message’s previous expanded or collapsed state.
+
 The current match is orange. Other matches are yellow. Use **Enter** or
 the down arrow button for the next match and **Shift+Enter** or the up
 arrow button for the previous one. **Escape** closes Find and returns
@@ -265,8 +272,10 @@ Open a saved chat and select **Pop out chat** in its header or in **Chat
 options**. The chat opens in a separate window. Once that window connects to
 the chat, the main workspace content fills the space freed by the sidebar.
 
-For a new chat, select **Pop out chat** in its header. You can continue
-editing the same draft or open another conversation from the chat list.
+For a new chat, select **Pop out chat** in its header. You can move an
+empty draft before choosing a model, including while the connection loads.
+Moving a draft does not start a conversation or send a message.
+You can continue editing the same draft or open another conversation from the chat list.
 If an attachment or an unfinished send prevents the draft from moving, the
 draft stays in the current window.
 
@@ -298,6 +307,8 @@ data does not reset a connection.
 
 ## Try a different direction
 
+With **Grida** you can revise the current chat or start a separate one.
+
 - Use **`/fork`** to make a separate chat from completed turns. Choose **Open
   fork** to switch. The original chat can keep working, and both chats use the
   same project files.
@@ -309,6 +320,28 @@ data does not reset a connection.
   turns after it. If a turn is paused, confirm with **Stop and send**.
   Earlier turns keep their messages and tool activity when you reopen
   the chat. Use the file's editor to undo earlier file changes.
+
+With **Claude or Codex** in the Desktop development preview, the chat list
+shows the agent’s title when available. A name you choose yourself takes
+priority. To revise the conversation or make a copy, wait for the reply
+to finish and the queue to empty.
+
+- Hover over a sent text message and choose **Edit and resubmit**. Check
+  how many later messages will be replaced. **Cancel** leaves the chat
+  unchanged. **Send** replaces that turn and everything after it in the
+  same chat. Your unsent draft stays in the composer.
+- To keep both versions, choose **Fork chat** on an answer. A separate
+  chat opens with the conversation through that answer and an empty composer.
+  Use **`/fork`** to copy the whole conversation.
+
+Edit appears only where the agent can return to the point before a message.
+Both agents currently skip the first message. Claude can also exclude
+messages before a compaction. Messages with a captured selection or frame
+keep their original context and cannot be edited.
+
+Both chats share the project files. Editing a message leaves previous file
+changes in place. If the agent cannot confirm the change, Desktop keeps your
+replacement available to copy and does not send it automatically.
 
 ## Ask a side question
 

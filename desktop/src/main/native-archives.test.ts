@@ -48,6 +48,37 @@ function fixture() {
   return { owner, execute, active, resolve };
 }
 
+describe("Workspace chat archive", () => {
+  it("scopes history to the admitted project and checks the grant after the read", async () => {
+    const { owner, execute, resolve } = fixture();
+    expect(await owner.workspacePage(a, "older", () => {})).toEqual(
+      page("closed-chat")
+    );
+    expect(execute).toHaveBeenCalledExactlyOnceWith({
+      directory: "/private/a",
+      root: a.root,
+      cursor: "older",
+    });
+    resolve
+      .mockResolvedValueOnce({ root: a.root })
+      .mockResolvedValueOnce({ root: b.root });
+    await expect(owner.workspacePage(a, null, () => {})).rejects.toThrow(
+      "native_archive_workspace_changed"
+    );
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+  it("refuses an expired frame before reading an archive", async () => {
+    const { owner, execute, resolve } = fixture();
+    await expect(
+      owner.workspacePage(a, null, () => {
+        throw Error("closed");
+      })
+    ).rejects.toThrow("closed");
+    expect(resolve).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
+
 describe("Settings archives", () => {
   it("accepts the null restore receipt from older workspace owners", () => {
     expect(readNativeChatLifecycleOutcome(null)).toBeUndefined();

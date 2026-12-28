@@ -101,6 +101,7 @@ export function TitleBar({
   navigationScope = "window",
   reserveRightWindowControls = true,
   navigationDisabled = false,
+  fallbackPlatform,
 }: {
   children?: ReactNode;
   className?: string;
@@ -117,8 +118,10 @@ export function TitleBar({
   reserveRightWindowControls?: boolean;
   /** Keep a long-running page operation from being orphaned through history. */
   navigationDisabled?: boolean;
+  /** Also reserve space for native controls in an isolated renderer without the app bridge. */
+  fallbackPlatform?: NodeJS.Platform;
 }) {
-  const platform = usePlatform();
+  const platform = usePlatform() ?? fallbackPlatform;
   const isMac = platform === "darwin";
 
   return (
