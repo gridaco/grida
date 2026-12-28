@@ -58,9 +58,18 @@ agent declines it, the queue pauses for review. An unavailable explicit
 choice also holds the message. A saved message cannot grant elevated
 access on a new connection.
 
+For **Editor context and edits**, [Videos comments](../editor/video/comments.md)
+use the same waiting list as typed follow-ups in Claude and Codex chats.
+Each comment keeps its original target and optional frame. A delayed comment
+can steer only the turn visible at Send. Later comments can queue while a
+correction is pending. A failed handoff leaves the note available for review.
+
 For **Task input** and **Saved chats**, pressing Send in a Claude or Codex
-workspace chat immediately moves the message into the transcript. You can
-write the next draft while the agent connects. The pending message follows
+workspace chat immediately moves the message into the transcript. The
+composer keeps focus for the next draft. Pressing ↑ in an empty composer
+opens the last waiting message. Other rows can advance without interrupting
+that edit. Enter saves it and Escape restores the original.
+You can write the next draft while the agent connects. The pending message follows
 its chat through a reload or a change of window. If startup fails or you
 stop it, Desktop [preserves both texts](./controls.md#send-while-a-local-agent-connects).
 Reopening the app never submits a pending message automatically.

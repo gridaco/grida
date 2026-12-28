@@ -1,10 +1,12 @@
 import { AcpOutgoing } from "@/lib/agent-chat/acp-outgoing";
+import { AcpFollowUps } from "@/lib/agent-chat/acp-follow-ups";
 import {
   ACP_QUEUE_LIMIT,
   AcpSettings,
   canReviseAcpMessage,
   type AcpAction,
   type AcpBridge,
+  type AcpQueue,
   type AcpView,
 } from "@/lib/agent-chat/acp-contract";
 
@@ -19,7 +21,10 @@ export class AcpChatController {
   private queuedEffort?: { type: "effort"; id: string; chatId: string };
   private submitting?: AcpView;
   private edit?: Extract<AcpAction, { type: "draft" }>;
-  private queueWrite?: { chatId: string; id: string; text: string };
+  private queueWrite?: {
+    chatId: string;
+    editing: NonNullable<AcpQueue["editing"]>;
+  };
 
   readonly pickFiles: AcpBridge["pickFiles"];
   readonly searchPaths: AcpBridge["searchPaths"];
@@ -102,6 +107,19 @@ export class AcpChatController {
     )
       return;
     this.submitting = undefined;
+    // Main publishes admission before the IPC promise settles. In particular,
+    // an ArrowUp checkout must mount an editable, focusable input immediately.
+    const previous = this.snapshot.view;
+    const enqueued = view.queue?.items.at(-1);
+    const admitted =
+      previous?.chatId === view.chatId &&
+      ((this.snapshot.pending === "queue" &&
+        !!previous.queue?.editing !== !!view.queue?.editing) ||
+        (this.snapshot.pending === "enqueue" &&
+          !!previous.draft &&
+          !view.draft &&
+          enqueued?.text === previous.draft &&
+          !previous.queue?.items.some((row) => row.id === enqueued.id)));
     // A streamed update can have been produced just before the last keystroke.
     if (
       this.edit?.chatId !== view.chatId ||
@@ -112,17 +130,19 @@ export class AcpChatController {
     if (
       write &&
       write.chatId === view.chatId &&
-      view.queue?.editing?.id === write.id
+      view.queue?.editing?.id === write.editing.id &&
+      view.queue.editing.checkoutId === write.editing.checkoutId
     ) {
       view = {
         ...view,
-        queue: { ...view.queue, editing: { id: write.id, text: write.text } },
+        queue: { ...view.queue, editing: write.editing },
       };
     } else this.queueWrite = undefined;
     this.update({
       view: this.edit
         ? { ...view, ...AcpOutgoing.write(view, this.edit) }
         : view,
+      ...(admitted && { pending: undefined }),
       // A publication can restore the window after its first read failed.
       // Keep errors from unconfirmed actions only on the chat they belong to.
       ...(this.snapshot.view?.chatId !== view.chatId && { error: undefined }),
@@ -180,17 +200,20 @@ export class AcpChatController {
     }
     if (action.type === "queue" && action.change.type === "write") {
       const queue = view.queue;
-      const { id, text } = action.change;
+      const { text } = action.change;
       if (
         action.chatId !== view.chatId ||
-        queue?.editing?.id !== id ||
-        queue.revision !== action.revision ||
+        !queue?.editing ||
+        !AcpFollowUps.matchesEdit(queue, action.revision, action.change) ||
         AcpChatController.locksDraft(this.snapshot)
       )
         return;
-      const write = (this.queueWrite = { id, text, chatId: view.chatId });
+      const write = (this.queueWrite = {
+        editing: { ...queue.editing, text },
+        chatId: view.chatId,
+      });
       this.update({
-        view: { ...view, queue: { ...queue, editing: { id, text } } },
+        view: { ...view, queue: { ...queue, editing: write.editing } },
       });
       if (AcpChatController.tooLong(text)) return;
       try {
@@ -333,13 +356,16 @@ export class AcpChatController {
     } else if (action.type === "queue") {
       const { queue } = view;
       const change = action.change;
+      const editing = change.type === "apply" || change.type === "cancel";
       if (
         !queue ||
         action.chatId !== view.chatId ||
-        queue.revision !== action.revision ||
-        queue.steeringId ||
-        view.preparing ||
-        (view.status !== "idle" && view.status !== "running")
+        (editing
+          ? !AcpFollowUps.matchesEdit(queue, action.revision, change)
+          : queue.revision !== action.revision ||
+            queue.steeringId ||
+            view.preparing ||
+            (view.status !== "idle" && view.status !== "running"))
       )
         return;
       if (change.type === "resume") {
@@ -352,14 +378,11 @@ export class AcpChatController {
       } else {
         const item = queue.items.find((item) => item.id === change.id);
         if (!item) return;
-        if (change.type === "apply" || change.type === "cancel") {
-          if (queue.editing?.id !== change.id) return;
+        if (editing) {
           if (
             change.type === "apply" &&
-            (change.text !== queue.editing.text ||
-              !change.text.trim() ||
-              AcpChatController.tooLong(change.text) ||
-              AcpChatController.followUpIssue(view))
+            (change.text !== queue.editing?.text ||
+              !AcpChatController.canApplyQueueEdit(this.snapshot))
           )
             return;
         } else if (change.id === queue.editing?.id) return;
@@ -463,6 +486,11 @@ export class AcpChatController {
         this.snapshot.view?.chatId === view.chatId
       ) {
         // A published host state wins even if the IPC receipt was lost.
+        if (
+          (action.type === "queue" || action.type === "enqueue") &&
+          !this.snapshot.pending
+        )
+          return true as const;
         if (action.type === "send" && this.submitting !== view) return;
         this.submitting = undefined;
         this.update({
@@ -541,7 +569,8 @@ export namespace AcpChatController {
 
   export function locksDraft({ view, pending }: Snapshot) {
     return (
-      (view?.status === "connecting" && !AcpOutgoing.sending(view)) ||
+      (view?.status === "connecting" &&
+        !AcpOutgoing.canWriteWhileConnecting(view)) ||
       pending === "send" ||
       pending === "outgoing" ||
       pending === "enqueue" ||
@@ -610,7 +639,7 @@ export namespace AcpChatController {
   }
 
   export function delivery(view: AcpView) {
-    if (view.queueOnly) return "queue";
+    if (view.queueOnly || view.queue?.steeringId) return "queue";
     // Main acknowledges an unsupported or late correction by queueing it once
     // and explaining the fallback. Preserve the caller's intent until then.
     return view.followUp ?? "queue";
@@ -618,13 +647,19 @@ export namespace AcpChatController {
 
   export function followUpIssue(view: AcpView) {
     const editing = view.queue?.editing;
+    // A caption follows the captured context. It isn't a slash command.
+    if (
+      editing &&
+      view.queue?.items.find((item) => item.id === editing.id)?.commentLabel
+    )
+      return;
     if (!editing && (!view.turnId || view.status !== "running")) return;
     if (!editing && (view.queue?.items.length ?? 0) >= ACP_QUEUE_LIMIT)
       return "Queue full. Remove a message or wait for the next turn.";
     if (!editing && view.selectionLabel)
       return "Clear the editor selection to send a follow-up.";
     const text = (editing?.text ?? view.draft).trim();
-    if (/^\/(?:plan|fork)(?:\s|$)/i.test(text) || /\s\/plan$/i.test(text))
+    if (AcpFollowUps.command(text))
       return "Use /plan or /fork in a new message after the turn ends.";
   }
 
@@ -637,8 +672,21 @@ export namespace AcpChatController {
       view.status === "running" &&
       !view.preparing &&
       !view.queue?.editing &&
-      !view.queue?.steeringId &&
       !tooLong(view.draft) &&
+      !followUpIssue(view)
+    );
+  }
+
+  /** Returning checked-out text never submits a new prompt. Its neighboring
+   * rows can advance, pause or fail while it is open. */
+  export function canApplyQueueEdit({ view, pending }: Snapshot) {
+    const edit = view?.queue?.editing;
+    if (!view || !edit || pending || archived(view)) return false;
+    const item = view.queue?.items.find((row) => row.id === edit.id);
+    return (
+      !!item &&
+      (!!edit.text.trim() || !!item.commentLabel) &&
+      !tooLong(edit.text) &&
       !followUpIssue(view)
     );
   }

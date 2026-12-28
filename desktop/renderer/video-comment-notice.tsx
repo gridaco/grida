@@ -12,7 +12,20 @@ export function VideoCommentNotice({
     submission.read,
     submission.read
   );
-  if (!state || state.status === "sending") return null;
+  if (!state) return null;
+  // The editor already closed the comment box. Show slow handoffs without
+  // resizing the timeline or flashing a banner on every accepted comment.
+  if (state.status === "sending")
+    return (
+      <div className="pointer-events-none relative z-10 mx-3 shrink-0">
+        <p
+          role="status"
+          className="absolute max-w-full truncate rounded-md border bg-background px-2 py-1.5 text-xs shadow-sm animate-in fade-in [animation-delay:300ms] [animation-fill-mode:both]"
+        >
+          Sending comment… {state.label}
+        </p>
+      </div>
+    );
   const retrying = state.status === "retrying";
   const heading = {
     retrying: "Retrying comment…",
@@ -32,6 +45,11 @@ export function VideoCommentNotice({
       >
         <p className="font-medium">{heading}</p>
         <p className="truncate text-muted-foreground">{state.label}</p>
+        {state.text && (
+          <p className="max-h-20 overflow-y-auto wrap-anywhere whitespace-pre-wrap select-text">
+            {state.text}
+          </p>
+        )}
         {detail && (
           <p className="wrap-anywhere text-muted-foreground">{detail}</p>
         )}

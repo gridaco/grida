@@ -559,9 +559,16 @@ it.each(["ready", "unconfigured", "starting"] as const)(
     await expect
       .poll(() => popupComposer()?.textContent)
       .toBe("Before pop-out");
+    // The draft can appear a frame before the pop-out takes focus. Exercise
+    // the user's first keystrokes through the focused editor.
+    await expect
+      .poll(() => document.activeElement === popupComposer())
+      .toBe(true);
+    const modifier = /Mac/.test(navigator.platform) ? "Meta" : "Control";
     await act(async () =>
-      userEvent.fill(popupComposer()!, "Edited in pop-out")
+      userEvent.keyboard(`{${modifier}>}a{/${modifier}}Edited in pop-out`)
     );
+    expect(popupComposer()?.textContent).toBe("Edited in pop-out");
     await act(async () => {
       for (const listener of listeners)
         listener({ poppedOut: false, canReturn: true, draftClosing: true });

@@ -29,7 +29,6 @@ import type {
 import {
   AgentBusy,
   ClientError,
-  frameDigest,
   PromptRejected,
   RewindUnconfirmed,
   validTool,
@@ -111,12 +110,16 @@ function chatTitle(chat: Chat) {
   if (chat.title) return chat.title;
   if (chat.agentTitle && chat.messages.length) return chat.agentTitle;
   const first = chat.messages[0];
+  const pending = chat.queue?.items[0];
   const text = (
     first?.text ||
     (first?.messageContext
       ? String(first.messageContext.displayParts[0].data.label)
       : (AcpOutgoing.sending(chat)?.text ??
         chat.outgoing?.[0]?.text ??
+        (pending?.capture
+          ? pending.text || AcpEditorInput.label(pending.capture.messageContext)
+          : undefined) ??
         chat.draft))
   )
     .trim()
@@ -133,10 +136,8 @@ function reusable(chat: Chat) {
     !chat.archived &&
     !chat.title &&
     !chat.draft &&
-    !chat.outgoing?.length &&
     !chat.outstanding &&
-    !chat.queue &&
-    !chat.messages.length
+    !AcpOutgoing.hasInput(chat)
   );
 }
 function blank(agent: AcpAgent): Chat {
@@ -157,6 +158,12 @@ function validMessage(message: AcpMessage) {
     typeof message.id === "string" &&
     typeof message.text === "string" &&
     TranscriptActivity.valid(message) &&
+    !message.timeline?.some(
+      ({ item }) =>
+        item.kind === "steering" &&
+        item.messageContext !== undefined &&
+        !AcpEditorInput.context(item.messageContext)
+    ) &&
     (message.guidance === undefined ||
       (typeof message.guidance === "string" &&
         message.guidance.length <= 4096)) &&
@@ -207,6 +214,10 @@ function markSteer(chat: Chat, state: "pending" | "injected" | "remove") {
     kind: "steering",
     id: row.id,
     text: row.text,
+    ...(row.capture && {
+      messageContext: row.capture.messageContext,
+      frameDigest: row.capture.frameDigest,
+    }),
     createdAtMs: marker?.kind === "steering" ? marker.createdAtMs : Date.now(),
     ...(state === "pending" && { uncertain: true }),
   });
@@ -284,10 +295,15 @@ function load(file: string): { chats: Chat[]; grida?: boolean } {
         Array.isArray(c.messages) &&
         (c.queue === undefined ||
           (AcpFollowUps.valid(c.queue) &&
-            c.queue.items.every((item) =>
-              AcpTurnSettings.valid(item.settings, c.agent)
+            c.queue.items.every(
+              (item) =>
+                AcpTurnSettings.valid(item.settings, c.agent) &&
+                (item.capture === undefined ||
+                  AcpEditorInput.validCapture(item.capture))
             ) &&
-            c.messages.at(-1)?.role === "assistant")) &&
+            (c.messages.at(-1)?.role === "assistant" ||
+              (!c.messages.length &&
+                c.queue.items.every((item) => item.capture))))) &&
         c.messages.every(validMessage)
     ) ||
     new Set(data.chats.map((chat: Chat) => chat.id)).size !== data.chats.length
@@ -308,6 +324,7 @@ function load(file: string): { chats: Chat[]; grida?: boolean } {
  * conversation, never the source of truth for a peer's in-flight callbacks. */
 export class AcpWorkspace {
   private chats: Chat[];
+  private readonly frames: AcpEditorInput.PendingFrames;
   private grida: boolean;
   private readonly sessions = new Map<string, ChatSession>();
   private agents: AcpView["agents"];
@@ -328,6 +345,7 @@ export class AcpWorkspace {
     this.agents = this.scan();
     const history = load(host.file);
     this.chats = history.chats;
+    this.frames = new AcpEditorInput.PendingFrames(host.file, this.chats);
     this.grida = !!host.grida && (history.grida ?? true);
     if (!this.chats.length)
       this.chats.push(
@@ -417,6 +435,7 @@ export class AcpWorkspace {
     placement: () => this.placement,
     switching: () => this.changingWorkbench,
     chats: () => this.chats,
+    frames: () => this.frames,
     rows: () => this.rows(),
     channel: () => this.commentChannel,
     agents: () => this.agents,
@@ -475,7 +494,7 @@ export class AcpWorkspace {
         id: c.id,
         agent: c.agent,
         updatedAtMs: c.updatedAtMs,
-        draftOnly: !c.title && !c.messages.length && !c.outgoing?.length,
+        draftOnly: !c.title && !AcpOutgoing.hasInput(c),
         archived: c.archived,
         unread: c.unread,
         title: chatTitle(c),
@@ -591,6 +610,7 @@ export class AcpWorkspace {
         throw new Error("Local history full");
       writeFileSync(temp, text, { flag: "wx", mode: 0o600, flush: true });
       renameSync(temp, this.host.file);
+      this.frames.reconcile(chats);
       if (this.storageError === saveFailure) this.storageError = undefined;
       return true;
     } catch {
@@ -713,11 +733,7 @@ export class AcpWorkspace {
       case "select":
         if (!this.session.canSwitch || this.session.running)
           throw new Error("Agent busy");
-        if (
-          !agentName(action.agent) ||
-          chat.messages.length ||
-          chat.outgoing?.length
-        )
+        if (!agentName(action.agent) || AcpOutgoing.hasInput(chat))
           throw new Error("Start a new chat");
         await this.activate({
           ...chat,
@@ -805,6 +821,7 @@ type SessionControl = {
   placement(): number;
   switching(): boolean;
   chats(): Chat[];
+  frames(): AcpEditorInput.PendingFrames;
   rows(): AcpView["chats"];
   channel(): string;
   agents(): AcpView["agents"];
@@ -1269,9 +1286,12 @@ class ChatSession {
       queueOnly: plan && this.toolRestriction !== "plan",
       queue: queue && {
         ...queue,
-        items: queue.items.map(({ id, text, settings }) => ({
+        items: queue.items.map(({ id, text, settings, capture }) => ({
           id,
           text,
+          ...(capture && {
+            commentLabel: AcpEditorInput.label(capture.messageContext),
+          }),
           ...(AcpTurnSettings.plan(settings) && { plan: true }),
         })),
       },
@@ -1598,40 +1618,72 @@ class ChatSession {
     void this.start(chat, this.generation, row.text, { queuedId: row.id });
   }
 
-  private async followUp(
-    action: Extract<AcpAction, { type: "queue" | "enqueue" }>
+  private queuedFrame(capture: AcpFollowUps.Capture) {
+    if (capture.projectId !== this.host.film?.projectId)
+      throw new ClientError(
+        "Reopen the original Videos project to send this comment."
+      );
+    if (!capture.frameDigest) return;
+    if (!this.connection?.client.supportsImages)
+      throw new ClientError(
+        "This agent cannot receive the captured video frame."
+      );
+    return this.control.frames().read(capture.frameDigest);
+  }
+
+  private followUp(
+    action:
+      | Extract<AcpAction, { type: "queue" | "enqueue" }>
+      | AcpEditorInput.Input
   ) {
     const chat = this.chat;
+    const previous = chat.queue;
+    const checkout =
+      action.type === "queue" &&
+      AcpFollowUps.matchesEdit(previous, action.revision, action.change);
     if (
       action.chatId !== chat.id ||
       chat.archived ||
-      this.steering ||
-      this.preparing ||
-      this.configuring ||
-      this.status === "connecting" ||
-      this.status === "stopping"
+      (!checkout &&
+        action.type !== "comment" &&
+        ((this.steering && action.type === "queue") ||
+          this.preparing ||
+          this.configuring ||
+          this.status === "connecting" ||
+          this.status === "stopping"))
     )
       throw new Error("Inactive queue");
-    const previous = chat.queue;
     const draft = chat.draft;
     let next = previous;
     let notice: string | undefined;
     let resume = false;
-    if (action.type === "enqueue") {
+    if (action.type !== "queue") {
       if (
-        !action.turnId ||
-        (action.turnId !== this.turnId &&
-          !(this.status === "idle" && action.turnId === this.completedTurn)) ||
-        !["queue", "steer"].includes(action.delivery) ||
-        action.text !== draft ||
-        this.view().selectionLabel
+        action.type === "enqueue" &&
+        (!action.turnId ||
+          (action.turnId !== this.turnId &&
+            !(
+              this.status === "idle" && action.turnId === this.completedTurn
+            )) ||
+          !["queue", "steer"].includes(action.delivery) ||
+          action.text !== draft ||
+          this.view().selectionLabel)
       )
         throw new Error("Unconfirmed follow-up");
       const settings =
         this.draftSettings() ??
         AcpTurnSettings.capture(this.settings, this.beforePlan);
-      next = AcpFollowUps.append(previous, draft, settings);
-      if (action.delivery === "steer") {
+      next = AcpFollowUps.append(
+        previous,
+        action.text,
+        settings,
+        action.type === "comment"
+          ? { id: action.id, capture: action.capture }
+          : undefined
+      );
+      const delivery =
+        action.type === "comment" ? this.host.followUp() : action.delivery;
+      if (delivery === "steer" && (action.turnId || this.turnId)) {
         if (
           this.canSteer &&
           action.turnId === this.turnId &&
@@ -1642,10 +1694,17 @@ class ChatSession {
           notice =
             "The current turn couldn’t take a correction. Your message was queued.";
       }
-      chat.draft = "";
+      if (action.type === "enqueue") chat.draft = "";
     } else {
       const { change } = action;
-      if (!previous || previous.revision !== action.revision)
+      const editing =
+        change.type === "apply" ||
+        change.type === "cancel" ||
+        change.type === "write";
+      if (
+        !previous ||
+        (editing ? !checkout : previous.revision !== action.revision)
+      )
         throw new Error("Queue changed");
       if (
         change.type === "steer" &&
@@ -1661,6 +1720,19 @@ class ChatSession {
         throw new Error("Cannot resume this chat");
       next = AcpFollowUps.change(previous, change);
     }
+    // Only the transition into steering starts delivery. A new comment
+    // may arrive while the previous correction is awaiting insertion.
+    const row =
+      next?.steeringId && !previous?.steeringId
+        ? next.items.find((item) => item.id === next.steeringId)
+        : undefined;
+    const frame = row?.capture
+      ? action.type === "comment"
+        ? action.frame
+        : this.queuedFrame(row.capture)
+      : undefined;
+    if (action.type === "comment" && action.frame && action.capture.frameDigest)
+      this.control.frames().stage(action.frame, action.capture.frameDigest);
     chat.queue = next;
     if (action.type === "queue" && action.change.type === "write") {
       this.control.draftChanged();
@@ -1668,20 +1740,30 @@ class ChatSession {
     }
     // Admission precedes all external work. If persistence fails, neither the
     // original draft nor the original position of a queued row may be lost.
-    if (next?.steeringId) markSteer(chat, "pending");
+    if (row) markSteer(chat, "pending");
     if (!this.save()) {
-      if (next?.steeringId) markSteer(chat, "remove");
+      if (row) markSteer(chat, "remove");
       chat.queue = previous;
+      if (action.type === "comment")
+        this.control.frames().reconcile(this.control.chats());
       chat.draft = draft;
       this.publish();
       throw new ClientError(saveFailure);
     }
     if (!previous || resume)
-      this.followUpSettings = this.connection ? this.settingsKey() : undefined;
+      this.followUpSettings = this.sessionId ? this.settingsKey() : undefined;
     this.queueNotice = notice;
-    const row = next?.items.find((item) => item.id === next?.steeringId);
     if (row && this.connection && this.turnId) {
-      const delivery = this.connection.client.steer(row.text, this.turnId).then(
+      const text = AcpEditorInput.prompt({
+        text: row.text,
+        messageContext: row.capture?.messageContext,
+      });
+      const { client } = this.connection;
+      const delivery = (
+        frame
+          ? client.steer(text, this.turnId, frame)
+          : client.steer(text, this.turnId)
+      ).then(
         (result) => result,
         () => "uncertain" as const
       );
@@ -1698,11 +1780,15 @@ class ChatSession {
           this.queueNotice =
             "Couldn’t confirm delivery. Check the reply before resending.";
         if (!this.save()) this.holdQueue();
+        this.steering = undefined;
+        this.publish();
+        this.drainQueue();
       });
+      // Both the composer and Videos release their inputs on durable admission.
+      // Insertion may take a full turn. More work can queue in the meantime.
       this.steering = receipt;
       this.publish();
-      await receipt;
-      if (this.steering === receipt) this.steering = undefined;
+      return;
     }
     this.publish();
     this.drainQueue();
@@ -1745,37 +1831,29 @@ class ChatSession {
       )
         throw new ClientError("The original chat is no longer selected.");
       const comment = AcpEditorInput.capture(this.host.film, action);
-      const prior = chat.messages.find(
-        (message) => message.id === comment.requestId
-      );
-      if (prior) {
-        if (
-          prior.role !== "user" ||
-          prior.text !== action.text ||
-          JSON.stringify(prior.messageContext) !==
-            JSON.stringify(comment.messageContext) ||
-          prior.frameDigest !== (comment.frame && frameDigest(comment.frame))
-        )
-          throw new ClientError("The comment request changed.");
-        return;
-      }
+      if (AcpEditorInput.admitted(chat, comment)) return;
       if (
         this.configuring ||
         this.preparing ||
-        chat.queue ||
-        this.status !== "idle"
+        this.forking ||
+        chat.pendingEdit ||
+        this.status === "uncertain" ||
+        this.status === "stopping"
       )
         throw new ClientError(
-          "Wait for the current turn to finish and retry this comment."
+          "The chat is unavailable. Retry this comment shortly."
         );
-      const receipt = Promise.withResolvers<void>();
-      this.status = "connecting";
-      this.error = undefined;
-      this.publish();
-      void this.start(chat, this.generation, action.text, {
-        comment: { ...comment, receipt },
-      });
-      return receipt.promise;
+      if (
+        comment.frame &&
+        this.sessionId &&
+        !this.connection?.client.supportsImages
+      )
+        throw new ClientError(
+          "This agent cannot receive the captured video frame."
+        );
+      // Commit even the first capture through the same queue. Videos can
+      // release the note before connection, model setup or a slow first turn.
+      return this.followUp(comment);
     }
     if (action.type === "outgoing") {
       const { outgoing, draft } = chat;
@@ -1809,7 +1887,10 @@ class ChatSession {
       )
         throw new Error("Invalid draft");
       if (action.type === "draft") {
-        if (this.status === "connecting" && !AcpOutgoing.sending(chat))
+        if (
+          this.status === "connecting" &&
+          !AcpOutgoing.canWriteWhileConnecting(chat)
+        )
           throw new Error("Already sending");
         const next = AcpOutgoing.write(
           {
@@ -2143,18 +2224,10 @@ class ChatSession {
         message.notInserted
           ? []
           : message.role === "user"
-            ? [
-                {
-                  id: message.id,
-                  text: AcpEditorInput.prompt(message),
-                  ...(message.frameDigest && {
-                    frameDigest: message.frameDigest,
-                  }),
-                },
-              ]
+            ? [AcpEditorInput.replay(message)]
             : (message.timeline ?? []).flatMap(({ item }) =>
                 item.kind === "steering" && !item.uncertain
-                  ? [{ id: item.id, text: item.text }]
+                  ? [AcpEditorInput.replay(item)]
                   : []
               )
       );
@@ -2349,14 +2422,10 @@ class ChatSession {
     revision: number,
     text?: string,
     {
-      comment,
       queuedId,
       homeChoices,
       edit,
     }: {
-      comment?: ReturnType<typeof AcpEditorInput.capture> & {
-        receipt: PromiseWithResolvers<void>;
-      };
       queuedId?: string;
       homeChoices?: Choice[];
       edit?: { target: AcpMessage; receipt: PromiseWithResolvers<void> };
@@ -2377,16 +2446,13 @@ class ChatSession {
       const withSelection =
         !edit &&
         !homeChoices &&
-        !comment &&
         !queuedId &&
         text !== undefined &&
         this.view().selectionLabel;
       // Take ownership before the first await. Reconnecting views see the
       // same pending send, while the peer still sees only its prior history.
       let outgoingId =
-        text !== undefined && !comment && !queuedId && !edit
-          ? randomUUID()
-          : undefined;
+        text !== undefined && !queuedId && !edit ? randomUUID() : undefined;
       if (outgoingId) {
         const staged = AcpOutgoing.stage(chat, outgoingId);
         chat.draft = staged.draft;
@@ -2428,6 +2494,8 @@ class ChatSession {
         : undefined;
       if (queuedId && !queued)
         throw new ClientError("The queued message changed.");
+      const comment = queued?.capture;
+      const frame = comment && this.queuedFrame(comment);
       const settings = queued ? queued.settings : draftSettings;
       if (settings) {
         const owner = this.connection;
@@ -2464,10 +2532,6 @@ class ChatSession {
       )
         throw new ClientError(
           "The selection is unavailable. Check it before sending."
-        );
-      if (comment?.frame && !this.connection.client.supportsImages)
-        throw new ClientError(
-          "This agent cannot receive the captured video frame."
         );
       if (edit) {
         if (!attached())
@@ -2509,8 +2573,7 @@ class ChatSession {
       }
       const outgoing = chat.outgoing;
       if (outgoingId) AcpOutgoing.remove(chat, outgoingId);
-      const userId =
-        comment?.requestId ?? queuedId ?? outgoingId ?? randomUUID();
+      const userId = queuedId ?? outgoingId ?? randomUUID();
       const guidance = edit
         ? edit.target.guidance
         : chat.messages.length
@@ -2537,7 +2600,7 @@ class ChatSession {
           ...(capture?.label && { selectionLabel: capture.label }),
           ...(guidance && { guidance }),
           ...(comment && { messageContext: comment.messageContext }),
-          ...(comment?.frame && { frameDigest: frameDigest(comment.frame) }),
+          ...(comment?.frameDigest && { frameDigest: comment.frameDigest }),
         },
         {
           id: replyId,
@@ -2560,13 +2623,10 @@ class ChatSession {
       this.accepted = { turnId: userId, replyId };
       this.status = "running";
       this.publish();
-      // Hand off the immutable capture only once. A receipt means the original
-      // chat owns the request, independently of a later tool approval or Stop.
       const prompt = AcpEditorInput.prompt(chat.messages.at(-2)!);
-      const result = comment?.frame
-        ? this.connection.client.prompt(prompt, userId, comment.frame)
+      const result = frame
+        ? this.connection.client.prompt(prompt, userId, frame)
         : this.connection.client.prompt(prompt, userId);
-      comment?.receipt.resolve();
       edit?.receipt.resolve();
       const outcome = await result;
       if (this.steering) await this.steering;
@@ -2624,7 +2684,11 @@ class ChatSession {
             ...(chat.outgoing ?? []),
             { id: this.accepted.turnId, text, status: "failed" },
           ];
-        } else if (chat.draft || comment || chat.queue) {
+        } else if (
+          chat.draft ||
+          chat.messages.at(-2)?.messageContext ||
+          chat.queue
+        ) {
           // Keep local evidence for the original comment or queued input
           // without including it in future provider replay checks.
           chat.messages.at(-2)!.notInserted = true;
@@ -2643,11 +2707,6 @@ class ChatSession {
     } finally {
       if (this.steering) await this.steering;
       edit?.receipt.resolve();
-      comment?.receipt.reject(
-        new ClientError(
-          (current() && this.error) || "The comment was not sent."
-        )
-      );
       if (current()) {
         if (AcpOutgoing.sending(chat))
           this.restoredDraftId = AcpOutgoing.recover(chat);

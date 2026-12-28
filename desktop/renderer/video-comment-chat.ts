@@ -9,9 +9,25 @@ export type VideoComment = Readonly<{
   image?: File;
 }>;
 
-export type VideoChatInput = CapturedChatInput;
+export type VideoChatInput = Pick<
+  CapturedChatInput,
+  "capturedInputScope" | "subscribe"
+> & {
+  read(): ReturnType<CapturedChatInput["read"]> & { turnId?: string };
+  submitCapturedInput(
+    input: Parameters<CapturedChatInput["submitCapturedInput"]>[0] & {
+      turnId?: string;
+    },
+    scope: number
+  ): Promise<void>;
+};
 type ChatBinding = { chat: VideoChatInput };
-type ChatTarget = { binding: ChatBinding; scope: number; token: string };
+type ChatTarget = {
+  binding: ChatBinding;
+  scope: number;
+  token: string;
+  turnId?: string;
+};
 
 const CHAT_READY_TIMEOUT_MS = 15_000;
 const CHAT_CHANGED = "The original chat is no longer selected.";
@@ -49,6 +65,8 @@ export class VideoCommentChat {
   };
 
   readonly readTarget = () => (this.returning ? undefined : this.target?.token);
+  readonly readTurnId = () =>
+    this.returning ? undefined : this.target?.turnId;
 
   readonly subscribeTarget = (listener: () => void) => {
     this.targetListeners.add(listener);
@@ -67,7 +85,8 @@ export class VideoCommentChat {
     comment: VideoComment,
     requestId: string,
     signal: AbortSignal,
-    destination: string
+    destination: string,
+    turnId?: string
   ) {
     signal.throwIfAborted();
     if (this.returning) throw new Error(CHAT_RETURNING);
@@ -100,6 +119,7 @@ export class VideoCommentChat {
         await target.binding.chat.submitCapturedInput(
           {
             requestId,
+            ...(turnId && { turnId }),
             text: comment.text,
             messageContext,
             image: comment.image,
@@ -108,11 +128,17 @@ export class VideoCommentChat {
         );
         attempt.accepted = true;
       } catch (error) {
-        // Native Chat may have dispatched the input before losing its receipt.
-        throw new VideoCommentDeliveryError(
-          error instanceof Error ? error.message : "Couldn't confirm the send.",
-          true
-        );
+        // A known pre-dispatch refusal is safe to report as unsent. Otherwise
+        // Chat may have accepted the input before losing its receipt.
+        if (error instanceof VideoCommentDeliveryError) throw error;
+        const reason =
+          error instanceof Error
+            ? error.message.replace(
+                /^Error invoking remote method '[^']+': Error: /,
+                ""
+              )
+            : "Couldn't confirm the send.";
+        throw new VideoCommentDeliveryError(reason, true);
       }
     } finally {
       this.pending = false;
@@ -120,6 +146,7 @@ export class VideoCommentChat {
   }
 
   private syncTarget(previous = this.readTarget()) {
+    const previousTurn = this.readTurnId();
     const binding = this.binding;
     const view = binding?.chat.read();
     const attempt = this.attempt;
@@ -140,7 +167,10 @@ export class VideoCommentChat {
       this.target = { binding, scope: view.scope, token };
     }
 
-    if (previous !== this.readTarget())
+    // Turn changes refresh the offered destination without invalidating
+    // an in-flight submission or a retry to the same chat.
+    if (this.target) this.target.turnId = view?.turnId;
+    if (previous !== this.readTarget() || previousTurn !== this.readTurnId())
       for (const listener of this.targetListeners) listener();
     this.checkReady?.();
   }

@@ -19,18 +19,26 @@ export class VideoWorkspaceController {
   /** Null means inline Chat. Undefined means the window route is unconfirmed. */
   private commentWindow: string | null | undefined;
   private popupTarget?: string;
+  private popupTurnId?: string;
   private unwatchPopupTarget?: () => void;
   readonly commentSubmission = new VideoCommentSubmission(
     () => this.commentDestination(),
     (comment, id, destination, signal) =>
       destination.window === null
-        ? this.commentChat.submit(comment, id, signal, destination.target)
+        ? this.commentChat.submit(
+            comment,
+            id,
+            signal,
+            destination.target,
+            destination.turnId
+          )
         : VideoCommentWindow.submit(
             destination.window,
             comment,
             id,
             signal,
-            destination.target
+            destination.target,
+            destination.turnId
           )
   );
   readonly trySubmitComment = this.commentSubmission.trySubmit;
@@ -95,13 +103,15 @@ export class VideoWorkspaceController {
     this.unwatchPopupTarget?.();
     this.unwatchPopupTarget = undefined;
     this.popupTarget = undefined;
+    this.popupTurnId = undefined;
     this.commentWindow = next;
     this.commentSubmission.interrupt("The chat window changed.");
     if (next) {
       this.unwatchPopupTarget = VideoCommentWindow.watchTarget(
         next,
-        (target) => {
+        (target, turnId) => {
           this.popupTarget = target;
+          this.popupTurnId = turnId;
           this.commentSubmission.refreshDestination();
         }
       );
@@ -116,7 +126,10 @@ export class VideoWorkspaceController {
       return;
     const target =
       window === null ? this.commentChat.readTarget() : this.popupTarget;
-    if (target) return { projectId, workspaceId: workspace.id, window, target };
+    const turnId =
+      window === null ? this.commentChat.readTurnId() : this.popupTurnId;
+    if (target)
+      return { projectId, workspaceId: workspace.id, window, target, turnId };
   }
 
   private publish(state: VideoWorkspaceState) {

@@ -81,6 +81,9 @@ export function AcpComposer({
 }) {
   const { agent, chatId, status, messages, queue, turnId } = view;
   const edit = queue?.editing;
+  const checkout = edit && { id: edit.id, checkoutId: edit.checkoutId };
+  const comment =
+    edit && queue?.items.find((item) => item.id === edit.id)?.commentLabel;
   const draft = edit?.text ?? view.draft;
   const followUp = status === "running" && !!turnId;
   const { dispatch, searchPaths, pickFiles } = controller;
@@ -139,7 +142,7 @@ export function AcpComposer({
     () => () => {
       picking.current = null;
     },
-    [agent, chatId, controller, edit?.id]
+    [agent, chatId, controller, edit?.id, edit?.checkoutId]
   );
 
   async function addFiles() {
@@ -152,6 +155,7 @@ export function AcpComposer({
         latest.view?.chatId === chatId &&
         latest.view.agent === agent &&
         latest.view.queue?.editing?.id === edit?.id &&
+        latest.view.queue?.editing?.checkoutId === edit?.checkoutId &&
         (latest.view.queue?.editing?.text ?? latest.view.draft) === draft &&
         !AcpChatController.locksDraft(latest)
       );
@@ -256,13 +260,7 @@ export function AcpComposer({
   const canSubmit = planCommandPending
     ? canChangePlan && !state.error
     : edit
-      ? !state.pending &&
-        !state.error &&
-        !issue &&
-        !queue?.steeringId &&
-        !view.preparing &&
-        (status === "idle" || status === "running") &&
-        !AcpChatController.tooLong(draft)
+      ? AcpChatController.canApplyQueueEdit(state)
       : followUp
         ? AcpChatController.canEnqueue(state)
         : AcpChatController.canSubmit(state) && !forkWarning;
@@ -311,23 +309,22 @@ export function AcpComposer({
         pending={!!state.pending}
       />
       <LocalAgentComposer
-        key={edit?.id}
         onAttachmentTransfer={onAttachmentTransfer}
         catalog={catalog}
         draftRef={editing}
         autofocus
         submissionScope={agent + ":" + chatId}
         editing={
-          edit && queue
+          checkout && queue
             ? {
-                id: edit.id,
-                text: edit.text,
+                id: checkout.checkoutId ?? checkout.id,
+                text: draft,
                 onCancel: () =>
                   void dispatch({
                     type: "queue",
                     chatId,
                     revision: queue.revision,
-                    change: { type: "cancel", id: edit.id },
+                    change: { type: "cancel", ...checkout },
                   }),
               }
             : undefined
@@ -335,12 +332,12 @@ export function AcpComposer({
         prompt={{
           text: draft,
           onChange: (text) => {
-            if (edit && queue)
+            if (checkout && queue)
               void dispatch({
                 type: "queue",
                 chatId,
                 revision: queue.revision,
-                change: { type: "write", id: edit.id, text },
+                change: { type: "write", ...checkout, text },
               });
             else void dispatch({ type: "draft", text, chatId });
           },
@@ -365,9 +362,12 @@ export function AcpComposer({
               .slice(-32)
               .reverse(),
         }}
-        selectionLabel={edit ? undefined : view.selectionLabel}
-        onClearSelection={() =>
-          void dispatch({ type: "clearSelection", chatId })
+        allowEmptySubmit={!!comment}
+        selectionLabel={edit ? comment : view.selectionLabel}
+        onClearSelection={
+          edit
+            ? undefined
+            : () => void dispatch({ type: "clearSelection", chatId })
         }
         onCommandSelect={({ id }) => {
           if (id !== "plan" || !plan) return false;
@@ -390,7 +390,7 @@ export function AcpComposer({
           canStop ? (turnId ?? status + ":" + (previous?.id ?? "")) : undefined
         }
         readOnly={readOnly}
-        submitting={busy && !canStop}
+        submitting={!edit && busy && !canStop}
         canSubmit={canSubmit}
         onStop={stop}
         onSubmit={async (prompt) => {
@@ -400,16 +400,20 @@ export function AcpComposer({
           if (
             latest?.chatId !== chatId ||
             latest.agent !== agent ||
-            latest.queue?.editing?.id !== edit?.id
+            latest.queue?.editing?.id !== edit?.id ||
+            latest.queue?.editing?.checkoutId !== edit?.checkoutId
           )
             return;
-          if (edit && queue) {
-            if (latest.queue?.editing?.text !== prompt) return;
+          if (checkout && latest.queue?.editing) {
             await dispatch({
               type: "queue",
               chatId,
-              revision: queue.revision,
-              change: { type: "apply", id: edit.id, text: prompt },
+              revision: latest.queue.revision,
+              change: {
+                type: "apply",
+                ...checkout,
+                text: latest.queue.editing.text,
+              },
             });
             return;
           }
@@ -430,7 +434,6 @@ export function AcpComposer({
             if (prompt !== "/fork") return;
             void dispatch({ type: "fork", chatId, command: true });
           } else void dispatch({ type: "send", chatId, text: latest.draft });
-          editing.current?.focus();
         }}
         access={access}
         actions={{

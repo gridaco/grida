@@ -1187,8 +1187,12 @@ actions.
   [video comment](desktop/src/main/acp-editor-input.ts) binds the current
   project, chat, agent and request ID. Main validates the display context
   and checks the JPEG markers and size before sending an optional frame
-  to an image-capable agent. The local transcript retains the note, context
-  and image digest. The agent can retain the submitted image under its own
+  to an image-capable agent. A queued frame stays in a private file beside
+  the chat catalog until handoff or removal. Main alone derives its path
+  from the digest, checks file ownership, size, mode, link count and content
+  on read, and drops unreferenced frames after committing the catalog.
+  A missing or changed frame holds the comment for review. The local
+  transcript retains the note, context and image digest. The agent can retain the submitted image under its own
   policy. [Workspace tests](desktop/src/main/acp-workspace.test.ts) cover
   stale targets, retries, image capability and draft isolation.
   Main rechecks the chat frame and workspace before copying its
@@ -1240,6 +1244,8 @@ actions.
   section changes and rejected writes. The [follow-up rules](editor/lib/agent-chat/acp-follow-ups.ts)
   bound waiting work and preserve independent message identities. Main
   checks the current chat, observed turn and queue revision before acting.
+  While editing, a checkout token binds changes to that exact edit even
+  when a different row advances. A new checkout replaces the token.
   [Turn settings](desktop/src/main/acp-turn-settings.ts) bind each waiting
   message to its choices. Only the idle session can apply those settings.
   Main rechecks the live offers and the exact permission description before

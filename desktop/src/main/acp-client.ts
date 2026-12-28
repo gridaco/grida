@@ -1124,15 +1124,25 @@ export class AcpClient {
     }
   }
 
+  private promptBlocks(text: string, frame?: string) {
+    if (frame && !this.supportsImages)
+      throw new ClientError("This agent cannot receive video frames.");
+    validatePromptText(text);
+    return [
+      { type: "text" as const, text },
+      ...(frame
+        ? [{ type: "image" as const, mimeType: "image/jpeg", data: frame }]
+        : []),
+    ];
+  }
+
   async prompt(
     text: string,
     userId?: string,
     frame?: string
   ): Promise<AcpPromptReceipt> {
     const sessionId = this.idleSession();
-    if (frame && !this.supportsImages)
-      throw new ClientError("This agent cannot receive video frames.");
-    validatePromptText(text);
+    const prompt = this.promptBlocks(text, frame);
     this.turnEvents.reset();
     this.childActivity.beginTurn();
     const turn = (this.activePrompt = new ForegroundTurn(userId));
@@ -1148,12 +1158,7 @@ export class AcpClient {
       const result = await this.connection.agent.request(session.prompt, {
         sessionId,
         idempotencyKey: randomUUID(),
-        prompt: [
-          { type: "text", text },
-          ...(frame
-            ? [{ type: "image" as const, mimeType: "image/jpeg", data: frame }]
-            : []),
-        ],
+        prompt,
       });
       // A v2 prompt response acknowledges insertion. Only the session's
       // running → idle transition ends this turn, in either delivery order.
@@ -1209,7 +1214,8 @@ export class AcpClient {
    * adapter-specific steering receipt may only acknowledge delivery. */
   async steer(
     text: string,
-    activeUserId: string
+    activeUserId: string,
+    frame?: string
   ): Promise<"injected" | "promptRequired" | "cancelled"> {
     const sessionId = this.sessionId;
     const turn = this.activePrompt;
@@ -1222,7 +1228,7 @@ export class AcpClient {
       this.stopping
     )
       throw new ClientError("Cannot steer this turn.");
-    validatePromptText(text);
+    const prompt = this.promptBlocks(text, frame);
     if (!turn.running || !turn.messageId || this.reviews.size)
       return "promptRequired";
 
@@ -1237,7 +1243,7 @@ export class AcpClient {
         {
           sessionId,
           idempotencyKey: randomUUID(),
-          prompt: [{ type: "text", text }],
+          prompt,
         }
       );
       if (this.closed) throw this.closed;

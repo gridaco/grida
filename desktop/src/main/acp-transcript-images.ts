@@ -47,35 +47,39 @@ function digests(chats: History[]) {
           found.set(item.digest, item.mime);
   return found;
 }
+/** Both pending inputs and agent previews live beside the private catalog.
+ * The caller must verify the content against the owning record. */
+export function readPrivateImage(path: string, limit: number) {
+  const fd = openSync(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  );
+  try {
+    const info = fstatSync(fd);
+    if (
+      !info.isFile() ||
+      info.nlink !== 1 ||
+      info.uid !== process.getuid?.() ||
+      (info.mode & 0o077) !== 0 ||
+      info.size > limit
+    )
+      throw Error("Invalid image");
+    const bytes = Buffer.alloc(info.size);
+    if (readSync(fd, bytes) !== bytes.length) throw Error("Invalid image");
+    return bytes;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export namespace AcpTranscriptImages {
   export function read(file: string, chat: History, id: string) {
     const mime = digests([chat]).get(id);
     if (!mime || !/^[a-f0-9]{64}$/.test(id)) throw Error("Unknown image");
-    const fd = openSync(
-      file + "." + id,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-    );
-    try {
-      const info = fstatSync(fd);
-      if (
-        !info.isFile() ||
-        info.nlink !== 1 ||
-        info.uid !== process.getuid?.() ||
-        (info.mode & 0o077) !== 0 ||
-        info.size > maxBytes
-      )
-        throw Error("Invalid image");
-      const bytes = Buffer.alloc(info.size);
-      if (
-        readSync(fd, bytes) !== bytes.length ||
-        hash(bytes) !== id ||
-        !dimensions(bytes, mime)
-      )
-        throw Error("Invalid image");
-      return bytes;
-    } finally {
-      closeSync(fd);
-    }
+    const bytes = readPrivateImage(file + "." + id, maxBytes);
+    if (hash(bytes) !== id || !dimensions(bytes, mime))
+      throw Error("Invalid image");
+    return bytes;
   }
   export function retain(
     file: string,

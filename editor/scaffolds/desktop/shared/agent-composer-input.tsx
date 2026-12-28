@@ -37,6 +37,7 @@ import {
   LoaderCircleIcon,
   MicIcon,
   SquareIcon,
+  Undo2Icon,
 } from "lucide-react";
 import { isDesktopVoiceReady } from "@grida/desktop-bridge";
 import type { NativeChatSkillReference } from "@grida/desktop-bridge";
@@ -390,6 +391,13 @@ function AgentComposerInner({
 
   const editingId = editing?.id;
   const controlled = prompt !== undefined;
+  const { focusSelection } = composer;
+  useLayoutEffect(() => {
+    // A controlled checkout removes the row that owned the Edit menu. Keep
+    // the mounted textbox and leave any new keyboard destination alone.
+    if (controlled && editingId && document.activeElement === document.body)
+      focusSelection();
+  }, [controlled, editingId, focusSelection]);
   const [submission] = useState(() => new AgentComposerSubmission());
   const submitScope = useMemo(
     () => ({}),
@@ -557,9 +565,21 @@ function AgentComposerInner({
   const requestSubmit = () =>
     submission.request(() => submitIntentRef.current, voice);
 
-  const primaryAction =
+  const empty = !allowEmptySubmit && !composer.snapshot.text.trim();
+  const cancelEdit =
+    editing && empty && !voiceState.active
+      ? {
+          label: "Cancel edit",
+          icon: <Undo2Icon className="size-4" />,
+          onClick: () => {
+            focusSelection();
+            editing.onCancel();
+          },
+        }
+      : undefined;
+  const primaryAction: AgentComposerInputProps["emptyAction"] =
     voiceState.active || editing
-      ? undefined
+      ? cancelEdit
       : isStreaming
         ? {
             label: "Stop",
@@ -567,7 +587,7 @@ function AgentComposerInner({
             onClick: onStop,
             confirmWithEscape: true,
           }
-        : !allowEmptySubmit && !composer.snapshot.text.trim()
+        : empty
           ? emptyAction
           : undefined;
   const sending = isQueueing || submitting || voiceState.sendPending;
@@ -593,7 +613,7 @@ function AgentComposerInner({
     : (primaryAction?.label ?? submitLabel);
   const actionKey = actionBusy
     ? undefined
-    : escapeAction
+    : escapeAction || cancelEdit
       ? "Escape"
       : primaryAction
         ? undefined
@@ -840,7 +860,7 @@ function AgentComposerInner({
         <div className="shrink-0">
           <ComposerToolbarTooltip
             label={actionBusy ? undefined : primaryAction?.label}
-            shortcut={escapeAction ? "Esc ×2" : undefined}
+            shortcut={escapeAction ? "Esc ×2" : cancelEdit ? "Esc" : undefined}
           >
             <Button
               type="button"
@@ -864,7 +884,12 @@ function AgentComposerInner({
                 if (primaryAction) {
                   setConfirmUntil(0);
                   primaryAction.onClick();
-                } else void requestSubmit();
+                } else {
+                  // Return focus before the button can become Stop or disable
+                  // itself. An asynchronous receipt must never take focus.
+                  focusSelection();
+                  void requestSubmit();
+                }
               }}
             >
               {actionBusy ? (

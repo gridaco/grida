@@ -6,6 +6,7 @@ import {
   mkdirSync,
   renameSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -13,6 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { AcpVideoInput } from "../../renderer/acp-video-input";
+import { VideoCommentChat } from "../../renderer/video-comment-chat";
 import { FilmChatContext } from "../../../editor/lib/desktop/film-chat-context";
 import type { AcpAction, AcpView } from "../acp-contract";
 import {
@@ -806,12 +809,31 @@ describe("local follow-ups", () => {
     ).rejects.toThrow("Queue changed");
     await changeQueue(w, { type: "remove", id: items[1].id });
     await changeQueue(w, { type: "edit", id: items[2].id });
-    await changeQueue(w, { type: "write", id: items[2].id, text: "edited" });
+    const edit = w.view().queue!;
+    const request = {
+      type: "queue",
+      chatId: w.view().chatId,
+      revision: edit.revision,
+    } as const;
+    const write = {
+      type: "write",
+      id: items[2].id,
+      checkoutId: edit.editing!.checkoutId,
+      text: "edited",
+    } as const;
+    await w.dispatch({ ...request, change: write });
     expect(w.view().canSteer).toBe(false);
     turn.resolve("completed");
     await setImmediate();
     expect(peer.prompt).toHaveBeenLastCalledWith("one", items[0].id);
     expect(w.view().queue?.editing?.text).toBe("edited");
+    expect(w.view().queue?.revision).not.toBe(request.revision);
+    await w.dispatch({ ...request, change: { ...write, type: "cancel" } });
+    await changeQueue(w, { type: "edit", id: write.id });
+    await expect(w.dispatch({ ...request, change: write })).rejects.toThrow(
+      "Queue changed"
+    );
+    expect(w.view().queue?.editing?.text).toBe("two");
     next.resolve("completed");
     await setImmediate();
     expect(w.view().status).toBe("idle");
@@ -980,7 +1002,11 @@ describe("local follow-ups", () => {
     await w.close();
     const resumed = agent();
     const other = open();
-    expect(other.view().queue?.editing).toEqual({ id, text: "unfinished" });
+    expect(other.view().queue?.editing).toMatchObject({
+      id,
+      text: "unfinished",
+      checkoutId: expect.any(String),
+    });
     await changeQueue(other, { type: "cancel", id });
     expect(resumed.prompt).not.toHaveBeenCalled();
     await changeQueue(other, { type: "resume" });
@@ -1036,8 +1062,9 @@ describe("local follow-ups", () => {
     const correctionId = w.view().queue!.steeringId!;
     peer.emit({ type: "text", text: "after" });
     expect(TranscriptActivity.project(w.view().messages[1])).toHaveLength(1);
-    receipt.resolve("injected");
     await pending;
+    receipt.resolve("injected");
+    await setImmediate();
     expect(w.view().queue).toBeUndefined();
     turn.resolve("completed");
     await setImmediate();
@@ -1107,20 +1134,20 @@ describe("local follow-ups", () => {
     await send(w, "start");
     const turnId = w.view().turnId!;
     await enqueue(w, "correction");
-    await enqueue(w, "follow up");
     const { items } = w.view().queue!;
     await expect(
       changeQueue(w, { type: "steer", id: items[0].id, turnId: "other" })
     ).rejects.toThrow("Cannot steer this turn");
-    const steering = changeQueue(w, { type: "steer", id: items[0].id, turnId });
+    await changeQueue(w, { type: "steer", id: items[0].id, turnId });
+    await enqueue(w, "follow up");
+    const followUp = w.view().queue!.items[1];
     turn.resolve("completed");
     await setImmediate();
     expect(peer.prompt).toHaveBeenCalledTimes(1);
     receipt.resolve("injected");
-    await steering;
     await setImmediate();
     expect(peer.prompt).toHaveBeenCalledTimes(2);
-    expect(peer.prompt).toHaveBeenLastCalledWith("follow up", items[1].id);
+    expect(peer.prompt).toHaveBeenLastCalledWith("follow up", followUp.id);
     expect(peer.steer).toHaveBeenCalledExactlyOnceWith("correction", turnId);
   });
 
@@ -3911,10 +3938,10 @@ describe("Project chat tab groups", () => {
 });
 
 describe("Videos comments in local chats", () => {
-  function setup() {
+  function setup(followUp: "steer" | "queue" = "queue") {
     const { host, open, w: ordinary } = fixture();
     const film = { projectId: "film", entry: "composition.timeline" };
-    Object.assign(host, { film });
+    Object.assign(host, { film, followUp: () => followUp });
     const w = open();
     const { chatId, agent } = w.view();
     const comment: Extract<AcpAction, { type: "capturedInput" }> = {
@@ -3939,14 +3966,12 @@ describe("Videos comments in local chats", () => {
     const turn = peer.pending();
     await draft(w, "unsent draft");
     await w.dispatch(comment);
+    await setImmediate();
     expect(w.view().status).toBe("running");
     await w.dispatch(comment);
     await expect(
       w.dispatch({ ...comment, text: "Something else" })
     ).rejects.toThrow("changed");
-    await expect(
-      w.dispatch({ ...comment, requestId: crypto.randomUUID() })
-    ).rejects.toThrow("Wait");
     const frame = Buffer.from(comment.frame!).toString("base64");
     expect(peer.prompt).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining("composition.timeline"),
@@ -3972,6 +3997,194 @@ describe("Videos comments in local chats", () => {
     expect(restored.view().messages[0]).toEqual(first);
     await restored.dispatch(comment);
     expect(peer.prompt).toHaveBeenCalledOnce();
+  });
+
+  it("takes a second frame during startup, preserving the original capture across checkout and delivery", async () => {
+    const { w, comment, host } = setup();
+    const peer = agent();
+    const turn = peer.pending();
+    await draft(w, "unsent");
+    const connecting = Promise.withResolvers<string>();
+    peer.start.mockReturnValueOnce(connecting.promise);
+    await w.dispatch(comment);
+    await setImmediate();
+    expect(peer.start).toHaveBeenCalledOnce();
+    await draft(w, "unsent newer draft");
+    const second = {
+      ...comment,
+      requestId: crypto.randomUUID(),
+      text: "right",
+      frame: Uint8Array.of(255, 216, 88, 255, 217),
+    };
+    const frame = Buffer.from(second.frame).toString("base64");
+    await w.dispatch(second);
+    expect(w.view().queue?.items.map((item) => item.id)).toEqual([
+      comment.requestId,
+      second.requestId,
+    ]);
+    connecting.resolve("session");
+    await setImmediate();
+    await w.dispatch(second);
+    await expect(
+      w.dispatch({ ...second, frame: comment.frame })
+    ).rejects.toThrow("changed");
+    expect(w.view().queue?.items).toEqual([
+      {
+        id: second.requestId,
+        text: "right",
+        commentLabel: "Picture region · Frame 23",
+      },
+    ]);
+    expect(readFileSync(host.file, "utf8")).not.toContain(frame);
+    second.frame.fill(0);
+    await changeQueue(w, { type: "edit", id: second.requestId });
+    await changeQueue(w, { type: "apply", id: second.requestId, text: "" });
+    turn.resolve("completed");
+    await setImmediate();
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    expect(peer.prompt).toHaveBeenLastCalledWith(
+      second.messageContext.modelText,
+      second.requestId,
+      frame
+    );
+    expect(w.view().draft).toBe("unsent newer draft");
+    expect(w.view().messages[2]).toMatchObject({
+      id: second.requestId,
+      messageContext: second.messageContext,
+      text: "",
+    });
+    expect(
+      readdirSync(join(host.file, "..")).some((name) =>
+        name.includes(".pending-")
+      )
+    ).toBe(false);
+  });
+
+  it("steers the observed turn once, then queues a concurrent comment and verifies both on replay", async () => {
+    const { w: chat, comment, host, open } = setup("steer");
+    const peer = agent();
+    const turn = peer.pending();
+    const receipt = Promise.withResolvers<"injected">();
+    peer.steer.mockReturnValueOnce(receipt.promise);
+    // Cross the real Videos → chat boundary. Only IPC and the agent are fake.
+    const video = new VideoCommentChat();
+    const unbind = video.bind(
+      new AcpVideoInput(
+        {
+          read: () => ({ view: chat.view() }),
+          subscribe(listener) {
+            host.publish.mockImplementation(listener);
+            return () => host.publish.mockReset();
+          },
+        },
+        { dispatch: (action) => chat.dispatch(action) }
+      )
+    );
+    onTestFinished(unbind);
+    await send(chat, "start");
+    const turnId = video.readTurnId();
+    expect(turnId).toBe(chat.view().turnId);
+    const correction = { ...comment, turnId };
+    const note = {
+      text: comment.text,
+      label: "Picture region · Frame 23",
+      context: '{"frame":23}',
+    };
+    const image = new File([new Uint8Array(comment.frame!)], "capture.jpg", {
+      type: "image/jpeg",
+    });
+    const signal = new AbortController().signal;
+    await video.submit(
+      { ...note, image },
+      comment.requestId,
+      signal,
+      video.readTarget()!,
+      turnId
+    );
+    const later = { requestId: crypto.randomUUID(), text: "then left" };
+    await video.submit(
+      { ...note, text: later.text },
+      later.requestId,
+      signal,
+      video.readTarget()!,
+      turnId
+    );
+    expect(chat.view().queue?.items).toHaveLength(2);
+    const prompt = comment.messageContext.modelText + "\n\n" + comment.text;
+    expect(peer.steer).toHaveBeenCalledExactlyOnceWith(
+      prompt,
+      turnId,
+      Buffer.from(comment.frame!).toString("base64")
+    );
+    receipt.resolve("injected");
+    turn.resolve("completed");
+    await setImmediate();
+    await chat.dispatch(correction);
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    expect(peer.prompt).toHaveBeenLastCalledWith(
+      expect.stringContaining("then left"),
+      later.requestId
+    );
+    await chat.close();
+    const other = open();
+    const resumed = agent();
+    await send(other, "continue");
+    expect(resumed.start.mock.calls[0][2]?.[1]).toEqual({
+      id: comment.requestId,
+      text: prompt,
+      frameDigest: expect.any(String),
+    });
+  });
+
+  it("holds queued frames on restart and refuses to send missing or substituted bytes", async () => {
+    const { w, comment, host, open } = setup();
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "start");
+    await w.dispatch(comment);
+    await w.dispatch({ type: "stop", chatId: w.view().chatId });
+    turn.resolve("cancelled");
+    await setImmediate();
+    await w.close();
+    const other = open();
+    expect(other.view().queue?.held).toBe(true);
+    const folder = join(host.file, "..");
+    const name = readdirSync(folder).find((name) =>
+      name.includes(".pending-")
+    )!;
+    writeFileSync(join(folder, name), Uint8Array.of(255, 216, 23, 255, 217));
+    const resumed = agent();
+    await changeQueue(other, { type: "resume" });
+    await setImmediate();
+    expect(resumed.prompt).not.toHaveBeenCalled();
+    expect(other.view().error).toContain("frame");
+    expect(other.view().queue?.held).toBe(true);
+    await changeQueue(other, { type: "remove", id: comment.requestId });
+    expect(existsSync(join(folder, name))).toBe(false);
+  });
+
+  it("rolls back a failed capture save and distinguishes a refused prompt from an accepted retry", async () => {
+    const { w, comment, host } = setup();
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "start");
+    renameSync(host.file, host.file + ".backup");
+    mkdirSync(host.file);
+    await expect(w.dispatch(comment)).rejects.toThrow("save local history");
+    expect(w.view().queue).toBeUndefined();
+    expect(
+      readdirSync(join(host.file, "..")).some((name) =>
+        name.includes(".pending-")
+      )
+    ).toBe(false);
+    renameSync(host.file, host.file + ".unavailable");
+    renameSync(host.file + ".backup", host.file);
+    await w.dispatch(comment);
+    peer.prompt.mockRejectedValueOnce(new PromptRejected("Declined"));
+    turn.resolve("completed");
+    await setImmediate();
+    await expect(w.dispatch(comment)).rejects.toThrow("declined");
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
   });
 
   it("rejects a changed project, chat, agent, image or context before connecting", async () => {
@@ -4002,7 +4215,21 @@ describe("Videos comments in local chats", () => {
     const { w, comment } = setup();
     const peer = agent(undefined, false);
     await draft(w, "draft");
-    await expect(w.dispatch(comment)).rejects.toThrow("captured video frame");
+    await w.dispatch(comment);
+    await setImmediate();
+    expect(w.view().error).toContain("captured video frame");
+    expect(w.view().chats[0]).toMatchObject({
+      draftOnly: false,
+      title: comment.text,
+    });
+    await expect(
+      w.dispatch({
+        type: "select",
+        agent: comment.agent === "codex" ? "claude" : "codex",
+      })
+    ).rejects.toThrow("Start a new chat");
+    expect(w.view().queue?.held).toBe(true);
+    await changeQueue(w, { type: "remove", id: comment.requestId });
     expect(peer.prompt).not.toHaveBeenCalled();
     expect(w.view()).toMatchObject({ draft: "draft", messages: [] });
     const next = agent();

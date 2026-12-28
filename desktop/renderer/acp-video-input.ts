@@ -3,7 +3,13 @@ import { FilmChatContext } from "../../editor/lib/desktop/film-chat-context";
 import type { AcpChatController } from "@/scaffolds/desktop/workbench/acp-chat-controller";
 import type { AcpBridge } from "../src/acp-contract";
 import { VideoCommentChat, type VideoChatInput } from "./video-comment-chat";
+import { VideoCommentDeliveryError } from "./video-comment-delivery";
 import { VideoCommentWindow } from "./video-comment-window";
+
+type SelectedChat = Pick<AcpChatController, "read"> & {
+  subscribe(listener: () => void): () => void;
+};
+type Delivery = Pick<AcpBridge, "dispatch">;
 
 // (see test/desktop-agent-chat-video-comments.md)
 /** Share the editor's capture, retry and pop-out delivery with ordinary Chat.
@@ -13,8 +19,8 @@ export class AcpVideoInput implements VideoChatInput {
   private selected: string | null = null;
 
   constructor(
-    private readonly controller: AcpChatController,
-    private readonly bridge: AcpBridge
+    private readonly controller: SelectedChat,
+    private readonly bridge: Delivery
   ) {}
 
   readonly subscribe = (listener: () => void) =>
@@ -28,7 +34,7 @@ export class AcpVideoInput implements VideoChatInput {
       this.selected = selected;
       this.scope++;
     }
-    return { scope: selected ? this.scope : 0, selected };
+    return { scope: selected ? this.scope : 0, selected, turnId: view?.turnId };
   }
 
   get capturedInputScope() {
@@ -41,22 +47,16 @@ export class AcpVideoInput implements VideoChatInput {
   ) {
     const view = this.controller.read().view;
     if (!view?.film || scope !== this.capturedInputScope)
-      throw new Error("The selected chat changed.");
+      throw new VideoCommentDeliveryError("The selected chat changed.", false);
     const { image, requestId, text, messageContext } = input;
-    if (
-      image &&
-      (image.type !== "image/jpeg" ||
-        !image.size ||
-        image.size > FilmChatContext.maxFrameBytes)
-    )
-      throw new Error("The captured video frame is unavailable.");
-    const frame = image && new Uint8Array(await image.arrayBuffer());
+    const frame = image && (await this.readFrame(image));
     if (scope !== this.capturedInputScope)
-      throw new Error("The selected chat changed.");
+      throw new VideoCommentDeliveryError("The selected chat changed.", false);
     await this.bridge.dispatch({
       type: "capturedInput",
       projectId: view.film.projectId,
       chatId: view.chatId,
+      turnId: input.turnId,
       agent: view.agent,
       requestId,
       text,
@@ -65,8 +65,26 @@ export class AcpVideoInput implements VideoChatInput {
     });
   }
 
-  static popup(bridge: AcpBridge) {
-    return (controller: AcpChatController) => {
+  private async readFrame(image: File) {
+    const unavailable = new VideoCommentDeliveryError(
+      "The captured video frame is unavailable.",
+      false
+    );
+    if (
+      image.type !== "image/jpeg" ||
+      !image.size ||
+      image.size > FilmChatContext.maxFrameBytes
+    )
+      throw unavailable;
+    try {
+      return new Uint8Array(await image.arrayBuffer());
+    } catch {
+      throw unavailable;
+    }
+  }
+
+  static popup(bridge: Delivery) {
+    return (controller: SelectedChat) => {
       const chat = new VideoCommentChat();
       const unbind = chat.bind(new AcpVideoInput(controller, bridge));
       let channel: string | undefined;

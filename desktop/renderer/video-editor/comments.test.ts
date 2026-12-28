@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { VideoCommentSubmission } from "../video-comment-submission";
 import type { VideoWorkspaceController } from "../video-workspace-controller";
 import { mountCommentOverlay } from "./comment-overlay";
 import { mountVideoComments } from "./comments";
@@ -44,7 +45,13 @@ class ElementFixture extends EventTarget {
   );
 }
 
-function editor({ mediaSkimming = false } = {}) {
+function editor({
+  mediaSkimming = false,
+  submitComment = vi.fn<VideoWorkspaceController["trySubmitComment"]>(),
+}: {
+  mediaSkimming?: boolean;
+  submitComment?: VideoWorkspaceController["trySubmitComment"];
+} = {}) {
   const elements = Object.fromEntries(
     [
       "comment-tools",
@@ -190,7 +197,7 @@ function editor({ mediaSkimming = false } = {}) {
     media: { clearSkim: clearMediaSkim, contextFor: () => undefined },
     contextDismissal,
     editingText: () => false,
-    submitComment: vi.fn<VideoWorkspaceController["trySubmitComment"]>(),
+    submitComment,
     onDraftChange:
       vi.fn<(draft?: { label: string; signal: AbortSignal }) => void>(),
     report: vi.fn<(error: unknown) => void>(),
@@ -425,6 +432,53 @@ test("canceling a Comment-tool press releases its skim hold without opening a dr
     expect(editorScope.backdrop.hidden).toBe(true);
   } finally {
     editorScope.dispose();
+  }
+});
+
+test("a second timeline note stays open until the first handoff settles", async () => {
+  const first = Promise.withResolvers<void>();
+  const deliver =
+    vi.fn<ConstructorParameters<typeof VideoCommentSubmission>[1]>();
+  deliver.mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
+  const submission = new VideoCommentSubmission(
+    () => ({
+      workspaceId: "workspace",
+      projectId: "film",
+      window: null,
+      target: "chat",
+    }),
+    deliver
+  );
+  const { elements, pointer, shell, dispose } = editor({
+    submitComment: submission.trySubmit,
+  });
+  const form = elements["comment-composer"];
+  const input = elements["comment-text"];
+  const send = () => form.dispatchEvent(new Event("submit"));
+  const write = async (frame: number, text: string) => {
+    pointer("contextmenu", shell, elements.timeline, [frame, 50]);
+    await vi.waitFor(() => expect(form.hidden).toBe(false));
+    input.value = text;
+    send();
+  };
+  try {
+    await write(25, "Start here");
+    expect(form.hidden).toBe(true);
+    await write(40, "Finish here");
+    expect(form.hidden).toBe(false);
+    expect(input.value).toBe("Finish here");
+    expect(elements["comment-error"].textContent).toMatch(/previous comment/);
+    expect(deliver).toHaveBeenCalledOnce();
+    first.resolve();
+    await first.promise;
+    send();
+    expect(form.hidden).toBe(true);
+    expect(deliver.mock.calls[1]?.[0]).toMatchObject({
+      text: "Finish here",
+      label: "Timeline · Frame 40",
+    });
+  } finally {
+    dispose();
   }
 });
 

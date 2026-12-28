@@ -771,10 +771,16 @@ resends an unfinished turn. Check the transcript before retrying a message
 marked unconfirmed. A correction stays in the queue until the agent confirms
 it entered the conversation. An explicit refusal pauses the queue for review.
 
-For Claude and Codex, follow-ups accept text and inline workspace file
-references. Clear an active editor selection before sending a follow-up.
-Send frame comments and session commands separately when the agent is idle.
-The development app keeps up to 20 waiting messages per chat.
+For Claude and Codex, follow-ups accept text, inline workspace file
+references and [Videos comments](../docs/editor/video/comments.md).
+A comment carries the original clip or frame even if you move the playhead.
+It leaves the composer draft alone. You can queue another message while
+a correction is pending. Send session commands when the agent is idle.
+Clear an active editor selection before sending a typed follow-up.
+
+The development app keeps up to 20 waiting messages per chat. Press ↑ in an
+empty composer to edit the last waiting message. Enter saves the edit and
+Escape restores the original. Both leave the composer ready for typing.
 
 You can change the model, effort, access and other available options while
 a reply runs. Each [queued message](../docs/agent/controls.md#queue-work-for-later)

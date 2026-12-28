@@ -1106,6 +1106,41 @@ const waiting = {
   held: false,
 };
 
+it.each(["Enter", "Send"])(
+  "keeps the next draft focused across a delayed %s submission",
+  async (method) => {
+    const { dispatch, update } = await setup({ draft: "First" });
+    const receipt = Promise.withResolvers<void>();
+    dispatch.mockImplementationOnce(() => receipt.promise);
+    if (method === "Enter") await userEvent.keyboard("{Enter}");
+    else await send.click();
+    await expectPrompt("");
+    await expect.element(input).toHaveFocus();
+    await expect.element(input).toHaveAttribute("aria-readonly", "true");
+    update({ ...running, draft: "" });
+    receipt.resolve();
+    await expect.element(stop).toBeEnabled();
+    await expect.element(input).toHaveAttribute("aria-readonly", "false");
+    await userEvent.keyboard("Next");
+    await expectPrompt("Next");
+  }
+);
+
+it("leaves focus where the user moved it before a follow-up receipt", async () => {
+  const { dispatch, update } = await setup({ ...running, draft: "Later" });
+  const receipt = Promise.withResolvers<void>();
+  dispatch.mockImplementationOnce(() => receipt.promise);
+  await send.click();
+  const other = document.createElement("button");
+  document.body.append(other);
+  other.focus();
+  update({ draft: "", queue: waiting });
+  receipt.resolve();
+  await expectPrompt("");
+  await expect.element(stop).toBeEnabled();
+  expect(other).toHaveFocus();
+});
+
 it.each([
   ["claude", undefined, false, "queue"],
   ["codex", "steer", true, "steer"],
@@ -1134,6 +1169,7 @@ it.each([
     });
     update({ draft: "", queue: waiting });
     await expectPrompt("");
+    await expect.element(input).toHaveFocus();
     await expect.element(stop).toBeEnabled();
     await stop.click();
     expect(dispatch).toHaveBeenLastCalledWith({
@@ -1247,7 +1283,11 @@ it("edits a waiting message without replacing the ordinary draft and Esc restore
   const edit = { ...waiting, revision: "r2", editing: waiting.items[0] };
   update({ queue: edit });
   await expectPrompt("First follow-up");
-  await input.click();
+  await expect.element(input).toHaveFocus();
+  await expect.element(page.getByText("Next follow-up")).toBeVisible();
+  expect(
+    page.getByRole("button", { name: "More queue actions" }).all()
+  ).toHaveLength(1);
   await userEvent.keyboard("{End}! ");
   await expectPrompt("First follow-up! ");
   expect(dispatch).toHaveBeenLastCalledWith({
@@ -1268,7 +1308,7 @@ it("edits a waiting message without replacing the ordinary draft and Esc restore
   await expectPrompt("My normal draft");
   update({ queue: edit });
   await expectPrompt("First follow-up");
-  await input.click();
+  await expect.element(input).toHaveFocus();
   await userEvent.keyboard("{Escape}");
   expect(dispatch).toHaveBeenLastCalledWith({
     type: "queue",
@@ -1279,6 +1319,105 @@ it("edits a waiting message without replacing the ordinary draft and Esc restore
   update({ queue: waiting });
   await expectPrompt("My normal draft");
   expect(dispatch.mock.calls.every(([a]) => a.type === "queue")).toBe(true);
+});
+
+it.each(["Enter", "Escape"])(
+  "checks out a queued row with ArrowUp and accepts typing and %s before the receipt",
+  async (key) => {
+    const item = waiting.items[0];
+    const queue = { ...waiting, items: [item] };
+    const { dispatch, update } = await setup({ ...running, queue });
+    const receipt = Promise.withResolvers<void>();
+    const checkout = { id: item.id, checkoutId: "checkout" };
+    dispatch.mockImplementationOnce(async () => {
+      update({
+        queue: {
+          ...queue,
+          revision: "r2",
+          editing: { ...checkout, text: item.text },
+        },
+      });
+      await receipt.promise;
+    });
+    await userEvent.keyboard(`{ArrowUp}!{${key}}`);
+    await expect
+      .element(page.getByTestId("workspace-composer-tray"))
+      .not.toBeInTheDocument();
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "queue",
+      chatId: "current",
+      revision: "r2",
+      change:
+        key === "Escape"
+          ? { type: "cancel", ...checkout }
+          : { type: "apply", ...checkout, text: "First follow-up!" },
+    });
+    update({ queue });
+    receipt.resolve();
+    await expectPrompt("");
+    await expect.element(input).toHaveFocus();
+  }
+);
+
+it.each(["Cancel edit", "Escape", "Undo"])(
+  "keeps an emptied queue edit on Enter and restores the draft with %s",
+  async (method) => {
+    const { dispatch, update } = await setup({
+      ...running,
+      draft: "Ordinary",
+      queue: { ...waiting, editing: waiting.items[0] },
+    });
+    await userEvent.keyboard(`{${mod}>}a{/${mod}}{Backspace}{Enter}`);
+    const cancel = page.getByRole("button", { name: "Cancel edit" });
+    await expect.element(cancel).toHaveAttribute("aria-keyshortcuts", "Escape");
+    await expectPrompt("");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "queue",
+      chatId: "current",
+      revision: "r1",
+      change: { type: "write", id: "one", text: "" },
+    });
+    if (method === "Undo") {
+      const undo = `{${mod}>}z{/${mod}}`;
+      await userEvent.keyboard(undo);
+      await expectPrompt("First follow-up");
+      await userEvent.keyboard(undo);
+    } else if (method === "Escape") await userEvent.keyboard("{Escape}");
+    else await cancel.click();
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "queue",
+      chatId: "current",
+      revision: "r1",
+      change: { type: "cancel", id: "one" },
+    });
+    update({ queue: waiting });
+    await expectPrompt("Ordinary");
+    await expect.element(input).toHaveFocus();
+    await expect.element(page.getByText("First follow-up")).toBeVisible();
+  }
+);
+
+it("keeps the frame context attached when saving a queued comment without extra text", async () => {
+  const item = { id: "frame", commentLabel: "Frame 42", text: "" };
+  const queue = { ...waiting, items: [item] };
+  const { dispatch, update } = await setup({ ...running, queue });
+  await expect.element(page.getByText("Frame 42")).toBeVisible();
+  update({ queue: { ...queue, editing: { id: item.id, text: "" } } });
+  await expect
+    .element(page.getByTestId("workspace-composer-tray"))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByText("Frame 42")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Clear selection" }))
+    .not.toBeInTheDocument();
+  await expect.element(send).toBeEnabled();
+  await userEvent.keyboard("{Enter}");
+  expect(dispatch).toHaveBeenLastCalledWith({
+    type: "queue",
+    chatId: "current",
+    revision: "r1",
+    change: { type: "apply", id: "frame", text: "" },
+  });
 });
 
 it("keeps held rows visible until resumed and recalls the last queued message before history", async () => {
@@ -1354,7 +1493,7 @@ it("clears only the accepted follow-up and preserves new typing over a stream up
   });
   update({ queue: waiting, draft: "" });
   await expectPrompt("");
-  await input.click();
+  await expect.element(input).toHaveFocus();
   await userEvent.keyboard("Newer");
   update({ queue: waiting, draft: "" });
   await expectPrompt("Newer");

@@ -26,6 +26,7 @@ import type {
   AcpIndex,
   AcpView,
 } from "@/lib/agent-chat/acp-contract";
+import { AcpOutgoing } from "@/lib/agent-chat/acp-outgoing";
 import { AcpChatController } from "./acp-chat-controller";
 import { DisplayedReply, useDisplayedReplyTarget } from "./displayed-reply";
 import { PanelIsPresented } from "./workbench-panel-content";
@@ -128,6 +129,7 @@ export function AcpChatPane({
     controller,
     scope: view ? view.agent + ":" + view.chatId : "",
     queuedInput: view?.queue?.editing?.id,
+    queueCheckout: view?.queue?.editing?.checkoutId,
     available:
       panelPresented &&
       !inert &&
@@ -142,6 +144,8 @@ export function AcpChatPane({
         latest.view?.chatId === view.chatId &&
         latest.view.agent === view.agent &&
         latest.view.queue?.editing?.id === view.queue?.editing?.id &&
+        latest.view.queue?.editing?.checkoutId ===
+          view.queue?.editing?.checkoutId &&
         !AcpChatController.locksDraft(latest)
       );
     },
@@ -260,9 +264,7 @@ function Chat({
     ? view?.messages.findLast((message) => message.id === replyId)
     : undefined;
 
-  const empty =
-    !view ||
-    (!view.messages.length && !view.outgoing?.length && status === "idle");
+  const empty = !view || (!AcpOutgoing.hasInput(view) && status === "idle");
   const { opening, retryDefault } = usePreferredDraft(
     // While a selection is in flight the visible owner can still be stale.
     state.pending === "select" || state.pending === "new" ? undefined : agent,
@@ -273,7 +275,6 @@ function Chat({
         locked ||
         view.draft ||
         editing.current?.readDocument() ||
-        view.queue?.items.length ||
         permission ||
         questions.length ||
         view.parentChatId ||

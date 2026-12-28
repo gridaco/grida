@@ -1,3 +1,4 @@
+import { FilmChatContext } from "../../editor/lib/desktop/film-chat-context";
 import type { VideoComment } from "./video-comment-chat";
 import { VideoCommentDeliveryError } from "./video-comment-delivery";
 
@@ -6,11 +7,14 @@ type Destination = Readonly<{
   workspaceId: string;
   window: string | null;
   target: string;
+  /** Captured at Send, before a window probe, frame read or retry. */
+  turnId?: string;
 }>;
 
 type Snapshot = Readonly<{
   id: string;
   label: string;
+  text: string;
   status: "sending" | "retrying" | "failed" | "unconfirmed";
   message?: string;
   canRetry: boolean;
@@ -50,9 +54,15 @@ export class VideoCommentSubmission {
 
   readonly trySubmit = (comment: VideoComment): string | undefined => {
     if (this.entry)
-      return "Finish or dismiss the previous comment before sending this one.";
+      return this.sending
+        ? "The previous comment is still sending. Try again shortly."
+        : "Retry or dismiss the previous comment before sending this one.";
     const destination = this.destination();
     if (!destination) return "Chat is not ready for this video comment.";
+    // Keep the draft open if the editor cannot hand off this target. A pop-out
+    // still validates the received context independently before sending.
+    if (!FilmChatContext.comment(comment))
+      return "Choose a video target that can be attached to Chat.";
     const entry = {
       id: crypto.randomUUID(),
       comment: { ...comment },
@@ -105,9 +115,9 @@ export class VideoCommentSubmission {
     const previous = this.state;
     const attempt = new AbortController();
     this.sending = attempt;
+    const note = { id, label: comment.label, text: comment.text };
     this.publish({
-      id,
-      label: comment.label,
+      ...note,
       status: previous ? "retrying" : "sending",
       canRetry: false,
     });
@@ -125,8 +135,7 @@ export class VideoCommentSubmission {
         previous?.status === "unconfirmed" ||
         (error instanceof VideoCommentDeliveryError && error.unconfirmed);
       this.publish({
-        id,
-        label: comment.label,
+        ...note,
         status: unconfirmed ? "unconfirmed" : "failed",
         message: error instanceof Error ? error.message : String(error),
         canRetry: this.matchesDestination(entry),

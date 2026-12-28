@@ -1,6 +1,7 @@
 import {
   ACP_QUEUE_LIMIT,
   type AcpQueue as ViewQueue,
+  type AcpMessage,
   type AcpSettings,
   type AcpQueueChange,
 } from "./acp-contract";
@@ -10,8 +11,16 @@ import {
  */
 export namespace AcpFollowUps {
   const encoder = new TextEncoder();
-  type Row = ViewQueue["items"][number] & { settings?: AcpSettings.Selection };
-  /** Only the session owner retains settings. The view gets a plan marker. */
+  export type Capture = {
+    projectId: string;
+    messageContext: NonNullable<AcpMessage["messageContext"]>;
+    frameDigest?: string;
+  };
+  type Row = ViewQueue["items"][number] & {
+    settings?: AcpSettings.Selection;
+    capture?: Capture;
+  };
+  /** Only the session owner retains dispatch settings and editor evidence. */
   export type AcpQueue = Omit<ViewQueue, "items"> & { items: Row[] };
 
   function validText(text: string) {
@@ -21,16 +30,18 @@ export namespace AcpFollowUps {
       encoder.encode(text).byteLength <= 65536
     );
   }
-  function runnable(text: string) {
+  export function command(text: string) {
     return (
-      validText(text) &&
-      !!text.trim() &&
-      !/^\/(fork|plan)(?:\s|$)/i.test(text.trimStart()) &&
-      !/\s\/plan$/i.test(text.trimEnd())
+      /^\/(fork|plan)(?:\s|$)/i.test(text.trimStart()) ||
+      /\s\/plan$/i.test(text.trimEnd())
     );
   }
+  function runnable(text: string, capture?: Capture) {
+    if (capture) return validText(text);
+    return validText(text) && !!text.trim() && !command(text);
+  }
   function id(value: string) {
-    return typeof value === "string" && /^[0-9a-f-]{36}$/.test(value);
+    return typeof value === "string" && /^[0-9a-f-]{36}$/i.test(value);
   }
 
   export function valid(queue: AcpQueue) {
@@ -45,7 +56,12 @@ export namespace AcpFollowUps {
       return false;
     const seen = new Set<string>();
     for (const item of queue.items) {
-      if (!item || !id(item.id) || seen.has(item.id) || !runnable(item.text))
+      if (
+        !item ||
+        !id(item.id) ||
+        seen.has(item.id) ||
+        !runnable(item.text, item.capture)
+      )
         return false;
       seen.add(item.id);
     }
@@ -53,6 +69,8 @@ export namespace AcpFollowUps {
       (queue.editing === undefined ||
         (!!queue.editing &&
           seen.has(queue.editing.id) &&
+          (queue.editing.checkoutId === undefined ||
+            id(queue.editing.checkoutId)) &&
           validText(queue.editing.text))) &&
       (queue.steeringId === undefined ||
         (!queue.editing && seen.has(queue.steeringId)))
@@ -62,21 +80,26 @@ export namespace AcpFollowUps {
   export function append(
     queue: AcpQueue | undefined,
     text: string,
-    settings?: AcpSettings.Selection
+    settings?: AcpSettings.Selection,
+    captured?: { id: string; capture: Capture }
   ): AcpQueue {
     if (
-      !runnable(text) ||
-      queue?.editing ||
-      queue?.steeringId ||
+      !runnable(text, captured?.capture) ||
+      (!captured && queue?.editing) ||
       (queue?.items.length ?? 0) >= ACP_QUEUE_LIMIT
     )
       throw new Error("Cannot queue this message");
     return {
+      ...queue,
       revision: crypto.randomUUID(),
       held: queue?.held ?? false,
       items: [
         ...(queue?.items ?? []),
-        { id: crypto.randomUUID(), text, ...(settings && { settings }) },
+        {
+          ...(captured ?? { id: crypto.randomUUID() }),
+          text,
+          ...(settings && { settings }),
+        },
       ],
     };
   }
@@ -96,6 +119,29 @@ export namespace AcpFollowUps {
   export function next(queue?: AcpQueue): Row | undefined {
     if (!queue || queue.held || queue.steeringId) return;
     return queue.items.find((item) => item.id !== queue.editing?.id);
+  }
+
+  /** A checked-out row has its own lifetime. Advancing a neighbor changes
+   * the list revision but only a fresh checkout can replace this token. */
+  export function matchesEdit(
+    queue: ViewQueue | undefined,
+    revision: string,
+    change: AcpQueueChange
+  ) {
+    if (
+      change.type !== "apply" &&
+      change.type !== "write" &&
+      change.type !== "cancel"
+    )
+      return false;
+    const edit = queue?.editing;
+    return (
+      !!edit &&
+      edit.id === change.id &&
+      (change.checkoutId === undefined
+        ? queue?.revision === revision
+        : edit.checkoutId === change.checkoutId)
+    );
   }
 
   export function change(
@@ -134,7 +180,7 @@ export namespace AcpFollowUps {
           return {
             ...queue,
             revision,
-            editing: { id: item.id, text: item.text },
+            editing: { id: item.id, text: item.text, checkoutId: revision },
           };
         break;
       case "cancel":
@@ -142,10 +188,13 @@ export namespace AcpFollowUps {
         break;
       case "write":
         if (editing && validText(change.text))
-          return { ...queue, editing: { id: item.id, text: change.text } };
+          return {
+            ...queue,
+            editing: { ...queue.editing!, text: change.text },
+          };
         break;
       case "apply":
-        if (editing && runnable(change.text)) {
+        if (editing && runnable(change.text, item.capture)) {
           items[index] = { ...item, text: change.text };
           return { ...queue, items, revision, editing: undefined };
         }

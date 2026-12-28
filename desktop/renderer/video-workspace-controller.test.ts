@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest";
 import type { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
+import type { AcpBridge, AcpView } from "../src/acp-contract";
 import type { VideoHostState } from "../src/bridge/video-comment";
+import { AcpVideoInput } from "./acp-video-input";
 import { VideoCommentChat } from "./video-comment-chat";
 import { VideoCommentWindow } from "./video-comment-window";
 import { VideoWorkspaceController } from "./video-workspace-controller";
@@ -13,6 +15,41 @@ const workspace = {
   pinned: false,
 };
 const note = { text: "Tighten this cut", context: "Frame 7", label: "Frame 7" };
+
+function localChat(agent: AcpView["agent"]) {
+  const film = { projectId: "video-project", channel: crypto.randomUUID() };
+  const view: AcpView = {
+    workspace: workspace.name,
+    film,
+    agent,
+    chatId: "film-chat",
+    chats: [],
+    agents: [{ agent, available: true }],
+    draft: "Keep this for later",
+    status: "idle",
+    messages: [],
+    permissions: [],
+  };
+  const listeners = new Set<() => void>();
+  const controller = {
+    read: () => ({ view }),
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => listeners.delete(notify);
+    },
+  };
+  const dispatch = vi.fn<AcpBridge["dispatch"]>().mockResolvedValue(undefined);
+  return {
+    controller,
+    dispatch,
+    film,
+    view,
+    publish(change: Partial<AcpView>) {
+      Object.assign(view, change);
+      for (const notify of listeners) notify();
+    },
+  };
+}
 
 async function setup(
   initialScope: number | null,
@@ -79,6 +116,124 @@ it("requires a known window route and chat before taking ownership", async () =>
   expect(video.trySubmitComment(note)).toBeUndefined();
   await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
   expect(video.commentSubmission.read()).toBeNull();
+});
+
+it.each(["codex", "claude"] as const)(
+  "delivers a follow-up frame to the running %s chat without touching its draft",
+  async (agent) => {
+    const { video } = await setup(1);
+    const chat = localChat(agent);
+    const unbind = video.commentChat.bind(
+      new AcpVideoInput(chat.controller, chat)
+    );
+    try {
+      expect(video.trySubmitComment(note)).toBeUndefined();
+      const first = video.commentSubmission.read()!.id;
+      await vi.waitFor(() => expect(video.commentSubmission.read()).toBeNull());
+      chat.publish({ status: "running", turnId: "turn-1" });
+      const frame = new Uint8Array([255, 216, 255, 217]);
+      const image = new File([frame], "frame.jpg", { type: "image/jpeg" });
+      const next = { label: "Frame 15", context: "Frame 15", text: "", image };
+      expect(video.trySubmitComment(next)).toBeUndefined();
+      chat.publish({ turnId: "turn-2" });
+      const second = video.commentSubmission.read()!.id;
+      expect(second).not.toBe(first);
+      await vi.waitFor(() => expect(video.commentSubmission.read()).toBeNull());
+      expect(chat.dispatch).toHaveBeenCalledTimes(2);
+      expect(chat.dispatch).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "capturedInput",
+          requestId: second,
+          agent,
+          turnId: "turn-1",
+          chatId: chat.view.chatId,
+          projectId: chat.film.projectId,
+          text: "",
+          frame,
+          messageContext: expect.objectContaining({
+            modelText: expect.stringContaining("Frame 15"),
+          }),
+        })
+      );
+      expect(chat.view.draft).toBe("Keep this for later");
+    } finally {
+      unbind();
+    }
+  }
+);
+
+it("keeps a failed detached clip comment retryable with its original identity", async () => {
+  const { video } = await setup(1);
+  const chat = localChat("claude");
+  chat.publish({ status: "running", turnId: "turn-1" });
+  chat.dispatch.mockRejectedValueOnce(
+    new Error(
+      "Error invoking remote method 'acp:dispatch': Error: Lost the receipt."
+    )
+  );
+  const close = AcpVideoInput.popup(chat)(chat.controller);
+  video.setCommentWindow(true, chat.film.channel);
+  try {
+    const clip = { ...note, label: "Opening clip", context: "Clip 1" };
+    await vi.waitFor(() =>
+      expect(video.trySubmitComment(clip)).toBeUndefined()
+    );
+    // The popup will answer its readiness probe on a later event loop turn.
+    chat.publish({ turnId: "turn-2" });
+    const { id } = video.commentSubmission.read()!;
+    await vi.waitFor(() =>
+      expect(video.commentSubmission.read()).toMatchObject({
+        id,
+        status: "unconfirmed",
+        message: "Lost the receipt.",
+        label: clip.label,
+        text: clip.text,
+        canRetry: true,
+      })
+    );
+    chat.publish({ turnId: "turn-3" });
+    video.commentSubmission.retry(id);
+    await vi.waitFor(() => expect(video.commentSubmission.read()).toBeNull());
+    expect(chat.dispatch).toHaveBeenCalledTimes(2);
+    expect(chat.dispatch.mock.calls[1]?.[0]).toMatchObject({
+      turnId: "turn-1",
+    });
+    expect(chat.dispatch.mock.calls[1]).toEqual(chat.dispatch.mock.calls[0]);
+  } finally {
+    video.setCommentWindow(false);
+    close();
+  }
+});
+
+it("never redirects a frame to a different chat while reading its bytes", async () => {
+  const { video } = await setup(1);
+  const chat = localChat("codex");
+  const unbind = video.commentChat.bind(
+    new AcpVideoInput(chat.controller, chat)
+  );
+  try {
+    const image = new File(["frame"], "frame.jpg", { type: "image/jpeg" });
+    const pending = Promise.withResolvers<ArrayBuffer>();
+    const read = vi
+      .spyOn(image, "arrayBuffer")
+      .mockReturnValueOnce(pending.promise);
+    expect(video.trySubmitComment({ ...note, image })).toBeUndefined();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    chat.publish({ chatId: "another-chat" });
+    pending.resolve(new ArrayBuffer(5));
+    await vi.waitFor(() =>
+      expect(video.commentSubmission.read()).toMatchObject({
+        status: "failed",
+        text: note.text,
+        canRetry: false,
+      })
+    );
+    expect(chat.dispatch).not.toHaveBeenCalled();
+    chat.publish({ chatId: "film-chat" });
+    expect(video.commentSubmission.read()?.canRetry).toBe(true);
+  } finally {
+    unbind();
+  }
 });
 
 it("passes the capture directly and fences retries to the original chat", async () => {

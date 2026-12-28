@@ -544,6 +544,13 @@ function TranscriptMessage({
         if (steering)
           return (
             <div key={messageId}>
+              {steering.messageContext && (
+                <div className="flex justify-end">
+                  <MessageContextParts
+                    parts={steering.messageContext.displayParts}
+                  />
+                </div>
+              )}
               <Bubble
                 id={messageId}
                 sourceId={messageId}

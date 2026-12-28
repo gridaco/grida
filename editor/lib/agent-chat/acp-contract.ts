@@ -112,15 +112,16 @@ export function canReviseAcpMessage(message: AcpMessage | undefined) {
 export const ACP_QUEUE_LIMIT = 20;
 export type AcpQueue = {
   revision: string;
-  items: { id: string; text: string; plan?: boolean }[];
+  items: { id: string; text: string; plan?: boolean; commentLabel?: string }[];
   held: boolean;
-  editing?: { id: string; text: string };
+  editing?: { id: string; text: string; checkoutId?: string };
   steeringId?: string;
 };
 export type AcpQueueChange =
-  | { type: "remove" | "edit" | "cancel"; id: string }
+  | { type: "remove" | "edit"; id: string }
+  | { type: "cancel"; id: string; checkoutId?: string }
   | { type: "move"; id: string; position: number }
-  | { type: "apply" | "write"; id: string; text: string }
+  | { type: "apply" | "write"; id: string; text: string; checkoutId?: string }
   | { type: "resume" }
   | { type: "steer"; id: string; turnId: string };
 
@@ -190,6 +191,7 @@ export type AcpAction =
   | {
       type: "capturedInput";
       chatId: string;
+      turnId?: string;
       agent: AcpAgent;
       projectId: string;
       requestId: string;

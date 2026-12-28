@@ -12,6 +12,7 @@ import {
   type MouseEventHandler,
   type PropsWithChildren,
   type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -92,6 +93,8 @@ export type ComposerController = {
   ) => boolean;
   /** Put the caret at the end of the draft. False before the editor exists. */
   focus: () => boolean;
+  /** Return focus during a toolbar action without changing the selection. */
+  focusSelection: () => void;
   insertFileReference: (reference: ComposerFileReference) => boolean;
   setTriggerIndex: (index: number) => void;
   moveTriggerIndex: (delta: number) => void;
@@ -178,6 +181,9 @@ export function ComposerProvider({
 
 export function useComposer() {
   const { core, editor, snapshot, commandSelection } = useComposerInternals();
+  const focusSelection = useCallback(() => {
+    if (editor && !editor.isDestroyed) editor.view.focus();
+  }, [editor]);
 
   return useMemo<ComposerController>(
     () => ({
@@ -269,6 +275,7 @@ export function useComposer() {
       focus() {
         return !!editor && editor.commands.focus("end");
       },
+      focusSelection,
       insertFileReference(reference) {
         if (!editor) return false;
         ComposerTiptap.insertFileReference(editor, reference);
@@ -304,7 +311,7 @@ export function useComposer() {
         return message;
       },
     }),
-    [core, editor, snapshot, commandSelection]
+    [core, editor, snapshot, commandSelection, focusSelection]
   );
 }
 
@@ -428,6 +435,10 @@ export function ComposerContent({
     editorProps: {
       attributes: {
         role: "textbox",
+        // Tiptap removes its default tabindex when editing pauses. Keep the
+        // textbox focusable through a temporary read-only submission.
+        tabindex: "0",
+        "aria-readonly": String(readOnly),
         "aria-multiline": "true",
         "data-composer-editor": "",
         "aria-autocomplete": "list",
@@ -536,6 +547,9 @@ export function ComposerContent({
       if (
         !restoring.current &&
         transaction.docChanged &&
+        // Undo boundaries for borrowed drafts carry a history step without
+        // changing the document. They must not write back the restored text.
+        transaction.before !== transaction.doc &&
         promptChangeRef.current
       )
         promptChangeRef.current(

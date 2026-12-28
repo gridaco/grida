@@ -666,20 +666,124 @@ it("targets the observed active turn and keeps a newer draft across late receipt
   const pending = controller.dispatch(enqueue);
   await controller.dispatch(enqueue);
   expect(dispatch).toHaveBeenCalledExactlyOnceWith(enqueue);
+  publish({
+    ...running,
+    draft: "",
+    queue: {
+      revision: "r1",
+      items: [{ id: "queued", text: chat.draft }],
+      steeringId: "queued",
+      held: false,
+    },
+  });
+  expect(AcpChatController.locksDraft(controller.read())).toBe(false);
+  expect(AcpChatController.canEnqueue(controller.read())).toBe(true);
+  expect(AcpChatController.delivery(controller.read().view!)).toBe("queue");
+  await controller.dispatch({
+    type: "draft",
+    chatId: chat.chatId,
+    text: "More recent",
+  });
   await controller.dispatch({ type: "stop", chatId: chat.chatId });
   expect(dispatch).toHaveBeenLastCalledWith({
     type: "stop",
     chatId: chat.chatId,
   });
   publish({ ...chat, draft: "" });
-  await controller.dispatch({
-    type: "draft",
-    chatId: chat.chatId,
-    text: "More recent",
-  });
   flight.resolve();
   await pending;
   expect(controller.read().view?.draft).toBe("More recent");
+  expect(controller.read().error).toBeUndefined();
+});
+
+it("edits on checkout publication and returns the message while the next turn connects", async () => {
+  const { controller, chat, dispatch, publish } = setup();
+  const item = { id: "row", text: "First" };
+  const queue = { revision: "r1", items: [item], held: false };
+  const action = {
+    type: "queue" as const,
+    chatId: chat.chatId,
+    revision: "r1",
+  };
+  publish({ ...chat, queue, status: "running" });
+  const receipt = Promise.withResolvers<void>();
+  dispatch.mockReturnValueOnce(receipt.promise);
+  const opening = controller.dispatch({
+    ...action,
+    change: { type: "edit", id: item.id },
+  });
+  const target = { id: item.id, checkoutId: "first-checkout" };
+  const editing = { ...target, text: item.text };
+  publish({ ...chat, queue: { ...queue, editing } });
+  expect(AcpChatController.locksDraft(controller.read())).toBe(false);
+  const handoff = {
+    ...chat,
+    status: "connecting" as const,
+    queue: { ...queue, revision: "r2", editing },
+  };
+  publish(handoff);
+  const text = "Revised";
+  const write = {
+    ...action,
+    change: { ...target, type: "write" as const, text },
+  };
+  await controller.dispatch(write);
+  expect(dispatch).toHaveBeenLastCalledWith(write);
+  publish(handoff);
+  expect(controller.read().view?.queue?.editing).toEqual({ ...target, text });
+  expect(AcpChatController.canApplyQueueEdit(controller.read())).toBe(true);
+  const apply = {
+    ...action,
+    change: { ...target, type: "apply" as const, text },
+  };
+  await controller.dispatch(apply);
+  expect(dispatch).toHaveBeenLastCalledWith(apply);
+  receipt.reject(new Error("Late checkout receipt"));
+  await opening;
+  expect(controller.read().error).toBeUndefined();
+  expect(controller.read().view?.draft).toBe(chat.draft);
+  // A checkout of the same row is a new edit, even after missing an update.
+  publish({
+    ...chat,
+    queue: { ...queue, editing: { ...editing, checkoutId: "second-checkout" } },
+  });
+  await controller.dispatch(write);
+  await controller.dispatch(apply);
+  await controller.dispatch({
+    ...action,
+    change: { ...target, type: "cancel" },
+  });
+  expect(dispatch).toHaveBeenCalledTimes(3);
+  expect(controller.read().view?.queue?.editing?.text).toBe(item.text);
+});
+
+it("keeps a held video target after clearing its caption and retries a failed edit", async () => {
+  const { controller, chat, dispatch, publish } = setup();
+  const item = {
+    id: "row",
+    text: "Look here",
+    commentLabel: "Clip · Frame 24",
+  };
+  const target = { id: item.id, checkoutId: "edit" };
+  const queue = {
+    revision: "r",
+    held: true,
+    items: [item],
+    editing: { ...target, text: "" },
+  };
+  publish({ ...chat, status: "uncertain", queue });
+  const apply = {
+    type: "queue" as const,
+    chatId: chat.chatId,
+    revision: queue.revision,
+    change: { ...target, type: "apply" as const, text: "" },
+  };
+  dispatch.mockRejectedValueOnce(new Error("busy"));
+  await controller.dispatch(apply);
+  expect(controller.read().error).toBeDefined();
+  expect(AcpChatController.canApplyQueueEdit(controller.read())).toBe(true);
+  await controller.dispatch(apply);
+  expect(dispatch).toHaveBeenCalledTimes(2);
   expect(controller.read().error).toBeUndefined();
 });
 

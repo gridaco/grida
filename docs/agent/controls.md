@@ -42,8 +42,8 @@ unsupported tool available.
 ## Send while a local agent connects
 
 In a Claude or Codex workspace chat, press **Send**. Your message appears
-right away and you can start writing the next one. You can queue or steer
-the next message once the agent starts the turn.
+right away. Keep typing in the same box after pressing Enter or clicking
+**Send**. You can queue or steer your next message once the turn starts.
 
 If you press **Stop** before the agent starts or the connection fails, the
 message returns to the composer. If you've already started another draft,
@@ -63,7 +63,12 @@ behavior** preference under **Settings → Personalization**. The default is
 In the Desktop development preview, Claude and Codex both accept **Steer**.
 The agent may pick up the correction at its next tool call or just after
 the current reply. If the agent declines the correction before accepting it,
-the message stays in the queue for review.
+the message stays in the queue for review. You can queue more messages
+while the agent picks up a correction.
+
+This preference also applies to [Videos comments](../editor/video/comments.md)
+in Claude and Codex chats. Each comment travels with the target you chose.
+You can keep typing a separate draft in Chat.
 
 **Steer** addresses the running turn you see and uses that turn's model,
 effort, and permissions. You can steer with Ultra selected. Steering an active
@@ -123,8 +128,10 @@ or **Restore original**. A queued Goal can be removed and sent again with a
 revised objective.
 
 Press ↑ in an empty composer to open the most recent waiting message when
-it is editable. Use **Send** to return your revision or Escape to restore the
-original.
+it is editable. Its row leaves the list while you edit. Use **Send** to
+return your revision or Escape to restore the original, even if another
+message has started. If you clear a text-only edit, **Cancel edit** also
+restores the original. A video comment can keep its target with no note.
 
 When the queue is empty, ↑ recalls a sent prompt. If you already staged a file,
 ↑ copies only the text from the waiting or sent message into the current draft.

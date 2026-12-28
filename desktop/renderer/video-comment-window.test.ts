@@ -77,12 +77,16 @@ it("advertises the paired window's scope and rejects a stale target", async () =
   try {
     const oldTarget = chat.readTarget()!;
     expect(oldTarget).toBeDefined();
-    await vi.waitFor(() => expect(seen).toHaveBeenLastCalledWith(oldTarget));
+    await vi.waitFor(() =>
+      expect(seen).toHaveBeenLastCalledWith(oldTarget, undefined)
+    );
     select(2, "chat-b");
     const target = chat.readTarget()!;
     expect(target).toBeDefined();
     expect(target).not.toBe(oldTarget);
-    await vi.waitFor(() => expect(seen).toHaveBeenLastCalledWith(target));
+    await vi.waitFor(() =>
+      expect(seen).toHaveBeenLastCalledWith(target, undefined)
+    );
 
     await expect(
       VideoCommentWindow.submit(

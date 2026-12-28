@@ -7,13 +7,15 @@ tags: [chat, composer, draft, reliability]
 status: untested
 severity: critical
 date: 2026-11-12
-updated: 2026-11-19
+updated: 2026-12-29
 automatable: partial
 covered_by:
   [
     editor/lib/agent-chat/composer-drafts.test.ts,
     editor/lib/agent-chat/native-chat-controller.test.ts,
     editor/scaffolds/desktop/workbench/native-chat-recovery.browser.tsx,
+    editor/scaffolds/desktop/workbench/acp-composer.browser.tsx,
+    desktop/src/main/acp-workspace.test.ts,
   ]
 ---
 
@@ -43,6 +45,13 @@ the agent accepted, clears it. A failed send keeps it. See the
    separate rows inside the queue above the composer. When queue actions
    become available, each message still has one row. Type a new draft,
    reload and confirm that only the new draft is in the composer.
+   Repeat this step with Claude and Codex. Send once with Enter and once
+   with the button. Type immediately without clicking back into the box.
+   With the composer empty, press ↑ and start editing the last waiting
+   message. Its row disappears while the earlier one can run. Press Escape
+   after that next turn starts. The original text returns to the queue
+   once and typing starts a separate draft. Repeat with Enter to keep
+   the revision instead.
 7. In an idle chat with an empty queue and no unresolved Goal, prepare another
    unsent composer draft. Hover over an earlier plain-text user message and
    choose **Edit and resubmit**. Confirm that message becomes an editor in its

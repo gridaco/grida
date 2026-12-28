@@ -42,9 +42,18 @@ draft or **V** to return to **Select**.
 
 Comments go to the current project chat, including when that chat is
 [open in its own window](../../agent/history.md#open-a-chat-in-its-own-window).
-Review the edit in the timeline or preview and send another comment when you
-have a follow-up.
+You can send another comment while the agent works. By default, the comment
+[waits above the chat composer](../../agent/controls.md#queue-work-for-later)
+with its original target. Moving the playhead won’t change the frame you sent.
+Any draft in the chat composer stays in place.
 
-If Grida can’t confirm the send, a notice appears above the editor. Choose
-**Retry** when the original chat is available, or **Dismiss** to clear the
-notice. A retry goes to the original chat.
+In Claude and Codex chats, choosing **Steer** under **Settings →
+Personalization → Follow-up behavior** lets the agent use your comment
+[during the current turn](../../agent/controls.md#steer-the-current-turn).
+If steering is unavailable, the comment waits in the queue.
+
+If the first comment is still sending, the second comment box stays open.
+Press **Enter** again once the first comment reaches Chat. If Grida can’t
+confirm a send, a notice above the editor shows the target and your note.
+Choose **Retry** to send the same comment to the original chat, or
+**Dismiss** to clear the notice.

@@ -1,3 +1,4 @@
+import type { NativeChatMessageContext } from "@grida/desktop-bridge";
 import type { ToolReport } from "./tool-report";
 import { ChildActivity } from "./child-activity";
 
@@ -15,6 +16,8 @@ export namespace TranscriptActivity {
     id: string;
     text: string;
     createdAtMs: number;
+    messageContext?: NativeChatMessageContext;
+    frameDigest?: string;
     uncertain?: boolean;
   };
   export type Item =
@@ -109,9 +112,16 @@ export namespace TranscriptActivity {
     switch (e.kind) {
       case "steering":
         return (
-          keys(e, "kind id text createdAtMs uncertain") &&
+          keys(
+            e,
+            "kind id text createdAtMs uncertain messageContext frameDigest"
+          ) &&
           short(e.text, 65536) &&
-          !!e.text.trim() &&
+          (!!e.text.trim() || !!e.messageContext) &&
+          (e.frameDigest === undefined ||
+            (!!e.messageContext &&
+              typeof e.frameDigest === "string" &&
+              /^[a-f0-9]{64}$/.test(e.frameDigest))) &&
           Number.isSafeInteger(e.createdAtMs) &&
           e.createdAtMs >= 0 &&
           e.createdAtMs <= 8.64e15 &&

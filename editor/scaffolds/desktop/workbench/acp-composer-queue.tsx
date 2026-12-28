@@ -13,8 +13,10 @@ export function AcpComposerQueue({
   pending: boolean;
 }) {
   const { queue, chatId, turnId } = view;
-  if (!queue?.items.length) return null;
+  if (!queue?.items.some((item) => item.id !== queue.editing?.id)) return null;
   const { items, revision, editing } = queue;
+  const preview = ({ text, commentLabel }: (typeof items)[number]) =>
+    [commentLabel, text].filter(Boolean).join(" · ");
   const change = (change: AcpQueueChange) =>
     controller.dispatch({ type: "queue", chatId, revision, change });
   const acting =
@@ -37,7 +39,8 @@ export function AcpComposerQueue({
       return !!(await change({ type: "move", id: action.inputId, position }));
     },
     async readQueuedText(id) {
-      return items.find((item) => item.id === id)?.text ?? "";
+      const item = items.find((item) => item.id === id);
+      return item ? preview(item) : "";
     },
     canSteerQueued: (item) => item.steerable === true,
     async steerQueued(id) {
@@ -51,7 +54,7 @@ export function AcpComposerQueue({
   return (
     <ComposerTray
       held={queue.held && view.status === "idle"}
-      disabled={acting || !items.some((item) => item.id !== editing?.id)}
+      disabled={acting}
       resume={() => void change({ type: "resume" })}
     >
       <NativeComposerQueue
@@ -60,7 +63,11 @@ export function AcpComposerQueue({
           acting,
           queueLoading: false,
           queueDraft: editing
-            ? { inputId: editing.id, text: editing.text }
+            ? {
+                inputId: editing.id,
+                checkoutId: editing.checkoutId ?? editing.id,
+                text: editing.text,
+              }
             : null,
         }}
         count={items.length}
@@ -68,11 +75,11 @@ export function AcpComposerQueue({
           offset: 0,
           previousOffset: null,
           nextOffset: null,
-          items: items.map(({ id, text, plan }) => ({
-            inputId: id,
-            preview: text,
-            operatingRegime: plan ? "plan" : undefined,
-            steerable: canSteer && !plan,
+          items: items.map((item) => ({
+            inputId: item.id,
+            preview: preview(item),
+            operatingRegime: item.plan ? "plan" : undefined,
+            steerable: canSteer && !item.plan,
           })),
         }}
       />

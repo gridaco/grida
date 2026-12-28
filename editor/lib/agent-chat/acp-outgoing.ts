@@ -5,6 +5,26 @@ import type { AcpView } from "./acp-contract";
 export namespace AcpOutgoing {
   type Draft = Pick<AcpView, "draft" | "outgoing" | "restoredDraftId">;
 
+  /** A queued first input already owns its chat and agent, including when
+   * a connection fails before the first transcript entry exists. */
+  export function hasInput(
+    chat: Pick<AcpView, "messages" | "queue" | "outgoing">
+  ) {
+    return !!(
+      chat.messages.length ||
+      chat.queue?.items.length ||
+      chat.outgoing?.length
+    );
+  }
+
+  /** While an independent input connects, typing belongs to the next draft.
+   * A fork or revision still needs exclusive use of the original draft. */
+  export function canWriteWhileConnecting(
+    chat: Draft & Pick<AcpView, "queue">
+  ) {
+    return !!chat.queue?.items.length || !!sending(chat);
+  }
+
   export function stage({ draft, outgoing }: Draft, id: string): Draft {
     return {
       draft: "",
