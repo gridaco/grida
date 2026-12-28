@@ -27,6 +27,7 @@ covered_by:
   - desktop/src/main/agent-notifications-policy.test.ts
   - desktop/src/main/acp-desktop-tools.test.ts
   - desktop/src/main/desktop-entry-window.test.ts
+  - editor/lib/agent-chat/acp-model-cache.test.ts
   - editor/scaffolds/desktop/workbench/acp-chat-controller.test.ts
   - editor/scaffolds/desktop/workbench/chat-layout.browser.tsx
   - editor/scaffolds/desktop/workbench/native-chat-focus.browser.tsx
@@ -141,6 +142,16 @@ project's chats. A fresh composer has no saved conversation selected.
    Compare a confirmed refusal with a disconnect before confirmation. Only
    the latter needs review. Reopen each chat and check that the outcome
    remains clear without another send.
+
+## Model discovery on return
+
+1. Let Claude and Codex report their models. Choose a model in a chat,
+   quit Desktop and reopen the project. Check that the picker shows that
+   selection during discovery. Repeat on Home and in a pop-out.
+2. Search the previous list while it refreshes. Check that the search
+   survives and only current options can be selected. A removed model
+   must disappear. Send during discovery without choosing a model and
+   confirm the agent receives no setting change from the cached list.
 
 ## Background notifications and read state
 

@@ -18,6 +18,11 @@ and **Goal** badges, and model and effort picker. Available actions depend on
 what your installed Desktop and selected connection support. Home has no running
 turn or waiting queue to control.
 
+With Claude or Codex, you can browse the previous model list while the agent
+checks which models are available. The picker shows the last known selection
+and updates automatically. You can type and send during the check. To change
+models, wait for the current options to arrive.
+
 Choose the destination workspace on Home, write a request, and send. The
 workspace opens with a new chat using the model, effort and intents you chose.
 Drop an image, file or folder anywhere on Home to stage it in the composer;

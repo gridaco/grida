@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircleIcon, ChevronRightIcon } from "lucide-react";
 import { ClaudeLogo, CodexLogo } from "@grida/react-icons/logos";
+import { AcpModelCache } from "@/lib/agent-chat/acp-model-cache";
 import { Switch } from "@app/ui/components/switch";
 import { Button } from "@app/ui/components/button";
 import { CommandGroup, CommandItem } from "@app/ui/components/command";
@@ -29,6 +30,50 @@ const effortLabels = new Map([
   ["ultra", "Ultra"],
 ]);
 
+// Access to localStorage itself can throw in a restricted window.
+const storage = {
+  getItem: (key: string) => window.localStorage.getItem(key),
+  setItem: (key: string, value: string) =>
+    window.localStorage.setItem(key, value),
+  removeItem: (key: string) => window.localStorage.removeItem(key),
+};
+
+function useModelPreview(
+  view: AcpSettingsView,
+  available: boolean,
+  preparing: boolean
+) {
+  const { chatId, agent, models, effort } = view;
+  const loading =
+    available &&
+    !models &&
+    (preparing || view.status === "connecting") &&
+    !AcpChatController.archived(view);
+  const cached = useMemo(
+    () => (loading ? AcpModelCache.preview(storage, agent, chatId) : undefined),
+    [loading, agent, chatId]
+  );
+  const saved = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!available || !models) {
+      saved.current = undefined;
+      return;
+    }
+    if (view.status !== "idle") return;
+    const stop = effort?.options.find(({ id }) => id === effort.selected);
+    const label =
+      effort && stop && stop.id !== "default" && effort.options.length > 1
+        ? (effortLabels.get(stop.id) ?? stop.name)
+        : undefined;
+    // Main publishes a fresh view for each stream update and draft change.
+    const signature = JSON.stringify([agent, chatId, models, label]);
+    if (saved.current === signature) return;
+    saved.current = signature;
+    AcpModelCache.remember(storage, agent, chatId, models, label);
+  }, [agent, chatId, available, models, effort, view.status]);
+  return cached;
+}
+
 /** The active session supersedes the initial read-only preview. */
 export function AcpModelPicker({
   controller,
@@ -44,9 +89,13 @@ export function AcpModelPicker({
   const [search, setSearch] = useState("");
   const [allModels, setAllModels] = useState(false);
   const [requestedEffort, setRequestedEffort] = useState<string>();
-  const { chatId, agent, models, effort, speed } = view;
+  const { chatId, agent, effort, speed } = view;
   const Logo = agent === "claude" ? ClaudeLogo : CodexLogo;
   const installation = view.agents.find((entry) => entry.agent === agent);
+  const preparing =
+    !!view.loadingModels || !!view.preparing || state.pending === "prepare";
+  const cached = useModelPreview(view, !!installation?.available, preparing);
+  const models = view.models ?? cached?.models;
   if (!installation?.available) {
     if (!installation || !getAgentSettingsOpener()) return null;
     return (
@@ -64,8 +113,6 @@ export function AcpModelPicker({
       </ModelPickerPopover>
     );
   }
-  const preparing =
-    view.loadingModels || view.preparing || state.pending === "prepare";
   const busy =
     !!view.queue?.items.length ||
     view.status !== "idle" ||
@@ -143,26 +190,29 @@ export function AcpModelPicker({
         if (!next) return;
         setSearch("");
         setAllModels(false);
-        setShowModels(false);
+        // Keep the list (and any search) open as live choices replace it.
+        setShowModels(!!cached);
         if (!models && !disabled) prepare();
       }}
-      loading={!!preparing}
+      loading={preparing || !!cached}
       disabled={busy || (!!state.pending && !preparing && !open)}
       editingEffort={open && editing && hasEffort}
       label={label}
       icon={<Logo aria-hidden className="size-3.5 shrink-0" />}
-      effort={hasEffort && current !== "default" ? labels[index] : undefined}
+      effort={
+        hasEffort && current !== "default" ? labels[index] : cached?.effort
+      }
       speed={responseSpeed}
       description={[
         label,
-        hasEffort && labels[index],
+        hasEffort ? labels[index] : cached?.effort,
         fast && "Fast response speed",
         ultracode?.selected === "on" && "Ultracode",
       ]
         .filter(Boolean)
         .join(" · ")}
     >
-      {preparing ? (
+      {preparing && !cached ? (
         <div
           role="status"
           className="flex items-center gap-2 p-3 text-xs text-muted-foreground"
@@ -231,7 +281,20 @@ export function AcpModelPicker({
           onSearchChange={setSearch}
           onBack={settings ? () => setShowModels(false) : undefined}
         >
-          <CommandGroup heading={agent === "claude" ? "Claude" : "Codex"}>
+          <CommandGroup
+            heading={
+              <span className="flex items-center gap-1.5">
+                {names[agent]}
+                {cached && (
+                  <LoaderCircleIcon
+                    role="status"
+                    aria-label="Refreshing models"
+                    className="size-3 animate-spin"
+                  />
+                )}
+              </span>
+            }
+          >
             {visible.map(({ id, name }) => (
               <ModelPickerOption
                 key={id}
@@ -241,7 +304,7 @@ export function AcpModelPicker({
                 icon={<Logo aria-hidden className="size-3.5" />}
                 disabled={disabled}
                 onSelect={() => {
-                  if (id !== selected)
+                  if (!disabled && id !== selected)
                     void controller.dispatch({
                       type: "model",
                       id,

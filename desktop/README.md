@@ -737,9 +737,15 @@ project is in the background. Click to return to the original conversation,
 including in a pop-out. A reply stays unread until you view it in a focused
 chat. You can also choose **Mark unread** to come back to it later.
 
-Model and effort choices load automatically for the active chat.
-A read-only options request can
-start the selected CLI without opening a conversation or sending a prompt.
+Model and effort choices load automatically for the active chat. While the
+agent starts, Home, workspace and detached pickers can display its last
+reported list and the last known selection for this chat. For new chats
+they can use the agent's most recent selection. The profile holds one list
+and up to 32 recent selection hints per agent. These hints never enter a
+send request. Live options replace the list and enable changes.
+
+A read-only options request can start the selected CLI without opening a
+conversation or sending a prompt.
 When the agent identifies its default as a listed model, the picker shows
 that name once. The default still follows the agent until you choose a
 different model.

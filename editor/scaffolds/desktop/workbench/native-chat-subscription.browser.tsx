@@ -1333,6 +1333,30 @@ it("isolates Home drafts across agents and destinations, keeps failures and supp
   expect(f.submissions).toEqual([]);
 });
 
+it("shows the last resolved model on Home without sending cached choices", async () => {
+  const { preview, start } = localHomeBridge("claude");
+  await mountComposer(fixture({ start: "ready" }), true);
+  const model = page.getByRole("combobox", { name: "Model connection" });
+  await expect.element(model).toHaveTextContent("Preferred model");
+  await expect.element(model).toHaveAttribute("aria-busy", "false");
+  await chooseHomeAgent("Grida");
+  const pending =
+    Promise.withResolvers<Awaited<ReturnType<AcpHomeBridge["preview"]>>>();
+  preview.mockReturnValueOnce(pending.promise);
+  const input = await chooseHomeAgent("Claude");
+  await expect.element(model).toHaveAttribute("aria-busy", "true");
+  await expect.element(model).toHaveTextContent("Preferred model");
+  await input.fill("While loading");
+  await send.click();
+  expect(start).toHaveBeenCalledExactlyOnceWith(
+    "fixture-workspace",
+    "claude",
+    "While loading",
+    undefined
+  );
+  pending.resolve({});
+});
+
 it("ignores file picks and model loads from an earlier visit to the same Home draft", async () => {
   const f = fixture({ start: "ready" });
   const { preview, pickFiles, start } = localHomeBridge();

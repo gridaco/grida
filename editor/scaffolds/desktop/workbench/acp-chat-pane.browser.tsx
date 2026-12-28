@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { toast } from "sonner";
 import { Toaster } from "@app/ui/components/sonner";
+import { AcpModelCache } from "@/lib/agent-chat/acp-model-cache";
 import type { AcpBridge, AcpView } from "@/lib/agent-chat/acp-contract";
 import { BrowserOpen } from "@/lib/desktop/browser-open-context";
 import type { Browser } from "@/lib/desktop/browser";
@@ -15,6 +16,8 @@ import "@/app/ui.css";
 
 let root: Root;
 afterEach(() => {
+  localStorage.removeItem(AcpModelCache.key("codex"));
+  localStorage.removeItem(AcpModelCache.key("claude"));
   toast.dismiss();
   root.unmount();
   vi.unstubAllGlobals();
@@ -468,6 +471,62 @@ it("keeps the current model visible and lets search reach beyond the first five"
     type: "model",
     id: "Six",
     chatId: "current",
+  });
+});
+
+it("shows the last model while rechecking and replaces stale options without closing search", async () => {
+  const models = {
+    selected: "a",
+    options: [
+      { id: "a", name: "Old model" },
+      { id: "b", name: "Other model" },
+    ],
+  };
+  const { dispatch, update } = setup({
+    models,
+    effort: {
+      selected: "high",
+      options: [
+        { id: "low", name: "Low" },
+        { id: "high", name: "High" },
+      ],
+    },
+  });
+  await expect.element(modelPicker).toHaveTextContent("Old model");
+  const loading = { loadingModels: true, models: undefined, effort: undefined };
+  update({ ...loading, agent: "claude" });
+  await expect.element(modelPicker).not.toHaveTextContent("Old model");
+  update({ ...loading, draft: "Keep typing" });
+  await expect.element(modelPicker).toHaveTextContent(/Old model\s*High/);
+  await expect.element(modelPicker).toHaveAttribute("aria-busy", "true");
+  await expect.element(button("Send")).toBeEnabled();
+  await modelPicker.click();
+  const row = page.getByRole("option", { name: "Other model" });
+  await expect.element(row).toHaveAttribute("aria-disabled", "true");
+  const search = page.getByPlaceholder("Search all models…");
+  await search.fill("model");
+  update({
+    models: {
+      selected: "default",
+      resolvedDefaultId: "c",
+      options: [
+        { id: "default", name: "Default" },
+        { id: "c", name: "New model" },
+        models.options[1],
+      ],
+    },
+  });
+  await expect.element(search).toHaveValue("model");
+  await expect
+    .element(page.getByRole("option", { name: "Old model" }))
+    .not.toBeInTheDocument();
+  await expect.element(modelPicker).toHaveTextContent("New model");
+  expect(dispatch).not.toHaveBeenCalled();
+  await row.click();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "model",
+    chatId: "current",
+    id: "b",
   });
 });
 

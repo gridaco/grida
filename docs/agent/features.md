@@ -41,6 +41,11 @@ Opening the pop-out alone never sends a message or creates a session.
 Chat history, search and archives show agent icons only for Claude and
 Codex. All chats remain searchable by agent name, including Grida.
 
+For **Models and providers**, Claude and Codex can show their last reported
+models and effort immediately while the agent refreshes its choices. The
+[composer](./controls.md#start-from-home) accepts changes only from current
+options. A cached selection never changes the session or the next message.
+
 For **Progress** and **Chat management**, Desktop keeps **External agents**
 running when you switch chats, reload a window or close and reopen the same
 workspace while the app stays open. Claude and Codex can work concurrently.
