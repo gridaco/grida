@@ -1,6 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { ChevronRightIcon } from "lucide-react";
+import { SettingsNavigation } from "@/lib/desktop/settings-navigation";
+import { Button } from "@app/ui/components/button";
 import { RadioGroup, RadioGroupItem } from "@app/ui/components/radio-group";
 import { useAgentPreference } from "../shared/agent-preference";
 import { AgentMark, names, type ChatAgent } from "../shared/composer-agent";
@@ -16,6 +19,23 @@ export function AgentSettings() {
       description="Choose the agent for new chats. Existing chats keep their agent."
     >
       <AgentOptions preference={preference} />
+      <Button
+        type="button"
+        variant="outline"
+        className="h-auto w-full justify-between rounded-xl px-4 py-3 text-left shadow-none"
+        onClick={() => SettingsNavigation.select("models")}
+      >
+        <span className="flex flex-col gap-0.5">
+          LLM Providers
+          <span className="text-xs font-normal text-muted-foreground">
+            Manage model connections for Grida.
+          </span>
+        </span>
+        <ChevronRightIcon
+          aria-hidden
+          className="size-4 text-muted-foreground"
+        />
+      </Button>
     </SettingsSection>
   );
 }

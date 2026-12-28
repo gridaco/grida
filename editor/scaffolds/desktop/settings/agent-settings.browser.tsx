@@ -89,6 +89,25 @@ it("opens Agents directly, saves immediately and shows unavailable installations
   expect(set).toHaveBeenLastCalledWith("grida");
 });
 
+it("opens Grida's LLM Providers in the same window without changing the default agent", async () => {
+  const { set } = fixture();
+  location.hash = "agents";
+  mount(<DesktopSettingsPage />);
+  await choice("Claude").click();
+  await expect.element(choice("Claude")).toBeChecked();
+  await page.getByRole("button", { name: "LLM Providers" }).click();
+  await expect
+    .element(page.getByRole("tab", { name: "LLM Providers" }))
+    .toHaveAttribute("aria-selected", "true");
+  expect(location.hash).toBe("#models");
+  await expect
+    .element(page.getByRole("heading", { name: "LLM Providers" }))
+    .toBeVisible();
+  await page.getByRole("tab", { name: "Agents" }).click();
+  await expect.element(choice("Claude")).toBeChecked();
+  expect(set).toHaveBeenCalledExactlyOnceWith("claude");
+});
+
 it("omits the category and lands on a visible section without the preference bridge", async () => {
   location.hash = "agents";
   mount(

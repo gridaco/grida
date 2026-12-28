@@ -271,7 +271,9 @@ it("keeps Agent settings reachable with no models or a missing installation", ({
   expect(renderToStaticMarkup(grida)).not.toContain("Agent settings…");
   expect(renderToStaticMarkup(unavailable)).toBe("");
   settingsOpener.mockReturnValue(open);
-  expect(renderToStaticMarkup(grida)).toContain("Agent settings…");
+  const empty = renderToStaticMarkup(grida);
+  expect(empty).toContain("Agent settings…");
+  expect(empty).not.toContain("Manage models");
   const html = renderToStaticMarkup(unavailable);
   expect(html).toContain("Codex not installed");
   expect(html).toContain("Agent settings…");

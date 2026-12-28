@@ -10,6 +10,7 @@ import {
 } from "./model-picker";
 import { toast } from "sonner";
 import { app, useDesktopBridge } from "@/lib/desktop/bridge";
+import { getAgentSettingsOpener } from "../shared/agent-preference";
 import { lifecycleFailures } from "../shared/chat-lifecycle-outcome";
 import type {
   NativeChatEffort,
@@ -742,6 +743,10 @@ export function NativeModelPicker({
   };
 }) {
   const desktop = useDesktopBridge();
+  // On multi-agent hosts the shared picker already links to Agents, where
+  // Grida's model connections are available. Keep one settings entry.
+  const showManageModels =
+    !!desktop?.window?.open_settings && !getAgentSettingsOpener();
   const [open, setOpen] = useState(false);
   const hosted = useChatAgents()?.hosted !== false;
   const [view, setView] = useState<"effort" | "models">("effort");
@@ -1024,33 +1029,32 @@ export function NativeModelPicker({
               ))}
             </CommandGroup>
           ))}
-          {!modelSearch.trim() &&
-            (compact || desktop?.window.open_settings) && (
-              <CommandGroup className="border-t">
-                <CommandItem
-                  value={compact ? "Show all models" : "Manage models"}
-                  onSelect={() => {
-                    if (compact) {
-                      setAllModels(true);
-                    } else {
-                      setOpen(false);
-                      void app.openSettings("models").catch(() => {
-                        setSettingsError(
-                          "Couldn't open Settings. Restart Desktop and try again."
-                        );
-                        setView("models");
-                        setOpen(true);
-                      });
-                    }
-                  }}
-                  className="text-muted-foreground"
-                >
-                  {!compact && <SettingsIcon className="size-3.5" />}
-                  {compact ? "Show all models" : "Manage models"}
-                  <ChevronRightIcon className="ml-auto size-3.5" />
-                </CommandItem>
-              </CommandGroup>
-            )}
+          {!modelSearch.trim() && (compact || showManageModels) && (
+            <CommandGroup className="border-t">
+              <CommandItem
+                value={compact ? "Show all models" : "Manage models"}
+                onSelect={() => {
+                  if (compact) {
+                    setAllModels(true);
+                  } else {
+                    setOpen(false);
+                    void app.openSettings("models").catch(() => {
+                      setSettingsError(
+                        "Couldn't open Settings. Restart Desktop and try again."
+                      );
+                      setView("models");
+                      setOpen(true);
+                    });
+                  }
+                }}
+                className="text-muted-foreground"
+              >
+                {!compact && <SettingsIcon className="size-3.5" />}
+                {compact ? "Show all models" : "Manage models"}
+                <ChevronRightIcon className="ml-auto size-3.5" />
+              </CommandItem>
+            </CommandGroup>
+          )}
         </ModelPickerList>
       )}
       {subscriptionNotice && (

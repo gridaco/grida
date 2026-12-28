@@ -1110,6 +1110,31 @@ it.each(["grida", "claude", "codex"] as const)(
   }
 );
 
+it("keeps one settings shortcut in the expanded Grida model list", async () => {
+  const { open } = localHomeBridge("grida");
+  const f = fixture({ start: "ready" });
+  const openSettings = vi.fn<() => Promise<void>>();
+  const editor = await mountComposer(
+    {
+      ...f,
+      bridge: () => ({
+        ...f.bridge(),
+        window: { open_settings: openSettings },
+      }),
+    },
+    true
+  );
+  await expectHomeAgent("Grida");
+  await openModels();
+  await page.getByRole("option", { name: "Show all models" }).click();
+  await expect.element(page.getByText("Manage models")).not.toBeInTheDocument();
+  await click("Agent settings…");
+  expect(open).toHaveBeenCalledOnce();
+  expect(openSettings).not.toHaveBeenCalled();
+  await expect.element(modelSearch).not.toBeInTheDocument();
+  await expect.element(editor).toHaveTextContent(draft);
+});
+
 it("keeps an unavailable agent selected and offers a way back to Settings", async () => {
   const { open, preview, start } = localHomeBridge("claude", "claude");
   await mountComposer(fixture({ start: "ready" }), true);

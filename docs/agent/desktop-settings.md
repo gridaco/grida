@@ -16,6 +16,7 @@ Select a category in its sidebar:
 | Account         | Your Grida account and sign-out action.                                                                      |
 | Appearance      | Light, Dark or System theme, remembered on this device.                                                      |
 | Personalization | Suggested prompts and web search.                                                                            |
+| Agents          | Default agent and Grida model connections in the Apple silicon development preview.                          |
 | Voice           | Dictation key, microphone, language, and voice dictionary.                                                   |
 | Browser         | [Link destinations, downloads, site permissions, history and browser cleanup](../editor/desktop/browser.md). |
 | Credits         | Your Grida AI credit information.                                                                            |
@@ -25,6 +26,14 @@ Select a category in its sidebar:
 | Hooks           | Global hook definitions, configuration diagnostics and command trust review.                                 |
 | Archived chats  | Archived chats across local workspaces, with an Unarchive action.                                            |
 | About           | Desktop version and platform information.                                                                    |
+
+## Agents
+
+In the Apple silicon development preview, choose **Agent settings…** from
+the model menu to set Grida, Claude or Codex as the default for new chats.
+Existing chats keep their agent. Choose **LLM Providers** below the list to
+manage Grida's model connections without changing your default. Claude and
+Codex use their own sign-ins.
 
 ## Configuration
 

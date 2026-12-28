@@ -27,7 +27,9 @@ an approved HTTPS endpoint or a loopback HTTP endpoint.
 
 In the Desktop development preview, **Task input** uses the default agent
 chosen on Welcome or in **Settings → Agents**. The model menu links to
-**Agent settings…**. Changing the default updates an empty chat and leaves
+**Agent settings…**. This is the only settings shortcut in the picker,
+including the expanded model list. Choose **LLM Providers** there to manage
+Grida's connections. Changing the default updates an empty chat and leaves
 existing conversations and drafts with their original agent. Home, the
 workspace and pop-outs share the same preference. Each agent shows the
 controls it supports. The selected local agent receives the first message

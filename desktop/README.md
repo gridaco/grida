@@ -665,7 +665,8 @@ is private to this account and project. The same agents are available with
 `just desktop hot` and `pnpm --dir desktop dev`.
 
 Choose **Grida**, **Claude** or **Codex** in **Settings → Agents**. The model
-menu's **Agent settings…** shortcut takes you there. Grida is the default.
+menu's **Agent settings…** shortcut takes you there. Choose **LLM Providers**
+on that page to manage Grida's model connections. Grida is the default.
 If Desktop finds a local agent during first run, you can choose it on Welcome
 and go straight to workspace selection. The choice stays with this Desktop
 profile across restarts. Home and new chats in workspaces, Videos and pop-outs
@@ -691,12 +692,11 @@ No editor server or Supabase instance is required. For a build alone, use
 reopening an existing build with `pnpm --dir desktop dev:acp --no-build`.
 
 The isolated app has its own **Settings → Agents** preference. Grida uses
-its own model connections. Use **Choose model → Manage models** or
-**Settings → LLM Providers** to connect one in this profile. The standalone
-launcher has no hosted Grida account session. Claude and Codex use their
-existing local sign-ins. If a selected installation is missing, reinstall it
-or choose another agent in Settings. Desktop checks again on focus and
-keeps your choice while it is unavailable.
+its own model connections. Open **Settings → LLM Providers** to connect
+one in this profile. The standalone launcher has no hosted Grida account
+session. Claude and Codex use their existing local sign-ins. If a selected
+installation is missing, reinstall it or choose another agent in Settings.
+Desktop checks again on focus and keeps your choice while it is unavailable.
 
 The chat list and search show all three agents in the current project.
 Search by title or agent name. **Archived** shows archived chats separately.
