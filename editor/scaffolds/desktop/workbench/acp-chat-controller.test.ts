@@ -478,11 +478,11 @@ it("only offers verified turn boundaries and keeps the source draft isolated whe
     })),
   };
   publish(view);
-  expect([...AcpChatController.forkableMessages(view)]).toEqual([
-    "first",
-    "b",
-    "third",
-    "c",
+  expect([...AcpChatController.historyActions(view)]).toEqual([
+    ["first", "edit"],
+    ["b", "fork"],
+    ["third", "edit"],
+    ["c", "fork"],
   ]);
   await controller.dispatch({
     type: "draft",
@@ -492,9 +492,10 @@ it("only offers verified turn boundaries and keeps the source draft isolated whe
   const fork = {
     type: "fork",
     chatId: view.chatId,
-    messageId: "third",
+    messageId: "b",
   } as const;
-  await controller.dispatch({ ...fork, messageId: "second" });
+  await controller.dispatch({ ...fork, messageId: "third" });
+  await controller.dispatch({ ...fork, messageId: "second", text: "edit" });
   await controller.dispatch({ ...fork, chatId: "another" });
   await controller.dispatch({
     ...fork,
@@ -508,10 +509,10 @@ it("only offers verified turn boundaries and keeps the source draft isolated whe
   expect(AcpChatController.locksDraft(controller.read())).toBe(true);
   await controller.dispatch(fork);
   expect(dispatch).toHaveBeenCalledTimes(2);
-  publish({ ...view, chatId: "child", draft: "third" });
+  publish({ ...view, chatId: "child", draft: "" });
   receipt.resolve();
   await pending;
-  expect(controller.read().view?.draft).toBe("third");
+  expect(controller.read().view?.draft).toBe("");
   publish({ ...view, draft: "unsent" });
   expect(controller.read().view?.draft).toBe("unsent");
 });

@@ -307,6 +307,8 @@ data does not reset a connection.
 
 ## Try a different direction
 
+With **Grida** you can revise the current chat or start a separate one.
+
 - Use **`/fork`** to make a separate chat from completed turns. Choose **Open
   fork** to switch. The original chat can keep working, and both chats use the
   same project files.
@@ -318,6 +320,19 @@ data does not reset a connection.
   turns after it. If a turn is paused, confirm with **Stop and send**.
   Earlier turns keep their messages and tool activity when you reopen
   the chat. Use the file's editor to undo earlier file changes.
+
+With **Claude or Codex** in the Desktop development preview, wait for the
+chat to finish and the queue to empty. At supported points in the chat,
+hover over the message you want to work from.
+
+- On a message you sent, choose **Edit and resubmit**. **Cancel** leaves
+  everything in place. **Send** starts a new chat with the conversation up
+  to that message and sends your replacement. Editing the first message
+  starts fresh.
+- On an answer, choose **Fork chat** to keep the conversation through that
+  answer and start with an empty composer.
+
+The original chat keeps its draft. Both chats use the same project files.
 
 ## Ask a side question
 

@@ -242,18 +242,25 @@ export class AcpChatController {
         if (!choices?.options.some((option) => option.id === action.id)) return;
       }
     }
-    if (
-      action.type === "fork" &&
-      (action.chatId !== view.chatId ||
-        !AcpChatController.canFork(view, action.messageId) ||
-        (action.text !== undefined &&
-          (!action.text.trim() ||
-            AcpChatController.tooLong(action.text) ||
-            view.messages.find((m) => m.id === action.messageId)?.role !==
-              "user")) ||
-        (action.command && view.draft.trim() !== "/fork"))
-    )
-      return;
+    if (action.type === "fork") {
+      if (action.chatId !== view.chatId || !AcpChatController.canFork(view))
+        return;
+      const { messageId, text, command } = action;
+      if (command && (messageId !== undefined || view.draft.trim() !== "/fork"))
+        return;
+      const allowed =
+        messageId === undefined
+          ? "fork"
+          : AcpChatController.historyActions(view).get(messageId);
+      if (text === undefined) {
+        if (allowed !== "fork") return;
+      } else if (
+        allowed !== "edit" ||
+        !text.trim() ||
+        AcpChatController.tooLong(text)
+      )
+        return;
+    }
     if (
       pending &&
       !(action.type === "stop" && AcpChatController.canStopPending(pending))
@@ -551,34 +558,31 @@ export namespace AcpChatController {
     );
   }
 
-  /** The chat menu forks the latest turn. A user action branches just before
-   * that prompt. A response action branches just after the response. */
-  export function canFork(view: AcpView, messageId?: string) {
-    if (
-      !view.canFork ||
-      !!view.queue?.items.length ||
-      view.status !== "idle" ||
-      view.preparing ||
-      !view.messages.length ||
-      tooLong(view.draft)
-    )
-      return false;
-    if (messageId === undefined) return true;
-    return forkableMessages(view).has(messageId);
+  export function canFork(view: AcpView) {
+    return (
+      !!view.canFork &&
+      !view.queue?.items.length &&
+      view.status === "idle" &&
+      !view.preparing &&
+      view.messages.at(-1)?.role === "assistant" &&
+      !tooLong(view.draft)
+    );
   }
 
-  export function forkableMessages(view: AcpView) {
-    const available = new Set<string>();
+  /** One action per message at a supported point in the conversation. */
+  export function historyActions(view: AcpView) {
+    const available = new Map<string, "edit" | "fork">();
     if (!canFork(view)) return available;
     const before = new Set(view.forkBefore);
     view.messages.forEach((message, index) => {
+      if (message.messageContext) return;
       const end = message.role === "assistant" ? index + 1 : index;
       if (
         end === 0 ||
         end === view.messages.length ||
         before.has(view.messages[end].id)
       )
-        available.add(message.id);
+        available.set(message.id, message.role === "user" ? "edit" : "fork");
     });
     return available;
   }

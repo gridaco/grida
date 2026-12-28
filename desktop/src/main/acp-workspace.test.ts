@@ -2680,38 +2680,43 @@ describe("local chat branches and transcript", () => {
     expect(restored.view().messages).toHaveLength(6);
   });
 
-  it.each(["user", "assistant"])(
-    "uses the same verified point on the %s side of a turn boundary",
-    async (role) => {
-      const { w, peer, chatId, messages } = await source();
-      await draft(w, "my original draft");
-      await w.dispatch({
-        type: "fork",
-        chatId,
-        messageId: messages[role === "user" ? 2 : 1].id,
-      });
-      expect(peer.fork).toHaveBeenCalledExactlyOnceWith("opaque");
-      expect(w.view()).toMatchObject({
-        draft: role === "user" ? "second" : "",
-        messages: messages.slice(0, 2),
-        parentChatId: chatId,
-      });
-      expect(peer.prompt).toHaveBeenCalledTimes(2);
-      await w.dispatch({ type: "open", id: chatId });
-      expect(w.view()).toMatchObject({ draft: "my original draft", messages });
-    }
-  );
-
-  it("starts fresh for a rewind before the first message and never submits it", async () => {
-    const { w, peer, chatId, messages, launch } = await source();
-    await w.dispatch({ type: "fork", chatId, messageId: messages[0].id });
-    expect(peer.fork).not.toHaveBeenCalled();
+  it("forks after a reply without copying or sending the source draft", async () => {
+    const { w, peer, chatId, messages } = await source();
+    await draft(w, "my original draft");
+    await w.dispatch({ type: "fork", chatId, messageId: messages[1].id });
+    expect(peer.fork).toHaveBeenCalledExactlyOnceWith("opaque");
     expect(w.view()).toMatchObject({
-      messages: [],
-      draft: "first",
+      draft: "",
+      messages: messages.slice(0, 2),
       parentChatId: chatId,
     });
-    expect(launch).toHaveBeenCalledOnce();
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    await w.dispatch({ type: "open", id: chatId });
+    expect(w.view()).toMatchObject({ draft: "my original draft", messages });
+  });
+
+  it("sends an edited first prompt to a fresh session without replaying history", async () => {
+    const { w, peer, chatId, messages, host } = await source();
+    const child = agent();
+    child.start.mockResolvedValueOnce("new-session");
+    await w.dispatch({
+      type: "fork",
+      chatId,
+      messageId: messages[0].id,
+      text: "new start",
+    });
+    await setImmediate();
+    expect(peer.fork).not.toHaveBeenCalled();
+    expect(child.start).toHaveBeenCalledExactlyOnceWith(
+      host.root,
+      undefined,
+      []
+    );
+    expect(child.prompt).toHaveBeenCalledExactlyOnceWith(
+      "new start",
+      expect.any(String)
+    );
+    expect(w.view().parentChatId).toBe(chatId);
   });
 
   it("submits an inline revision only to its new agent session and keeps the original draft", async () => {
@@ -2720,6 +2725,7 @@ describe("local chat branches and transcript", () => {
     await draft(w, "draft");
     await w.dispatch({ type: "fork", chatId, messageId, text: "replacement" });
     await setImmediate();
+    expect(peer.fork).toHaveBeenCalledExactlyOnceWith("opaque");
     expect(child.start).toHaveBeenCalledExactlyOnceWith(host.root, "branch", [
       { id: messages[0].id, text: "first" },
     ]);
@@ -2788,6 +2794,9 @@ describe("local chat branches and transcript", () => {
       "Cannot fork this chat"
     );
     await expect(
+      w.dispatch({ type: "fork", chatId, messageId })
+    ).rejects.toThrow("Invalid branch point");
+    await expect(
       w.dispatch({ type: "fork", chatId, messageId: "wrong" })
     ).rejects.toThrow("Invalid branch point");
     await expect(
@@ -2806,7 +2815,12 @@ describe("local chat branches and transcript", () => {
     ).rejects.toThrow("Cannot fork this chat");
     const wait = Promise.withResolvers<string>();
     peer.fork.mockReturnValueOnce(wait.promise);
-    const pending = w.dispatch({ type: "fork", chatId, messageId });
+    const pending = w.dispatch({
+      type: "fork",
+      chatId,
+      messageId,
+      text: "replacement",
+    });
     await setImmediate();
     await expect(w.dispatch({ type: "fork", chatId })).rejects.toThrow(
       "Agent busy"

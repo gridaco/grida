@@ -17,7 +17,7 @@ import {
   type RefObject,
 } from "react";
 import { isSameDay } from "date-fns";
-import { GitForkIcon, RotateCcwIcon } from "lucide-react";
+import { GitForkIcon } from "lucide-react";
 import { useConversationContext } from "@app/ui/ai-elements/conversation";
 import { MessageAction } from "@app/ui/ai-elements/message";
 import { TranscriptActivity } from "@/lib/agent-chat/transcript-activity";
@@ -149,13 +149,6 @@ export function AcpTranscript({
   const dismiss = useCallback(() => setFind(undefined), []);
   const fork = useCallback<Fork>(
     (messageId, text) => {
-      const snapshot = controller.read();
-      if (
-        snapshot.pending ||
-        snapshot.view?.chatId !== chatId ||
-        !AcpChatController.canFork(snapshot.view, messageId)
-      )
-        return;
       void controller.dispatch({
         type: "fork",
         chatId,
@@ -166,8 +159,8 @@ export function AcpTranscript({
     [controller, chatId]
   );
 
-  const forkable = useMemo(
-    () => AcpChatController.forkableMessages(view),
+  const historyActions = useMemo(
+    () => AcpChatController.historyActions(view),
     [view]
   );
   const rows = useMemo(
@@ -218,6 +211,7 @@ export function AcpTranscript({
             message.role === "assistant" &&
             (running || status === "stopping") &&
             !view.preparing;
+          const action = historyActions.get(message.id);
           return (
             <TranscriptMessage
               key={message.id}
@@ -237,7 +231,8 @@ export function AcpTranscript({
               setEdit={setEdit}
               submitting={state.pending === "fork"}
               disabled={locked || (!!edit && edit.id !== message.id)}
-              fork={forkable.has(message.id) ? fork : undefined}
+              revise={action === "edit" ? fork : undefined}
+              fork={action === "fork" ? fork : undefined}
             />
           );
         })}
@@ -360,6 +355,7 @@ function TranscriptMessage({
   setEdit,
   submitting,
   disabled,
+  revise,
   fork,
 }: {
   bindReply?: Ref<HTMLDivElement>;
@@ -376,7 +372,8 @@ function TranscriptMessage({
   setEdit: (draft?: Revision) => void;
   submitting: boolean;
   disabled: boolean;
-  fork?: Fork;
+  revise?: (messageId: string, text: string) => void;
+  fork?: (messageId: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const { id, role, createdAtMs: start, completedAtMs: end, stopped } = message;
@@ -470,13 +467,7 @@ function TranscriptMessage({
             label={label}
           />
           {lastText === -1 && fork && (
-            <MessageAction
-              tooltip="Fork chat"
-              disabled={disabled}
-              onClick={() => fork(id)}
-            >
-              <GitForkIcon />
-            </MessageAction>
+            <ForkChatAction disabled={disabled} onClick={() => fork(id)} />
           )}
         </div>
       )}
@@ -565,9 +556,8 @@ function TranscriptMessage({
             setEdit={setEdit}
             disabled={disabled}
             submitting={submitting}
-            fork={
-              !active && final && !message.messageContext ? fork : undefined
-            }
+            revise={final ? revise : undefined}
+            fork={final ? fork : undefined}
           />
         );
       })}
@@ -575,6 +565,20 @@ function TranscriptMessage({
         <TranscriptUsage usage={message.usage} />
       )}
     </>
+  );
+}
+
+function ForkChatAction({
+  disabled,
+  onClick,
+}: {
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <MessageAction tooltip="Fork chat" disabled={disabled} onClick={onClick}>
+      <GitForkIcon />
+    </MessageAction>
   );
 }
 
@@ -596,6 +600,7 @@ const Bubble = memo(function Bubble({
   setEdit,
   submitting,
   disabled,
+  revise,
   fork,
 }: {
   ref?: Ref<HTMLDivElement>;
@@ -613,12 +618,12 @@ const Bubble = memo(function Bubble({
   setEdit: (draft?: Revision) => void;
   submitting: boolean;
   disabled: boolean;
-  fork?: Fork;
+  revise?: (messageId: string, text: string) => void;
+  fork?: (messageId: string) => void;
 }) {
   const openWeb = useContext(BrowserOpen);
   const cards =
     completed && openWeb ? ResponseCards.forReply({ text }) : undefined;
-  const user = role === "user";
   const tooLong = edit !== undefined && AcpChatController.tooLong(edit);
   const forkCommand =
     edit !== undefined && /^\/fork(?:\s|$)/i.test(edit.trimStart());
@@ -637,24 +642,14 @@ const Bubble = memo(function Bubble({
         sentAtMs: at,
         hidden,
         disabled,
-        onEdit:
-          user && fork ? () => setEdit({ id: sourceId, text }) : undefined,
+        onEdit: revise ? () => setEdit({ id: sourceId, text }) : undefined,
         extra: (
           <>
-            {" "}
             {fork && (
-              <MessageAction
-                label={user ? "Rewind to here" : "Fork chat"}
-                tooltip={
-                  user
-                    ? "Rewind to here. Opens a new chat. Files stay unchanged."
-                    : "Fork chat"
-                }
+              <ForkChatAction
                 disabled={disabled}
                 onClick={() => fork(sourceId)}
-              >
-                {user ? <RotateCcwIcon /> : <GitForkIcon />}
-              </MessageAction>
+              />
             )}
             {usage && <TranscriptUsage usage={usage} />}
           </>
@@ -665,15 +660,15 @@ const Bubble = memo(function Bubble({
           ? {
               text: edit,
               submitting,
-              submitDisabled: disabled || tooLong || !fork || forkCommand,
+              submitDisabled: disabled || tooLong || !revise || forkCommand,
               onChange: (value) => setEdit({ id: sourceId, text: value }),
               onCancel: () => setEdit(),
-              onSubmit: () => fork?.(sourceId, edit),
+              onSubmit: () => revise?.(sourceId, edit),
               note: tooLong
                 ? "Shorten this message to 64 KiB or less."
                 : forkCommand
                   ? "Use /fork in the composer to fork the full chat."
-                  : "Sends in a new chat. Rewinding doesn’t undo file changes.",
+                  : "Sends in a new chat with the current files.",
             }
           : undefined
       }

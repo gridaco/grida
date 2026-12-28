@@ -72,6 +72,12 @@ Stop, approvals and queued follow-ups belong to their original chat.
 Window-specific editor and browser access expires with the view. Quitting,
 signing out or forgetting the workspace ends the live session.
 
+For **Earlier-message editing** and **Branching** in the Desktop development
+preview, Claude and Codex offer **Edit and resubmit** on eligible sent messages
+and **Fork chat** on replies. Sending an edit creates a separate chat with the
+replacement. Cancelling creates no chat. The original chat and its draft stay
+intact. [Try a different direction](./history.md#try-a-different-direction)
+
 For **Task input**, the Desktop development preview accepts project files
 and folders dropped on a docked chat with any agent. Claude and Codex use
 project paths. Grida also supports raw attachments. Local chats identify

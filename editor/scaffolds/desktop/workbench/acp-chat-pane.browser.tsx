@@ -1920,7 +1920,7 @@ it("shows partial work on Stop, preserves old messages and separates a later req
   await expect.element(page.getByText("Partial read")).toBeVisible();
   await expect.element(page.getByText("Stopped.")).toBeVisible();
   expect(container.querySelectorAll("time")).toHaveLength(4);
-  await expect.element(button("Rewind to here")).not.toBeInTheDocument();
+  await expect.element(button("Edit and resubmit")).not.toBeInTheDocument();
   await expect.element(button("Fork chat")).not.toBeInTheDocument();
 });
 
@@ -1953,22 +1953,20 @@ it("finds text inside collapsed work, reveals its highlight and restores compose
   expect(dispatch).not.toHaveBeenCalled();
 });
 
-it("rewinds before the prompt or forks after the reply without sending the source draft", async () => {
+it("cancels an inline edit without branching and forks only from the reply", async () => {
   const { dispatch } = setup({
     messages: [request, response],
     canFork: true,
     draft: "Unsent",
   });
   await userEvent.hover(page.getByText(request.text, { exact: true }));
-  await button("Rewind to here").click();
-  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
-    type: "fork",
-    chatId: "current",
-    messageId: "question",
-  });
+  await expect.element(button("Rewind to here")).not.toBeInTheDocument();
+  await button("Edit and resubmit").click();
+  await button("Cancel").click();
+  expect(dispatch).not.toHaveBeenCalled();
   await userEvent.hover(page.getByText("Found it."));
   await button("Fork chat").click();
-  expect(dispatch).toHaveBeenLastCalledWith({
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
     type: "fork",
     chatId: "current",
     messageId: "reply",
@@ -2079,7 +2077,7 @@ it("opens Find from chat options and forks the entire current chat without a mes
   expect(dispatch).toHaveBeenLastCalledWith({ type: "open", id: "old" });
 });
 
-it("only offers rewind and fork at supported history boundaries", async () => {
+it("only offers edits and reply forks at supported history boundaries", async () => {
   const { dispatch, update, view } = setup({
     messages: [
       request,
@@ -2089,17 +2087,27 @@ it("only offers rewind and fork at supported history boundaries", async () => {
     ],
     canFork: true,
   });
-  await expect.element(button("Rewind to here")).toBeInTheDocument();
+  await expect.element(button("Edit and resubmit")).toBeInTheDocument();
   await expect.element(button("Fork chat")).toBeInTheDocument();
   update({ forkBefore: ["second"] });
-  await expect.poll(() => button("Rewind to here").elements().length).toBe(2);
+  await expect
+    .poll(() => button("Edit and resubmit").elements().length)
+    .toBe(2);
   await userEvent.hover(page.getByText("Again"));
-  await button("Rewind to here").last().click();
+  await button("Edit and resubmit").last().click();
+  const replacement = page.getByRole("textbox", {
+    name: "Replacement message",
+  });
+  await expect.element(replacement).toHaveValue("Again");
+  await replacement.fill("Try another approach");
+  await userEvent.keyboard("{Enter}");
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({
     type: "fork",
     chatId: view.chatId,
     messageId: "second",
+    text: "Try another approach",
   });
+  await button("Cancel").click();
   await userEvent.hover(page.getByText("Found it."));
   await button("Fork chat").first().click();
   expect(dispatch).toHaveBeenLastCalledWith({
@@ -2391,8 +2399,7 @@ it("renders a video target beside the note without leaking model context into th
   expect(container.innerText).not.toMatch(
     /private coordinates|read the film guide/
   );
-  expect(button("Edit message").query()).toBeNull();
-  expect(button("Rewind to here").query()).toBeNull();
+  expect(button("Edit and resubmit").query()).toBeNull();
   await userEvent.hover(page.getByText("Found it."));
   await expect.element(button("Fork chat")).toBeVisible();
 });

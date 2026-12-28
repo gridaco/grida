@@ -2030,8 +2030,8 @@ class ChatSession {
     await this.host.check();
   }
 
-  // A rewind is a non-destructive branch before a user turn. Never substitute
-  // a full fork for an unavailable earlier point, or send the transcript as text.
+  // Edits branch before the prompt and send its replacement. Reply forks
+  // include the answer. Never substitute a full fork for a missing point.
   private async fork(chat: Chat, action: Extract<AcpAction, { type: "fork" }>) {
     const { chatId, messageId, text, command } = action;
     if (
@@ -2055,12 +2055,13 @@ class ChatSession {
     if (
       !message ||
       message.messageContext ||
-      (text !== undefined &&
-        (message.role !== "user" ||
+      (message.role === "user"
+        ? messageId === undefined ||
           typeof text !== "string" ||
           !text.trim() ||
           /^\/fork(?:\s|$)/i.test(text.trimStart()) ||
-          Buffer.byteLength(text) > 65536))
+          Buffer.byteLength(text) > 65536
+        : text !== undefined)
     )
       throw new Error("Invalid branch point");
     const end = message.role === "assistant" ? index + 1 : index;
@@ -2112,7 +2113,7 @@ class ChatSession {
         peer,
         canFork: peer ? true : undefined,
         messages: chat.messages.slice(0, end),
-        draft: message.role === "user" ? (text ?? message.text) : "",
+        draft: text ?? "",
         title: Array.from("Fork of " + (chatTitle(chat) || "chat"))
           .slice(0, 256)
           .join(""),
