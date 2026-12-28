@@ -157,9 +157,11 @@ available for use with other providers.
 
 In the composer, select the microphone, speak, and choose **Stop**. Grida
 sends the completed recording to your selected provider and adds the transcript
-to your draft so you can edit it before sending. Choose **Send** while recording
-to stop, transcribe, and send in one step. When Voice needs a key, the
-microphone offers a link back to Voice settings.
+to your draft so you can edit it before sending. If you choose **Send** while
+recording or transcribing, Grida sends the message once the transcript is
+ready and clears the composer for your next message.
+
+When Voice needs a key, the microphone offers a link back to Voice settings.
 
 ## Compatible endpoints and Ollama
 

@@ -13,9 +13,13 @@ and attachment recovery tests run headlessly.
 Hosts that retain the authored prompt as Markdown can bind `ComposerContent`
 through `prompt` and `onPromptChange`. Restoring a draft preserves inline file
 references and does not report a new edit. Only the host clears a submitted
-prompt. With prompt history enabled, Up and Down browse recent prompts until
-the user edits the text or moves the caret. Down past the latest prompt returns
-to the original draft.
+prompt. If dictation appends text and the host submits it in the same update,
+the editor follows the final host value even when the prompt starts and ends
+empty.
+
+With prompt history enabled, Up and Down browse recent prompts until the user
+edits the text or moves the caret. Down past the latest prompt returns to the
+original draft.
 
 ## Install Surface
 

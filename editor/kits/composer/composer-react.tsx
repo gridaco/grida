@@ -566,8 +566,9 @@ export function ComposerContent({
     },
   });
 
-  // Keep the caret and undo stack on local echoes. A different value is a
-  // host transition, such as returning the draft from another window.
+  // Reconcile on document edits too. Appending dictation and sending it can
+  // leave the host prompt empty both before and after a single React commit.
+  // Equal text is a local echo, so keep the caret and undo stack intact.
   useLayoutEffect(() => {
     if (!editor || prompt === undefined) return;
     const current =
@@ -586,7 +587,7 @@ export function ComposerContent({
     } finally {
       restoring.current = false;
     }
-  }, [editor, core, prompt]);
+  }, [editor, core, prompt, snapshot.document]);
 
   // Tiptap keeps the current editable flag when updating options on a mounted
   // editor. Apply read-only changes explicitly before another input event.

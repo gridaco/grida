@@ -149,17 +149,41 @@ it.each([
       chatId: "current",
       text: text + " Thanks!",
     });
+    await expectPrompt("");
   }
 );
 
-it.each(["", "Review. "])(
-  "includes the transcript when explicitly sending while dictating from %j",
-  async (draft) => {
-    installVoice();
-    const { dispatch } = await setup({ draft });
+it.each([
+  ["codex", "workspace", "", "reviewed"],
+  ["codex", "workspace", "", "transcribing"],
+  ["claude", "chat", "", "recording"],
+  ["codex", "workspace", "Review. ", "recording"],
+] as const)(
+  "sends once and clears the %s %s draft %j (dictation state: %s)",
+  async (agent, role, draft, phase) => {
+    const result = Promise.withResolvers<string>();
+    installVoice().mockImplementation(() => ({
+      result: result.promise,
+      stop() {},
+    }));
+    const { dispatch, update } = await setup(
+      { agent, agents: [{ agent, available: true }], draft },
+      { window: chatWindow(role) }
+    );
     await dictate.click();
+    if (phase !== "recording") {
+      await finish.click();
+      await expect
+        .element(page.getByRole("button", { name: "Transcribing…" }))
+        .toBeVisible();
+    }
+    if (phase === "reviewed") {
+      result.resolve(transcript);
+      await expectPrompt(transcript);
+    }
     await expect.element(send).toBeEnabled();
     await send.click();
+    if (phase !== "reviewed") result.resolve(transcript);
     await expect
       .poll(() =>
         dispatch.mock.calls.filter(([action]) => action.type === "send")
@@ -167,8 +191,36 @@ it.each(["", "Review. "])(
       .toEqual([
         [{ type: "send", chatId: "current", text: draft + transcript }],
       ]);
+    await expectPrompt("");
+    update({
+      status: "running",
+      turnId: "voice",
+      draft: "",
+      messages: [
+        { id: "voice", role: "user", text: draft + transcript, tools: [] },
+      ],
+    });
+    await expectPrompt("");
+    await userEvent.keyboard("Next");
+    await expectPrompt("Next");
   }
 );
+
+it("restores the transcript if the send fails before confirmation", async () => {
+  installVoice();
+  const { dispatch } = await setup();
+  const receipt = Promise.withResolvers<void>();
+  dispatch.mockImplementation(async (action) => {
+    if (action.type === "send") await receipt.promise;
+  });
+  await dictate.click();
+  await send.click();
+  await expect.poll(() => dispatch.mock.lastCall?.[0].type).toBe("send");
+  await expectPrompt("");
+  receipt.reject(new Error("Bridge unavailable"));
+  await expect.element(page.getByRole("alert")).toBeVisible();
+  await expectPrompt(transcript);
+});
 
 it.each(["chat", "agent"])(
   "discards late dictation when switching %s, including a pending send",
