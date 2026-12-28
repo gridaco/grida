@@ -127,9 +127,7 @@ export function createBundledRendererHandler(
   bundleRoot: string,
   editorBaseUrl = "https://grida.co"
 ): (request: Request) => Promise<Response> {
-  const local =
-    editorBaseUrl === "http://localhost:3000" ||
-    editorBaseUrl === "http://localhost:3041";
+  const local = editorBaseUrl === "http://localhost:3000";
   const storageOrigins = local
     ? bundledSupabaseOrigins.local
     : [bundledSupabaseOrigins.production];

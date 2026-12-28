@@ -599,6 +599,7 @@ just desktop
 ```
 
 `just desktop` starts local services as needed and compiles the renderer.
+On Apple silicon, both regular and hot starts include [local agents](#local-agents).
 Use `just desktop hot` to rebuild the Desktop renderer on save and reload
 eligible Desktop windows after a successful build. A reload resets view state
 such as the active menu or focused control. Windows reporting unsaved file edits
@@ -655,15 +656,13 @@ Stable loads `https://grida.co` and registers `grida://`. Insiders and both
 source launches use `http://localhost:3000` by default and register `grida-dev://`.
 A disposable launch inherits those settings from its build.
 
-### Local agent development app
+### Local agents
 
-On an Apple silicon Mac, run **`just desktop home`** to start Grida Dev on
-Home with local agents enabled. Quit a running Grida Dev first. This
-command keeps the regular development account, Settings, recent projects and
-workspace windows. It uses the editor in this checkout on port 3041 if
-`editor/.env.local` is configured, or an existing editor on port 3000
-otherwise. The usual local sign-in and onboarding apply. Local chat history
-is private to this account and project.
+On an Apple silicon Mac, run **`just desktop`** to start Grida Dev on Home.
+It starts or reuses the editor on port 3000. The regular development account,
+Settings, recent projects and workspace windows carry over. Local chat history
+is private to this account and project. The same agents are available with
+`just desktop hot` and `pnpm --dir desktop dev`.
 
 Choose **Grida**, **Claude** or **Codex** in **Settings → Agents**. The model
 menu's **Agent settings…** shortcut takes you there. Grida is the default.
@@ -690,7 +689,6 @@ same workspace. It builds the bundled renderer, adapters and extensions.
 No editor server or Supabase instance is required. For a build alone, use
 `pnpm --dir desktop dev:acp --build-only`. Quit the previous instance before
 reopening an existing build with `pnpm --dir desktop dev:acp --no-build`.
-Plain `just desktop` still starts the regular app.
 
 The isolated app has its own **Settings → Agents** preference. Grida uses
 its own model connections. Use **Choose model → Manage models** or

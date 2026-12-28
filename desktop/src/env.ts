@@ -9,15 +9,10 @@ export const IS_INSIDERS = INSIDERS === 1;
 // in production mode regardless of whether Forge is doing `start`,
 // `package`, or `make`, so both signals are inlined as "production" /
 // `false` and `pnpm dev` ended up loading grida.co.
-const launch = DesktopProfile.launch(app.isPackaged, IS_INSIDERS);
-// The isolated Home worktree runs the same editor on a second fixed local
-// origin. No renderer input or arbitrary environment URL can choose a host.
-export const DESKTOP_LAUNCH =
-  !app.isPackaged &&
-  process.env.GRIDA_DESKTOP_LOCAL_AGENTS === "1" &&
-  process.env.GRIDA_DESKTOP_HOME_PORT === "3041"
-    ? Object.freeze({ ...launch, editorBaseUrl: "http://localhost:3041" })
-    : launch;
+export const DESKTOP_LAUNCH = DesktopProfile.launch(
+  app.isPackaged,
+  IS_INSIDERS
+);
 export const IS_DEV = !DESKTOP_LAUNCH.isPackaged;
 export const EDITOR_BASE_URL = DESKTOP_LAUNCH.editorBaseUrl;
 

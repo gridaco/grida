@@ -25,7 +25,7 @@ import { verifyRendererBundle } from "./verify-renderer-bundle.mjs";
 const desktop = path.resolve(import.meta.dirname, "..");
 const output = path.join(desktop, ".acp-dev");
 const usage =
-  "Usage: pnpm --dir desktop dev:acp [--build-only | --no-build | --prepare-home] [--acp-folder=/absolute/workspace]";
+  "Usage: pnpm --dir desktop dev:acp [--build-only | --no-build] [--acp-folder=/absolute/workspace]";
 
 async function compileEntry(destination, name, source) {
   await build({
@@ -66,9 +66,7 @@ async function compileEntry(destination, name, source) {
   });
 }
 
-// The file workers use grida-agent. The extension projection uses the same
-// pinned sandbox helper and executable inventory as Desktop's native launch.
-async function stageNativeResources(destination) {
+function buildStandaloneHost() {
   const workspace = path.resolve(desktop, "..");
   execFileSync(
     "cargo",
@@ -86,14 +84,26 @@ async function stageNativeResources(destination) {
     ],
     { cwd: workspace, stdio: "inherit" }
   );
-  const target = path.resolve(
+  return path.resolve(
     workspace,
-    process.env.CARGO_TARGET_DIR || "target"
+    process.env.CARGO_TARGET_DIR || "target",
+    "debug"
   );
-  for (const name of ["grida-agent", "agent-kit-sandbox-helper"]) {
+}
+
+// GRIDA-SEC-004 — Forge already built and signed the native host for its
+// file workers. Only the helper is needed in the separate extension tree.
+async function stageNativeResources(destination, standalone) {
+  const source = standalone
+    ? buildStandaloneHost()
+    : path.join(desktop, ".native-resources", "native-agent");
+  const binaries = standalone
+    ? ["grida-agent", "agent-kit-sandbox-helper"]
+    : ["agent-kit-sandbox-helper"];
+  for (const name of binaries) {
     const binary = path.join(destination, "extensions", "native-agent", name);
     const temporary = binary + ".tmp-" + process.pid;
-    await copyFile(path.join(target, "debug", name), temporary);
+    await copyFile(path.join(source, name), temporary);
     await rename(temporary, binary);
   }
 
@@ -120,15 +130,15 @@ async function stageNativeResources(destination) {
   }
 }
 
-async function buildApp(home) {
+export async function prepareDesktopAgents({ standalone = false } = {}) {
   // Forge owns its own renderer and main process. Staging in a separate
   // directory keeps its launch independent of the standalone build marker.
-  const destination = home ? path.join(output, "home") : output;
+  const destination = standalone ? output : path.join(output, "home");
   const renderer = path.join(destination, "renderer");
   const ready = path.join(destination, ".ready");
   for (const directory of [
     output,
-    ...(home ? [destination] : [renderer]),
+    standalone ? renderer : destination,
     path.join(destination, "adapters"),
     path.join(destination, "extensions"),
     path.join(destination, "extensions", "native-agent"),
@@ -137,17 +147,19 @@ async function buildApp(home) {
     if (!(await lstat(directory)).isDirectory())
       throw new Error(`Expected a local build directory at ${directory}`);
   }
-  if (!home)
+  if (standalone)
     await unlink(ready).catch((error) => {
       if (error.code !== "ENOENT") throw error;
     });
   console.log(
-    home ? "Preparing local agents for Desktop…" : "Building Grida ACP Dev…"
+    standalone
+      ? "Building Grida ACP Dev…"
+      : "Preparing local agents for Desktop…"
   );
-  await stageNativeResources(destination);
+  await stageNativeResources(destination, standalone);
   await buildAcpAdapters(path.join(destination, "adapters"));
   await compileEntry(destination, "chat-preload", "acp-chat-preload.ts");
-  if (home) return;
+  if (!standalone) return;
   await compileEntry(destination, "main", "acp-electron.ts");
   await compileEntry(
     destination,
@@ -226,19 +238,12 @@ async function main() {
     options: {
       "build-only": { type: "boolean" },
       "no-build": { type: "boolean" },
-      "prepare-home": { type: "boolean" },
       "acp-folder": { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) return console.log(usage);
-  const home = values["prepare-home"] ?? false;
   if (
-    (home &&
-      (values["build-only"] ||
-        values["no-build"] ||
-        values["acp-folder"] !== undefined ||
-        positionals.length)) ||
     (values["build-only"] && values["no-build"]) ||
     positionals.length > 1 ||
     (positionals.length && values["acp-folder"] !== undefined)
@@ -252,8 +257,8 @@ async function main() {
     throw new Error(
       "Choose an existing workspace folder using its absolute path."
     );
-  if (!values["no-build"]) await buildApp(home);
-  if (home || values["build-only"]) return;
+  if (!values["no-build"]) await prepareDesktopAgents({ standalone: true });
+  if (values["build-only"]) return;
 
   if (process.platform !== "darwin" || process.arch !== "arm64")
     throw new Error("Grida ACP Dev requires an Apple Silicon Mac.");
@@ -266,6 +271,7 @@ async function main() {
     "browser-guest-preload.js",
     "renderer/index.html",
     "extensions/native-agent/grida-agent",
+    "extensions/native-agent/agent-kit-sandbox-helper",
     "adapters/claude.mjs",
     "adapters/codex.mjs",
   ]) {
@@ -303,7 +309,9 @@ async function main() {
   });
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
-});
+if (import.meta.main) {
+  await main().catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  });
+}

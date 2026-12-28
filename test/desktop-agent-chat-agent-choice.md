@@ -10,6 +10,8 @@ date: 2026-12-27
 updated: 2026-12-28
 automatable: true
 covered_by:
+  - desktop/scripts/desktop-local.test.ts
+  - desktop/scripts/start-dev.test.ts
   - desktop/scripts/acp-agent-preferences.test.ts
   - desktop/src/main/desktop-preferences.test.ts
   - editor/scaffolds/desktop/settings/agent-settings.browser.tsx
@@ -35,8 +37,10 @@ project's chats. A fresh composer has no saved conversation selected.
 
 ## Steps
 
-1. Use the Desktop development app with one configured Grida connection,
-   two installed local agents and a disposable project with two text files.
+1. On Apple silicon, run `just desktop` with one configured Grida connection,
+   both local agents installed and a disposable project with two text files.
+   Open **Agent settings…** from the Home model menu. Check that Grida, Claude
+   and Codex are available. The same choices should appear with `just desktop hot`.
 2. Set Grida in **Settings → Agents**. Send a short message, open one file and leave
    a second message unsent. Choose **New chat** and check the drawer. No
    saved row should be selected. Set Claude in Settings and repeat with the other

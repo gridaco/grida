@@ -33,7 +33,7 @@ if (IS_INSIDERS) {
 // .env
 dotenv.config();
 
-// The optional local-agent bridge belongs only to an unpackaged Home launch.
+// The development launcher enables the bridge on supported hosts.
 const localAgents = process.env.GRIDA_DESKTOP_LOCAL_AGENTS === "1";
 
 // variable build config

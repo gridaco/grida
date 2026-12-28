@@ -61,7 +61,7 @@ lint-supabase-db url="postgresql://postgres:postgres@127.0.0.1:54322/postgres" l
           'NF >= 7 && $3 ~ lvls { print "  [" $3 "] " $1 ": " $7 }' \
       | sort -u
 
-# Run Desktop locally. Use home for local agents, hot for rebuilds or agents for the isolated workspace.
+# Run Desktop locally. Use hot for renderer rebuilds or agents for the isolated workspace.
 desktop mode="":
     scripts/desktop-local/run.sh {{quote(mode)}}
 

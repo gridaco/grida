@@ -143,7 +143,7 @@ export namespace AcpExtensions {
       const commands = await source.commands;
       if (!commands.length) return;
       const { programs } = await NativeCommandRuntime.prepare(
-        installation,
+        resourcesPath,
         root,
         [resourcesPath],
         commands

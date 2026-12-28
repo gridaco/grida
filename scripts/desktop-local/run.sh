@@ -15,22 +15,13 @@ mkdir -p "$log_dir"
 step() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 fail() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
-home=0
 case "${1:-}" in
   '') renderer_hot=0 ;;
   agents) exec pnpm --dir desktop dev:acp ;;
-  home) renderer_hot=0; home=1 ;;
   hot) renderer_hot=1 ;;
-  *) fail 'Usage: just desktop [hot|agents|home]' ;;
+  *) fail 'Usage: just desktop [hot|agents]' ;;
 esac
 
-# A configured agent worktree gets its own Next server. Without a local
-# configuration the existing editor on the standard port can still be used.
-if [ "$home" = 1 ] && [ -f editor/.env.local ]; then
-  editor_port=3041
-  log_dir="$log_dir/home"
-  mkdir -p "$log_dir"
-fi
 editor_url="http://localhost:$editor_port"
 editor_account_url="$editor_url/desktop/auth/me"
 
@@ -50,11 +41,8 @@ editor_account_ready() {
     '
 }
 
-# A sibling worktree can use the running editor without copying its secrets.
-if [ ! -f editor/.env.local ]; then
-  [ "$home" = 1 ] ||
-    fail "editor/.env.local is missing. See CONTRIBUTING.md#authenticated-local-development."
-elif ! grep -Eq "^NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH=['\"]?1['\"]?\s*$" editor/.env.local; then
+# An already-running editor can supply the account endpoint without a local env file.
+if [ -f editor/.env.local ] && ! grep -Eq "^NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH=['\"]?1['\"]?\s*$" editor/.env.local; then
   printf 'note: NEXT_PUBLIC_GRIDA_USE_INSIDERS_AUTH=1 is not set in editor/.env.local; sign-in uses the configured project.\n'
 fi
 
@@ -63,8 +51,17 @@ if [ ! -d node_modules ]; then
   pnpm install
 fi
 
-if [ -f editor/.env.local ] && grep -q '127.0.0.1:54321\|localhost:54321' editor/.env.local; then
-  if curl -fsS -o /dev/null --max-time 2 http://127.0.0.1:54321/auth/v1/health; then
+# Only the default local endpoint belongs to the Supabase CLI. Respect the
+# editor's development override without evaluating the files in the shell.
+if [ -f editor/.env.local ] && node -e '
+  const { existsSync, readFileSync } = require("node:fs");
+  const { parseEnv } = require("node:util");
+  const read = path => existsSync(path) ? parseEnv(readFileSync(path, "utf8")) : {};
+  const env = { ...read("editor/.env.local"), ...read("editor/.env.development.local"), ...process.env };
+  const url = env.NEXT_PUBLIC_SUPABASE_URL ?? env.SUPABASE_URL;
+  process.exit(/^http:\/\/(127\.0\.0\.1|localhost):54321\/?$/.test(url) ? 0 : 1);
+'; then
+  if curl --disable -fs --noproxy '*' -o /dev/null --max-time 2 http://127.0.0.1:54321/auth/v1/health; then
     step "Local Supabase is running"
   else
     command -v supabase >/dev/null || fail "Local Supabase is not running and the supabase CLI is not installed."
@@ -118,13 +115,6 @@ else
     if editor_account_ready "$((remaining < 3 ? remaining : 3))"; then break; fi
     sleep 1
   done
-fi
-
-if [ "$home" = 1 ]; then
-  step "Preparing Claude and Codex for Desktop"
-  pnpm --dir desktop dev:acp --prepare-home
-  export GRIDA_DESKTOP_LOCAL_AGENTS=1
-  export GRIDA_DESKTOP_HOME_PORT="$editor_port"
 fi
 
 step "Building the Desktop renderer and native agent, then starting Grida Desktop"

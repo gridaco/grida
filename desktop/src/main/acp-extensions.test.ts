@@ -19,11 +19,12 @@ async function directory() {
 async function fixture() {
   const { root, workspace } = await directory();
   const bundle = path.join(root, "application");
-  const fx = path.join(bundle, "extensions", "bundled-programs");
+  const resources = path.join(bundle, "extensions");
+  const fx = path.join(resources, "bundled-programs");
   await fs.mkdir(path.join(fx, "bin"), { recursive: true });
-  await fs.mkdir(path.join(bundle, "native-agent"));
+  await fs.mkdir(path.join(resources, "native-agent"));
   await fs.writeFile(
-    path.join(bundle, "native-agent", "agent-kit-sandbox-helper"),
+    path.join(resources, "native-agent", "agent-kit-sandbox-helper"),
     "inert helper",
     { mode: 0o700 }
   );
@@ -95,6 +96,15 @@ describe.runIf(process.platform === "darwin")("Desktop command grants", () => {
     expect(await read({ name: skill })).toMatchObject({
       result: { isError: true },
     });
+  });
+
+  it("requires the helper staged with the extensions even if the bundle root has a copy", async () => {
+    const { workspace, bundle } = await fixture();
+    await fs.rename(
+      path.join(bundle, "extensions", "native-agent"),
+      path.join(bundle, "native-agent")
+    );
+    expect(await AcpExtensions.prepare(bundle, workspace)).toBeUndefined();
   });
 
   it("does not use an absent, overlapping or linked extension source", async () => {
