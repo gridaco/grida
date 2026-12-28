@@ -1,5 +1,6 @@
 // GRIDA-SEC-004 — Main binds the active project, chat, session and tool grants.
 import { TranscriptActivity } from "../../../editor/lib/agent-chat/transcript-activity";
+import { ChatLifecycle } from "./chat-lifecycle";
 import { AcpTranscriptImages } from "./acp-transcript-images";
 import { AcpEditorInput } from "./acp-editor-input";
 import { randomUUID } from "node:crypto";
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename } from "node:path";
-import { AcpAccessMode } from "../acp-contract";
+import { AcpAccessMode, AcpSettings } from "../acp-contract";
 import type {
   AcpAction,
   AcpIndex,
@@ -60,41 +61,29 @@ function markUnread(chat: Chat) {
   chat.readRevision = (chat.readRevision ?? 0) + 1;
 }
 type Choice = {
-  type: "model" | "mode" | "effort" | "speed" | "plan" | "ultracode";
+  type: AcpSettings.Key;
   selected: AcpModels["options"][number];
 };
 export type HomeChat =
   | "grida"
   | { agent: AcpAgent; text: string; choices: Choice[] };
-type AttentionFact =
-  | {
-      kind: "settled";
-      status: "succeeded" | "failed" | "uncertain";
-      text: string | null;
-    }
-  | { kind: "question_asked"; question: string }
-  | { kind: "approval_required" };
-export type AcpAttention = AttentionFact & {
-  chatId: string;
-  agent: AcpAgent;
-  title: string | null;
-};
+export type AcpLifecycle = ChatLifecycle.Event & { readonly agent: AcpAgent };
 type Host = {
   home?: HomeChat;
-  attached?: () => boolean;
-  grida?: { starting(): boolean };
-  film?: AcpEditorInput.Film;
+  attached: () => boolean;
+  grida: { starting(): boolean } | undefined;
+  film: AcpEditorInput.Film | undefined;
   root: string;
   displayName?: string;
   bundle: string;
   file: string;
-  selection?: AcpSelectionHost;
-  browser?: () => DesktopBrowserToolLease | undefined;
-  extensions?: () => Promise<AcpExtensions.Grant | undefined>;
-  followUp?: () => "queue" | "steer";
+  selection: AcpSelectionHost | undefined;
+  browser: (() => DesktopBrowserToolLease | undefined) | undefined;
+  extensions: () => Promise<AcpExtensions.Grant | undefined>;
+  followUp: () => "queue" | "steer";
   check: () => Promise<void>;
   publish: (value: AcpView) => void;
-  notify?(event: AcpAttention, current: () => boolean): void;
+  onLifecycle: ChatLifecycle.Observer<AcpLifecycle>;
 };
 
 const limit = 16 * 1024 * 1024;
@@ -163,6 +152,11 @@ function validMessage(message: AcpMessage) {
     validTime(message.createdAtMs) &&
     validTime(message.completedAtMs) &&
     (message.stopped === undefined || typeof message.stopped === "boolean") &&
+    (message.failure === undefined ||
+      (message.role === "assistant" &&
+        typeof message.failure === "string" &&
+        message.failure.length <= 256 &&
+        !message.stopped)) &&
     Array.isArray(message.tools) &&
     message.tools.every(
       (t) =>
@@ -287,7 +281,7 @@ export class AcpWorkspace {
     return this.chats[0];
   }
   private get attached() {
-    return !this.detached && (this.host.attached?.() ?? true);
+    return !this.detached && this.host.attached();
   }
   private get workbench() {
     return this.host.film ? undefined : this.selection?.workbench;
@@ -772,19 +766,11 @@ class ChatSession {
   private readonly reviews = new Map<string, (allow: boolean) => void>();
   private generation = 0;
   private status: AcpView["status"] = "idle";
-  private models?: AcpView["models"];
-  private effort?: AcpView["effort"];
-  private ultracode?: AcpView["ultracode"];
-  private speed?: AcpView["speed"];
-  private plan?: AcpView["plan"];
-  private mode?: AcpView["mode"];
+  private settings: AcpSettings.Snapshot = {};
   private beforePlan?: AcpView["beforePlan"];
   private preparing = false;
   private presented = false;
-  private preview?: Pick<
-    AcpView,
-    "models" | "effort" | "speed" | "ultracode" | "plan" | "mode"
-  >;
+  private preview?: AcpSettings.Snapshot;
   private probe?: { owner?: ReturnType<typeof AcpProcess.launch> };
   private suggestions: string[] = [];
   private commands?: AcpView["commands"];
@@ -844,27 +830,63 @@ class ChatSession {
   private save() {
     return this.control.save();
   }
-  // Emit from the owning turn only. Reading or reattaching a saved view
-  // must never repeat a decision request or completion.
-  private notify(fact: AttentionFact, current = () => !this.closed) {
-    if (!this.host.notify || this.closed) return;
-    const preview =
-      fact.kind === "question_asked" ||
-      (fact.kind === "settled" && fact.status === "succeeded");
-    try {
-      this.host.notify(
-        {
-          ...fact,
-          chatId: this.chat.id,
-          agent: this.chat.agent,
-          title: preview ? chatTitle(this.chat) || null : null,
-        },
-        current
-      );
-    } catch {
-      // Delivery cannot fail a turn or block a pending approval.
-      console.warn("[agent-notifications] Could not deliver notification");
-    }
+  // The turn begins only after the local handoff is saved. Its identity must
+  // outlive Stop and disconnect, even if the reply is removed on auth refusal.
+  private accepted?: { turnId: string; replyId: string };
+
+  private wait(waitId: string, pending: () => boolean, question?: string) {
+    const turn = this.accepted;
+    if (!turn || this.status !== "running") return;
+    const { id: sessionId, agent } = this.chat;
+    const identity = { agent, sessionId, turnId: turn.turnId, waitId };
+    ChatLifecycle.publish(
+      this.host.onLifecycle,
+      question === undefined
+        ? { ...identity, kind: "approval_required" }
+        : {
+            ...identity,
+            kind: "question_asked",
+            session: { id: sessionId },
+            side: false,
+            title: chatTitle(this.chat) || null,
+            question,
+          },
+      () => this.accepted === turn && this.status === "running" && pending()
+    );
+  }
+
+  private settle(status: ChatLifecycle.Status) {
+    const turn = this.accepted;
+    if (!turn) return;
+    this.accepted = undefined;
+    const { id: sessionId, agent } = this.chat;
+    const reply = this.chat.messages.at(-1);
+    const title = chatTitle(this.chat) || null;
+    ChatLifecycle.publish(
+      this.host.onLifecycle,
+      {
+        kind: "settled",
+        agent,
+        sessionId,
+        session: { id: sessionId },
+        turnId: turn.turnId,
+        status,
+        ...(status === "succeeded" &&
+          reply?.id === turn.replyId && {
+            readPreview: async () => {
+              const tail = TranscriptActivity.project(reply).at(-1);
+              return {
+                title,
+                text:
+                  tail?.kind === "message" && tail.message.role === "assistant"
+                    ? tail.message.text.trim() || null
+                    : null,
+              };
+            },
+          }),
+      },
+      () => !this.closed
+    );
   }
   present(home?: Exclude<HomeChat, "grida">) {
     this.presented = true;
@@ -928,7 +950,7 @@ class ChatSession {
       });
       signal.addEventListener("abort", cancel, { once: true });
       this.publish();
-      this.notify({ kind: "approval_required" }, () => this.reviews.has(id));
+      this.wait(id, () => this.reviews.has(id));
     });
   }
 
@@ -1078,15 +1100,14 @@ class ChatSession {
   // Codex has a separate collaboration setting. Claude exposes Plan in its
   // permission selector. Both make Grida's tools read-only for that turn.
   private get toolRestriction() {
-    const plan = this.preview ? this.preview.plan : this.plan;
-    const mode = this.preview ? this.preview.mode : this.mode;
+    const { plan, mode } = this.preview ?? this.settings;
     if (plan?.selected === "plan" || mode?.selected === "plan") return "plan";
     if (mode?.selected === "read-only") return "read-only";
   }
 
   private get turnId() {
     return this.status === "running" && this.chat.outstanding
-      ? this.chat.messages.at(-2)?.id
+      ? this.accepted?.turnId
       : undefined;
   }
 
@@ -1124,7 +1145,7 @@ class ChatSession {
       workspace: this.host.displayName ?? basename(this.host.root),
       turnId: this.turnId,
       canSteer: this.canSteer,
-      followUp: this.host.followUp?.() ?? "queue",
+      followUp: this.host.followUp(),
       queue: this.chat.queue,
       queueNotice: this.queueNotice,
       chatId,
@@ -1140,6 +1161,10 @@ class ChatSession {
       agents: this.availableAgents,
       status: this.status,
       error: this.error,
+      integrationNotice:
+        this.sessionId && this.connection
+          ? this.desktop?.integrationNotice(this.connection.client.hasMcpTools)
+          : undefined,
       permissions: this.permissions,
       ...(this.questions.length && { questions: this.questions }),
       selectionLabel:
@@ -1150,12 +1175,7 @@ class ChatSession {
       loadingModels: !!this.probe && !this.preview,
       quota: this.quota,
       ...(this.preview ?? {
-        models: this.models,
-        effort: this.effort,
-        ultracode: this.ultracode,
-        speed: this.speed,
-        plan: this.plan,
-        mode: this.mode,
+        ...this.settings,
         beforePlan: this.beforePlan,
       }),
       preparing: this.preparing,
@@ -1187,12 +1207,7 @@ class ChatSession {
     this.connection = undefined;
     this.permissions = [];
     this.questions = [];
-    this.models = undefined;
-    this.effort = undefined;
-    this.speed = undefined;
-    this.ultracode = undefined;
-    this.plan = undefined;
-    this.mode = undefined;
+    this.settings = {};
     this.beforePlan = undefined;
     this.usage = undefined;
     this.setQuota();
@@ -1270,33 +1285,29 @@ class ChatSession {
       case "planStarted":
         this.desktop?.restrict("plan");
         return;
-      case "models":
+      case "models": {
         this.preview = undefined;
-        if (this.models && this.models.selected !== event.models.selected)
+        const { models, mode } = this.settings;
+        if (models && models.selected !== event.models.selected)
           this.usage = undefined;
-        this.models = event.models;
-        this.effort = event.effort;
-        this.speed = event.speed;
-        this.ultracode = event.ultracode;
-        this.plan = event.plan;
         // Claude Plan temporarily replaces the access mode. Retain only
         // confirmed, non-elevated alternatives across updates and pop-out.
         if (this.chat.agent !== "claude" || event.mode?.selected !== "plan") {
           this.beforePlan = undefined;
         } else {
           const prior =
-            this.mode?.selected === "plan"
-              ? this.beforePlan
-              : this.mode?.selected;
+            mode?.selected === "plan" ? this.beforePlan : mode?.selected;
           this.beforePlan =
             (prior === "auto" || prior === "acceptEdits") &&
             event.mode.options.some(({ id }) => id === prior)
               ? prior
               : undefined;
         }
-        this.mode = event.mode;
+        const { type: _type, ...settings } = event;
+        this.settings = settings;
         if (this.toolRestriction) this.desktop?.restrict(this.toolRestriction);
         break;
+      }
       case "question":
         if (
           !this.turnId ||
@@ -1304,12 +1315,10 @@ class ChatSession {
         )
           return;
         this.questions = [...this.questions, event.question];
-        this.notify(
-          {
-            kind: "question_asked",
-            question: event.question.questions[0]?.question ?? "",
-          },
-          () => this.questions.includes(event.question)
+        this.wait(
+          event.question.id,
+          () => this.questions.includes(event.question),
+          event.question.questions[0]?.question ?? ""
         );
         break;
       case "questionClosed":
@@ -1331,7 +1340,7 @@ class ChatSession {
         )
           return;
         this.permissions.push(event.permission);
-        this.notify({ kind: "approval_required" }, () =>
+        this.wait(event.permission.id, () =>
           this.permissions.includes(event.permission)
         );
         break;
@@ -1367,6 +1376,10 @@ class ChatSession {
         this.publish(false);
         return;
       }
+      default:
+        event satisfies never;
+        console.warn("[chat] Unsupported local agent event");
+        return;
     }
     this.publish();
   }
@@ -1376,12 +1389,9 @@ class ChatSession {
   private settingsKey() {
     return JSON.stringify([
       this.sessionId,
-      this.models?.selected,
-      this.mode?.selected,
-      this.effort?.selected,
-      this.speed?.selected,
-      this.ultracode?.selected,
-      this.plan?.selected,
+      ...AcpSettings.keys.map(
+        (key) => this.settings[AcpSettings.field(key)]?.selected
+      ),
     ]);
   }
 
@@ -1724,14 +1734,7 @@ class ChatSession {
       void this.start(chat, this.generation);
       return;
     }
-    if (
-      action.type === "model" ||
-      action.type === "effort" ||
-      action.type === "plan" ||
-      action.type === "mode" ||
-      action.type === "ultracode" ||
-      action.type === "speed"
-    ) {
+    if (AcpSettings.isAction(action)) {
       if (
         action.chatId !== chat.id ||
         chat.queue ||
@@ -1740,8 +1743,8 @@ class ChatSession {
         chat.archived
       )
         throw new Error("Connect first");
-      const field = action.type === "model" ? "models" : action.type;
-      const options = this.preview ? this.preview[field] : this[field];
+      const field = AcpSettings.field(action.type);
+      const options = (this.preview ?? this.settings)[field];
       const selected = options?.options.find(
         (option) => option.id === action.id
       );
@@ -1798,8 +1801,7 @@ class ChatSession {
     const owner = this.connection;
     if (!owner || !this.sessionId)
       throw new ClientError("The session changed.");
-    const field = type === "model" ? "models" : type;
-    const live = this[field]?.options.find(
+    const live = this.settings[AcpSettings.field(type)]?.options.find(
       (option) => option.id === selected.id
     );
     if (!live) throw new ClientError("That choice is no longer available.");
@@ -1810,26 +1812,7 @@ class ChatSession {
       throw new ClientError(
         "The permission option changed. Review it before choosing again."
       );
-    switch (type) {
-      case "mode":
-        await owner.client.setMode(selected.id);
-        break;
-      case "model":
-        await owner.client.setModel(selected.id);
-        break;
-      case "effort":
-        await owner.client.setEffort(selected.id);
-        break;
-      case "plan":
-        await owner.client.setPlan(selected.id);
-        break;
-      case "ultracode":
-        await owner.client.setUltracode(selected.id);
-        break;
-      case "speed":
-        await owner.client.setSpeed(selected.id);
-        break;
-    }
+    await owner.client.setChoice(type, selected.id);
   }
 
   private async connect(chat: Chat, current: () => boolean) {
@@ -1847,10 +1830,10 @@ class ChatSession {
       // CLI and adapter discovered for this workspace before spawning.
       const install = this.control.installations.get(chat.agent);
       if (!install) throw new ClientError(agentUnavailable);
-      const extensions = await this.host.extensions?.();
+      const extensions = await this.host.extensions();
       let owner: ReturnType<typeof AcpProcess.launch>;
       try {
-        if (this.host.extensions) await this.host.check();
+        await this.host.check();
         if (!current()) {
           extensions?.close();
           return;
@@ -1903,7 +1886,7 @@ class ChatSession {
       this.sessionId = session;
       if (owner.client.supportsQuota) this.quotaCheckedAt = Date.now();
       this.preview = undefined;
-      this.models ??= { selected: "", options: [] };
+      this.settings.models ??= { selected: "", options: [] };
       chat.canFork = owner.client.canFork;
     }
     await this.host.check();
@@ -2030,9 +2013,8 @@ class ChatSession {
     queuedId?: string,
     homeChoices?: Choice[]
   ) {
-    let completed = false;
-    let outcome: "completed" | "cancelled" | undefined;
-    let replyId: string | undefined;
+    let advanceQueue = false;
+    let confirmed: ChatLifecycle.Status = "failed";
     if (text !== undefined) this.completedTurn = undefined;
     const current = () => !this.closed && revision === this.generation;
     const lifetime = new AbortController();
@@ -2111,11 +2093,11 @@ class ChatSession {
         ? undefined
         : AcpEditorInput.guidance(this.host.film);
       const createdAtMs = chat.updatedAtMs;
-      const model = this.models?.options.find(
-        (m) =>
-          m.id === (this.models?.resolvedDefaultId ?? this.models?.selected)
+      const { models } = this.settings;
+      const model = models?.options.find(
+        (m) => m.id === (models.resolvedDefaultId ?? models.selected)
       )?.name;
-      replyId = randomUUID();
+      const replyId = randomUUID();
       chat.messages.push(
         {
           id: userId,
@@ -2146,6 +2128,7 @@ class ChatSession {
         chat.outstanding = false;
         return;
       }
+      this.accepted = { turnId: userId, replyId };
       this.status = "running";
       this.publish();
       // Hand off the immutable capture only once. A receipt means the original
@@ -2155,19 +2138,26 @@ class ChatSession {
         ? this.connection.client.prompt(prompt, userId, comment.frame)
         : this.connection.client.prompt(prompt, userId);
       comment?.receipt.resolve();
-      outcome = await result;
+      const outcome = await result;
       if (this.steering) await this.steering;
       if (!current()) return;
-      completed =
+      // Stop holds the queue even when the agent has already finished.
+      // The agent's receipt is authoritative for the transcript and lifecycle.
+      advanceQueue =
         outcome === "completed" && this.status === "running" && !this.error;
-      if (completed) this.completedTurn = userId;
+      if (advanceQueue) this.completedTurn = userId;
       chat.outstanding = false;
       chat.updatedAtMs = Date.now();
       const last = chat.messages.at(-1)!;
       last.completedAtMs = chat.updatedAtMs;
       if (outcome === "cancelled") {
+        confirmed = "cancelled";
         last.stopped = true;
         this.disconnect();
+      } else if (outcome === "completed") {
+        confirmed = "succeeded";
+      } else {
+        last.failure = outcome.failed;
       }
     } catch (error) {
       if (!current()) return;
@@ -2206,34 +2196,20 @@ class ChatSession {
         this.permissions = [];
         this.questions = [];
         this.preparing = false;
-        // Startup, configuration and cancelled turns stay silent. The
-        // status becomes running only after saving a prompt for dispatch.
-        const settled = this.status === "running" && outcome !== "cancelled";
+        const status = chat.outstanding ? "uncertain" : confirmed;
         this.status = chat.outstanding ? "uncertain" : "idle";
-        if (settled && replyId && chat.messages.at(-1)?.id === replyId) {
-          chat.readReplyId = replyId;
+        if (
+          this.accepted &&
+          status !== "cancelled" &&
+          this.accepted.replyId === chat.messages.at(-1)?.id
+        ) {
+          chat.readReplyId = this.accepted.replyId;
           markUnread(chat);
         }
-        if (text !== undefined && !completed) this.holdQueue();
+        if (text !== undefined && !advanceQueue) this.holdQueue();
         if (!this.save()) this.holdQueue();
-        if (settled && this.host.notify) {
-          const tail = completed
-            ? TranscriptActivity.project(chat.messages.at(-1)!).at(-1)
-            : undefined;
-          this.notify({
-            kind: "settled",
-            status: completed
-              ? "succeeded"
-              : chat.outstanding
-                ? "uncertain"
-                : "failed",
-            text:
-              tail?.kind === "message" && tail.message.role === "assistant"
-                ? tail.message.text.trim() || null
-                : null,
-          });
-        }
-        if (completed && AcpFollowUps.next(chat.queue)) this.drainQueue();
+        this.settle(status);
+        if (advanceQueue && AcpFollowUps.next(chat.queue)) this.drainQueue();
         else this.publish();
         // A settings change can hold the queue instead of launching another
         // prompt. Release an idle background peer in either case.
@@ -2247,5 +2223,6 @@ class ChatSession {
     this.closed = true;
     this.generation++;
     this.disconnect();
+    this.settle("uncertain");
   }
 }

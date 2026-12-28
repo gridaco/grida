@@ -90,3 +90,27 @@ it("limits new chats to the advertised settings and checks elevated access separ
   expect(() => chatRequest("codex", " /fork now")).toThrow(/Invalid|Review/);
   expect(() => localAgent("custom")).toThrow(/Invalid|Review/);
 });
+
+it("stages the model before its dependent choices and reviewed access last", () => {
+  const offer = (id: string) => ({ selected: id, options: [{ id, name: id }] });
+  const mode = { id: "agent-full-access", confirmed: true };
+  const request = chatRequest(
+    "codex",
+    "hi",
+    { mode, plan: true, effort: "high", model: "b" },
+    {
+      mode: offer(mode.id),
+      plan: offer("plan"),
+      effort: offer("high"),
+      models: offer("b"),
+    }
+  );
+  expect(request).toMatchObject({
+    choices: [
+      { type: "model", selected: { id: "b" } },
+      { type: "effort", selected: { id: "high" } },
+      { type: "plan", selected: { id: "plan" } },
+      { type: "mode", selected: { id: mode.id } },
+    ],
+  });
+});

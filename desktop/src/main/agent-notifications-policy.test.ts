@@ -1,6 +1,6 @@
 /**
  * Contract pins for the desktop notification policy (RFC
- * `docs/wg/ai/agent/events.md` §the first consumer): which native chat
+ * `docs/wg/ai/agent/events.md` §the first consumer): which chat
  * lifecycle facts notify and the silent cases. Exhaustiveness over the
  * settled statuses is enforced at COMPILE time in the policy itself
  * (`silentOnUnknown`), so these pins own the row semantics and the skew
@@ -10,15 +10,13 @@
  * Notification, click routing) lives in `agent-notifications.ts`.
  */
 import { describe, expect, it } from "vitest";
-import type { NativeChatLifecycle } from "./native-agent-chat";
+import type { ChatLifecycle } from "./chat-lifecycle";
 import {
   agent_notifications,
   FALLBACK_TITLE,
 } from "./agent-notifications-policy";
 
-const settled = (
-  status: Extract<NativeChatLifecycle, { kind: "settled" }>["status"]
-): NativeChatLifecycle => ({
+const settled = (status: ChatLifecycle.Status): ChatLifecycle.Event => ({
   kind: "settled",
   session: { id: "chat" },
   sessionId: "chat",
@@ -29,12 +27,14 @@ const settled = (
 describe("agent_notifications.decide — when to notify (RFC events §when-to-notify)", () => {
   it("notifies an access approval wait", () => {
     expect(
-      agent_notifications.decide({
-        kind: "approval_required",
-        sessionId: "chat",
-        turnId: "turn",
-        waitId: "wait",
-      })
+      agent_notifications
+        .decide({
+          kind: "approval_required",
+          sessionId: "chat",
+          turnId: "turn",
+          waitId: "wait",
+        })
+        ?.content()
     ).toEqual({ title: FALLBACK_TITLE, body: "Waiting for your approval" });
   });
 
@@ -43,7 +43,7 @@ describe("agent_notifications.decide — when to notify (RFC events §when-to-no
     ["failed", "Run failed"],
     ["uncertain", "Turn outcome needs review"],
   ] as const)("notifies a %s turn", (status, body) => {
-    expect(agent_notifications.decide(settled(status))).toEqual({
+    expect(agent_notifications.decide(settled(status))?.content()).toEqual({
       title: FALLBACK_TITLE,
       body,
     });
@@ -67,7 +67,7 @@ describe("agent_notifications.decide — when to notify (RFC events §when-to-no
   );
 
   it("shows a completion excerpt with Markdown formatting removed", () => {
-    const decision = agent_notifications.decide(settled("succeeded"), {
+    const decision = agent_notifications.decide(settled("succeeded"))?.content({
       title: "Draft",
       text: "## Ready\n\n- **Bold** and _italic_\n- [View draft](https://example.test) or open `a*b.md`",
     });
@@ -88,12 +88,12 @@ describe("agent_notifications.decide — when to notify (RFC events §when-to-no
       title: null,
       question: "Use the **current** version?",
     });
-    expect(decision?.body).toBe("Use the current version?");
+    expect(decision?.content().body).toBe("Use the current version?");
   });
 
   it("bounds the plain-text excerpt without splitting a Unicode character", () => {
     const text = `**${"🌱".repeat(181)}**`;
-    const decision = agent_notifications.decide(settled("succeeded"), {
+    const decision = agent_notifications.decide(settled("succeeded"))?.content({
       title: "Garden",
       text,
     });

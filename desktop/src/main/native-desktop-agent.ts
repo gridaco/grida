@@ -117,6 +117,13 @@ type ChatRouteSelections = Pick<
   NativeChatSelections,
   "readDefaults" | "read" | "defaultForInput" | "prepareInput"
 >;
+export type DesktopChatLifecycle = (
+  workspaceId: string,
+  event: NativeChatLifecycle,
+  current: () => boolean,
+  profileId?: string
+) => void;
+
 type LaunchOptions = Readonly<{
   provider: NativeDesktopProfile.Provider;
   bundledCommands?: NativeAgentLaunch["bundledCommands"];
@@ -141,12 +148,7 @@ type LaunchOptions = Readonly<{
   chatTitles?: boolean;
   /** Local experiment enabled by Electron Main for review. */
   chatGptImages?: boolean;
-  onLifecycle?: (
-    workspaceId: string,
-    event: NativeChatLifecycle,
-    current: () => boolean,
-    profileId?: string
-  ) => void;
+  onLifecycle: DesktopChatLifecycle;
 }>;
 
 export class NativeDesktopAgent {
@@ -201,13 +203,13 @@ export class NativeDesktopAgent {
     private readonly resourcesPath: string,
     private readonly config: NativeAgentConfig,
     readonly personalization: DesktopPersonalization,
+    private readonly onLifecycle: DesktopChatLifecycle,
     private readonly subscription?: Subscription,
     private readonly workspaceCatalogRoot?: string,
     private readonly workspaceGrant?: LaunchOptions["workspaceGrant"],
     private readonly mcp?: NativeMcpLaunch,
     private readonly provider: NativeDesktopProfile.Provider = "gateway",
     readonly selectableProfiles = false,
-    private readonly onLifecycle?: LaunchOptions["onLifecycle"],
     private readonly imagePlacement?: LaunchOptions["imagePlacement"],
     private readonly reviewImageReference?: LaunchOptions["reviewImageReference"],
     private readonly ordinaryWorkspaceChat = false,
@@ -445,7 +447,7 @@ export class NativeDesktopAgent {
   static async prepareFresh(
     account: DesktopAccountSession,
     resourcesPath: string,
-    options?: LaunchOptions
+    options: LaunchOptions
   ) {
     return this.compose(
       await NativeChatStore.prepareFresh(),
@@ -485,9 +487,11 @@ export class NativeDesktopAgent {
     store: NativeChatStore,
     account: DesktopAccountSession,
     resourcesPath: string,
-    options?: LaunchOptions,
+    options: LaunchOptions,
     ordinaryWorkspaceChat = false
   ) {
+    if (typeof options.onLifecycle !== "function")
+      throw new Error("native_chat_lifecycle_missing");
     const config = new NativeAgentConfig(store.configHome, () =>
       NativeAgentProcess.executable(resourcesPath)
     );
@@ -496,7 +500,7 @@ export class NativeDesktopAgent {
       config
     );
     let subscription: Subscription | undefined;
-    if (options && (options.provider === "chatgpt" || ordinaryWorkspaceChat)) {
+    if (options.provider === "chatgpt" || ordinaryWorkspaceChat) {
       const { userDataPath, network } = await nativeAgentSubscriptionSettings();
       const { NativeChatGptHost } = await import("./native-chatgpt-host");
       // A pre-upgrade Home choice may have neither a workspace receipt nor
@@ -543,22 +547,22 @@ export class NativeDesktopAgent {
       resourcesPath,
       config,
       personalization,
+      options.onLifecycle,
       subscription,
-      options?.workspaceCatalogRoot,
-      options?.workspaceGrant,
-      options?.mcp,
-      options?.provider,
-      options?.selectableProfiles,
-      options?.onLifecycle,
-      options?.imagePlacement,
-      options?.reviewImageReference,
+      options.workspaceCatalogRoot,
+      options.workspaceGrant,
+      options.mcp,
+      options.provider,
+      options.selectableProfiles,
+      options.imagePlacement,
+      options.reviewImageReference,
       ordinaryWorkspaceChat,
-      options?.chatTitles,
-      options?.modelCatalogue,
-      options?.bundledCommands,
-      options?.library,
-      options?.imageRouteSettings,
-      options?.chatGptImages
+      options.chatTitles,
+      options.modelCatalogue,
+      options.bundledCommands,
+      options.library,
+      options.imageRouteSettings,
+      options.chatGptImages
     );
   }
 
@@ -2398,8 +2402,6 @@ export class NativeDesktopAgent {
     signal: AbortSignal,
     profileId?: string
   ) {
-    const notify = this.onLifecycle;
-    if (!notify) return;
     const accountGeneration = this.accountGeneration;
     return (event: NativeChatLifecycle, connected: () => boolean) => {
       const current = () =>
@@ -2408,7 +2410,8 @@ export class NativeDesktopAgent {
         this.accountGeneration === accountGeneration &&
         this.owners === owners &&
         this.current(workspaceId, profileId) !== null;
-      if (current()) notify(workspaceId, event, current, profileId);
+      if (current())
+        return this.onLifecycle(workspaceId, event, current, profileId);
     };
   }
 
@@ -2436,7 +2439,7 @@ export class NativeDesktopAgent {
     const imageRouteSettings = nestedProtection
       ? undefined
       : this.imageRouteSettings;
-    const generatedOutputRoot = this.imageRouteSettings?.chatOutputs?.root;
+    const generatedOutputRoot = imageRouteSettings?.chatOutputs?.root;
     const library = nestedProtection ? undefined : this.library;
     const accountGeneration = this.accountGeneration;
     const assertLibraryAccount = () => {

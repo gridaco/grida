@@ -2906,7 +2906,7 @@ async function subscriptionDesktop() {
         workspace: [source.userDataPath, source.providerHome],
         launch: [source.userDataPath],
       },
-      { openExternal: browser, modelCatalogue }
+      { onLifecycle: () => {}, openExternal: browser, modelCatalogue }
     );
   };
   let agent: Awaited<ReturnType<typeof launch>>;

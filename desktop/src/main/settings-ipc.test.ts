@@ -274,6 +274,7 @@ function setup(
     openFromHome: vi.fn<DesktopUpdates["openFromHome"]>(),
   };
   registerIpcHandlers({
+    chat_navigation: null,
     updates,
     profile: {
       mediaRoot: "/fixture/media",

@@ -2,10 +2,9 @@
 import { isDesktopVoiceReady } from "@grida/desktop-bridge";
 import { startGridaChat } from "./acp-native";
 import { registerAgentPreferences } from "./acp-agent-preferences";
-import { openNativeChatWindow } from "../src/main/agent-notifications";
+import { createDesktopChatNavigation } from "../src/main/desktop-chat-navigation";
 import { registerProjectChat } from "./acp-project-ipc";
 import { isNativeChatWindowUrl } from "../src/bridge/native-chat-window";
-import type { NativeChatIpc } from "../src/main/native-chat-ipc";
 import { DesktopPreferences } from "../src/main/desktop-preferences";
 import { VoiceService } from "../src/main/voice";
 import { installVoiceMicrophonePolicy } from "../src/main/voice-microphone";
@@ -39,10 +38,8 @@ import { NativeDesktopProfile } from "../src/main/native-desktop-profile";
 import { WorkspaceFileWorkers } from "../src/main/workspace-file-worker";
 import { servicesSidecarClient } from "../src/main/services-sidecar-client";
 import { disposeAllWorkspaceWatches } from "../src/main/workspace-watcher-host";
-import { createChatSession } from "./acp-project";
-import type { AcpWorkspace } from "../src/main/acp-workspace";
+import { attendLocalChat, createChatSession, focusGrida } from "./acp-project";
 import type { DesktopBrowserTools } from "../src/main/desktop-browser-tools";
-import type { AcpChatWindows } from "./acp-chat-windows";
 
 if (app.isPackaged || process.platform !== "darwin" || process.arch !== "arm64")
   throw new Error(
@@ -79,14 +76,12 @@ app.setPath("userData", browser);
 app.setPath("sessionData", browser);
 registerWorkspaceMediaScheme([BUNDLED_RENDERER_SCHEME]);
 const workers = new WorkspaceFileWorkers(path.join(__dirname, "extensions"));
+type Binding = Parameters<typeof createChatSession>[1];
 let active:
-  | {
-      window: BrowserWindow;
-      id: string;
-      url: string;
-      chat: AcpWorkspace;
-      windows: AcpChatWindows;
-    }
+  | (ReturnType<typeof createChatSession> & {
+      binding: Binding;
+      detached: boolean;
+    })
   | undefined;
 let videoEditor: VideoEditorHost | undefined;
 let grida: Awaited<ReturnType<typeof startGridaChat>> | undefined;
@@ -101,11 +96,10 @@ function revoke() {
   // The development window keeps just one project, even on Back or Forward.
   videoEditor?.close();
   if (previous) {
-    previous.windows.dispose();
     for (const popup of gridaWindows) if (!popup.isDestroyed()) popup.destroy();
     gridaWindows.clear();
     draining = Promise.all([
-      previous.chat.close(),
+      previous.session.close(),
       grida?.native.clearAccount(),
     ]).then(
       ([closed]) => closed,
@@ -161,20 +155,27 @@ async function start() {
         return "follow-up-settings";
       return null;
     }
-    if (active?.window === window && url === active.url) return "main";
     if (
-      active?.chat.gridaSelected &&
+      active?.project.window === window &&
+      !active.detached &&
+      url === active.project.url
+    )
+      return "main";
+    if (
+      active?.project.chat.gridaSelected &&
       gridaWindows.has(window) &&
       url.startsWith(BUNDLED_RENDERER_BASE_URL + "/desktop/workspace?")
     ) {
       const target = new URL(url);
       if (
         isNativeChatWindowUrl(target) &&
-        target.searchParams.get("id") === active.id
+        target.searchParams.get("id") === active.project.id
       )
         return "main";
     }
-    return active?.windows.ownsChatWindow(window) ? "voice-composer" : null;
+    return active?.project.windows.ownsChatWindow(window)
+      ? "voice-composer"
+      : null;
   }
   installVoiceMicrophonePolicy({
     session,
@@ -211,11 +212,47 @@ async function start() {
   if (filmHost) configureVideoEditor({ chatAvailable: true });
   // GRIDA-SEC-004 / GRIDA-SEC-008 / GRIDA-SEC-014 — only the native Grida host
   // gets the development profile's services. Neither CLI is a fallback.
-  grida = await startGridaChat(profile, filmHost, () => !!active && !stopping);
+  const admitted = () => !!active && !stopping;
+  const currentProject: Binding["current"] = (project) =>
+    active?.project === project && role(project.window) === "main";
+  const chatNavigation = createDesktopChatNavigation({
+    allowReopen: false,
+    accepts: (id, sender) => {
+      const project = active?.project;
+      return (
+        !stopping &&
+        project?.id === id &&
+        (!sender ||
+          (project.chat.gridaSelected && project.window.webContents === sender))
+      );
+    },
+    can_open: admitted,
+    admits: (owner) => role(owner) === "main",
+    register: (popup) => {
+      if (stopping || !active?.project.chat.gridaSelected) return false;
+      gridaWindows.add(popup);
+      popup.once("closed", () => gridaWindows.delete(popup));
+      return true;
+    },
+    focus_entry: () => active?.project.window.focus(),
+    focusGrida: (owner, id, valid) => {
+      const project = active?.project;
+      if (project?.window === owner)
+        focusGrida(project, id, currentProject, valid);
+    },
+  });
+  grida = await startGridaChat(
+    profile,
+    filmHost,
+    admitted,
+    chatNavigation.onLifecycle
+  );
   const { availability } = grida;
-  const { personalization } = grida.ipc;
+  const { personalization, chat_catalog } = grida.ipc;
   await personalization.getPersonalization().catch(() => {});
-  personalization.onPersonalizationChange(() => active?.chat.refreshFollowUp());
+  personalization.onPersonalizationChange(() =>
+    active?.project.chat.refreshFollowUp()
+  );
   const window = create_desktop_window({
     app,
     base_url: BUNDLED_RENDERER_BASE_URL,
@@ -232,46 +269,13 @@ async function start() {
       async () => undefined
     );
   }
-  let nativeIpc: NativeChatIpc | undefined;
   browserHost = registerIpcHandlers({
+    chat_navigation: chatNavigation,
     on_browser_tools: (tools) => {
       browserTools = tools;
     },
     ...grida.ipc,
-    on_native_chat: (ipc) => {
-      nativeIpc = ipc;
-    },
     video_projects: videoEditor,
-    open_native_chat_window: (workspaceId, target, event, current) => {
-      const source = active;
-      if (
-        !source ||
-        !source.chat.gridaSelected ||
-        source.id !== workspaceId ||
-        source.window.webContents !== event.sender
-      )
-        return Promise.resolve(false);
-      return openNativeChatWindow(
-        workspaceId,
-        target,
-        {
-          can_open: () =>
-            active === source && source.chat.gridaSelected && !stopping,
-          admits: (win) => role(win) === "main",
-          register: (win) => {
-            if (active !== source || stopping) return false;
-            gridaWindows.add(win);
-            win.once("closed", () => gridaWindows.delete(win));
-            return true;
-          },
-          focus_entry: () => source.window.focus(),
-          chatPresentation: (sender, session) =>
-            nativeIpc?.chatPresentation(sender, session),
-        },
-        event,
-        current
-      );
-    },
     voice,
     resolve_ipc_role: role,
     open_settings: (section) => {
@@ -315,19 +319,20 @@ async function start() {
   }
 
   const current = () => {
-    if (!active || stopping) throw new Error("Inactive workspace");
-    return active;
+    if (!active || active.detached || stopping)
+      throw new Error("Inactive workspace");
+    return active.project;
   };
   registerProjectChat({
     ensure: current,
     resolve: current,
-    current: (project) =>
-      !stopping && project === active && role(window) === "main",
+    current: currentProject,
     nativePopup: (_project, popup) =>
       gridaWindows.has(popup) && role(popup) === "main",
-    editor: (event) => (event.sender === contents ? active?.chat : undefined),
-    catalog: grida.ipc.chat_catalog,
-    archives: grida.archives,
+    editor: (event) =>
+      event.sender === contents ? active?.project.chat : undefined,
+    catalog: chat_catalog,
+    archives: grida.ipc.archives,
     find: (id) => catalog.find(id),
   });
   let location = "";
@@ -356,7 +361,15 @@ async function start() {
         BUNDLED_RENDERER_BASE_URL +
           workspaceWindowPath({ workspace_id: workspace.id });
       location = directory;
-      const { project } = createChatSession(
+      const binding: Binding = {
+        window,
+        url,
+        video: video?.film,
+        current: currentProject,
+        resolveGrant: () => catalog.fileGrant(workspace.id),
+      };
+      let click = 0;
+      const opened = createChatSession(
         {
           displayName: grant.root === scratch ? playgroundName : workspace.name,
           grant,
@@ -365,21 +378,32 @@ async function start() {
           workers,
           authorized: () => !stopping && !window.isDestroyed(),
           availability,
-          catalog: grida?.ipc.chat_catalog,
+          catalog: chat_catalog,
+          attend(target) {
+            const project = active?.project;
+            if (!project || active?.session !== opened.session) return;
+            const request = ++click;
+            const valid = () => click === request && binding.current(project);
+            void project.windows
+              .checkProject(() => {
+                if (!valid()) throw new Error("Inactive workspace");
+              })
+              .then(() => {
+                if (!valid()) return;
+                app.focus({ steal: true });
+                attendLocalChat(project, target, valid);
+              })
+              .catch(() => {
+                // A notification cannot revive an inactive directory.
+              });
+          },
           followUp: () =>
             personalization.personalizationSnapshot.followUpBehavior ?? "queue",
           browserTools: () => browserTools,
         },
-        {
-          window,
-          url,
-          video: video?.film,
-          current: (owner) =>
-            active === owner && !stopping && role(window) === "main",
-          resolveGrant: () => catalog.fileGrant(workspace.id),
-        }
+        binding
       );
-      active = project;
+      active = { ...opened, binding, detached: false };
       await window.loadURL(url);
       window.show();
       window.focus();
@@ -446,14 +470,15 @@ async function start() {
     ])
   );
   contents.on("did-navigate-in-page", (_event, url, main) => {
-    if (main && active && url !== active.url && !changing) {
+    if (main && active && url !== active.project.url && !changing) {
       void revoke();
       void choose();
     }
   });
   function detachDocument() {
-    active?.windows.suspend();
-    active?.chat.detachView();
+    if (!active || active.detached) return;
+    active.detached = true;
+    active.session.detach(active.project, true);
   }
   contents.on("render-process-gone", detachDocument);
   contents.on("did-start-navigation", (details) => {
@@ -463,15 +488,16 @@ async function start() {
     if (
       details.isMainFrame &&
       !details.isSameDocument &&
-      details.url !== active?.url &&
+      details.url !== active?.project.url &&
       !changing
     )
       void revoke();
   });
   contents.on("did-navigate", (_event, url) => {
-    if (active && url === active.url) {
-      active.chat.attachView();
-      active.windows.resume();
+    if (active?.detached && url === active.project.url) {
+      active.project = active.session.attach(active.binding);
+      active.detached = false;
+      active.project.windows.resume();
     }
   });
   contents.on("did-finish-load", () => {
@@ -498,7 +524,7 @@ app.on("before-quit", (event) => {
 if (!app.requestSingleInstanceLock()) app.exit(0);
 else {
   app.on("second-instance", () => {
-    active?.windows.focus();
+    active?.project.windows.focus();
   });
   void start().catch((error) => {
     console.error("Grida ACP Dev failed to start", error);

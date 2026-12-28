@@ -216,6 +216,18 @@ export class AcpDesktopTools implements AcpMcpTools {
       .join(" ");
   }
 
+  /** Commands use the agent's PATH. Editor tools use a separate MCP link.
+   * Losing either must leave the other available, including ordinary chat. */
+  integrationNotice(connected: boolean) {
+    const missing: string[] = [];
+    if (!this.extensions) missing.push("bundled commands");
+    else missing.push(...this.extensions.unavailable);
+    if (this.tools.length && !connected) missing.push("Grida tools");
+    return missing.length
+      ? "This chat can’t use " + missing.join(", ") + "."
+      : undefined;
+  }
+
   begin(
     signal: AbortSignal,
     restriction?: "plan" | "read-only",

@@ -1,6 +1,7 @@
 // GRIDA-SEC-004 — stage only the choices Main saw for this account and folder.
 import {
   AcpAccessMode,
+  AcpSettings,
   type AcpAgent,
   type AcpHomePreview,
 } from "../../src/acp-contract";
@@ -48,14 +49,7 @@ export function chatRequest(
     throw new Error("Invalid first message");
   if (!changes || typeof changes !== "object" || Array.isArray(changes))
     throw new Error("Invalid choices");
-  const keys = [
-    "model",
-    "effort",
-    "speed",
-    "ultracode",
-    "plan",
-    "mode",
-  ] as const;
+  const { keys } = AcpSettings;
   if (Object.keys(changes).some((key) => !keys.some((k) => k === key)))
     throw new Error("Invalid choices");
   const choices: Exclude<HomeChat, "grida">["choices"] = [];
@@ -79,28 +73,16 @@ export function chatRequest(
       else throw new Error("Invalid access choice");
       if (!AcpAccessMode.home(agent, id, typeof value !== "string"))
         throw new Error("Review your access choice before sending.");
-    } else if (
-      type === "plan" &&
-      agent === "codex" &&
-      typeof value === "boolean"
-    )
-      id = value ? "plan" : "default";
-    else if (
-      type === "ultracode" &&
-      agent === "claude" &&
-      typeof value === "boolean"
-    )
-      id = value ? "on" : "off";
-    else if (
-      type !== "plan" &&
-      type !== "ultracode" &&
-      typeof value === "string"
-    )
-      id = value;
+    } else if (AcpSettings.isToggle(type)) {
+      const toggle = AcpSettings.toggles[type];
+      if (agent !== toggle.agent || typeof value !== "boolean")
+        throw new Error("Invalid choice");
+      id = value ? toggle.on : toggle.off;
+    } else if (typeof value === "string") id = value;
     else throw new Error("Invalid choice");
-    const selected = preview?.[
-      type === "model" ? "models" : type
-    ]?.options.find((option) => option.id === id);
+    const selected = preview?.[AcpSettings.field(type)]?.options.find(
+      (option) => option.id === id
+    );
     if (!selected) throw new Error("Review your choices before sending.");
     choices.push({ type, selected });
   }

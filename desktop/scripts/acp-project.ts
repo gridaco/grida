@@ -38,8 +38,8 @@ type Binding = {
   resolveGrant: () => Promise<WorkspaceMediaGrant>;
 };
 type Scope = {
-  catalog?: Parameters<typeof observeGridaActivity>[0];
-  attend?(target: LocalTarget): void;
+  catalog: Parameters<typeof observeGridaActivity>[0];
+  attend(target: LocalTarget): void;
   displayName: string;
   file: string;
   bundle: string;
@@ -52,6 +52,19 @@ type Scope = {
 };
 
 export type LocalTarget = { id: string; agent: AcpAgent };
+
+export function focusGrida(
+  project: ChatProject | undefined,
+  id: string,
+  current: (project: ChatProject) => boolean,
+  valid: () => boolean
+) {
+  if (!project || project.chat.gridaSelected || !current(project)) return;
+  project.windows.attend(
+    { agent: "grida", id },
+    () => current(project) && valid()
+  );
+}
 
 export function attendLocalChat(
   project: ChatProject,
@@ -139,45 +152,30 @@ export function createChatSession(scope: Scope, initial: Binding) {
     bundle,
     file: scope.file,
     check,
-    notify(event, current) {
-      const { chatId: id, agent } = event;
-      const viewing = () => {
-        if (!binding?.current()) return false;
-        const { windows, window } = binding.project;
-        if (event.kind !== "approval_required") return windows.viewing(id);
-        // Grida suppresses approval alerts across a focused project.
-        if (chat.gridaSelected && hasNativeChatWindowHandoff(window))
-          return BrowserWindow.getAllWindows().some(
-            (popup) => nativeChatOrigin(popup) === window && popup.isFocused()
-          );
-        return windows.viewing();
-      };
-      if (viewing()) return;
-      void check()
-        .then(() => {
-          if (!current() || !chat.hasChat(id, agent) || viewing()) return;
-          const target = { id, agent };
-          const attend =
-            scope.attend ??
-            ((target: LocalTarget) => {
-              const owner = binding;
-              if (!owner?.current()) return;
-              void check()
-                .then(() =>
-                  attendLocalChat(owner.project, target, owner.current)
-                )
-                .catch(() => {});
-            });
-          notifyChat(
-            event,
-            () => attend(target),
-            event.kind === "settled" ? event : undefined,
-            agent === "claude" ? "Claude" : "Codex"
-          );
-        })
-        .catch(() => {
-          // A withdrawn project cannot publish a preview.
-        });
+    onLifecycle(event, current) {
+      const { sessionId: id, agent } = event;
+      const { attend } = scope;
+      return notifyChat(event, {
+        title: agent === "claude" ? "Claude" : "Codex",
+        current: () =>
+          current() && chat.hasChat(id, agent) && scope.authorized(),
+        authorized: () =>
+          check().then(
+            () => true,
+            () => false
+          ),
+        background: (level) => {
+          if (!binding?.current()) return true;
+          const { windows, window } = binding.project;
+          if (level === "chat") return !windows.viewing(id);
+          if (chat.gridaSelected && hasNativeChatWindowHandoff(window))
+            return !BrowserWindow.getAllWindows().some(
+              (popup) => nativeChatOrigin(popup) === window && popup.isFocused()
+            );
+          return !windows.viewing();
+        },
+        attend: () => attend({ id, agent }),
+      });
     },
     publish(view) {
       if (binding?.current()) binding.project.windows.publish(view);

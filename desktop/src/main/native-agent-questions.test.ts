@@ -50,10 +50,25 @@ async function provider(
                 type: "function",
                 function: {
                   name: tool,
-                  arguments: JSON.stringify({
-                    question: "Which edition?",
-                    options: ["Screen", "Print"],
-                  }),
+                  arguments: JSON.stringify(
+                    tool === "question"
+                      ? {
+                          questions: [
+                            {
+                              id: "edition",
+                              question: "Which edition?",
+                              options: [
+                                { label: "Screen" },
+                                { label: "Print" },
+                              ],
+                            },
+                          ],
+                        }
+                      : {
+                          question: "Which edition?",
+                          options: ["Screen", "Print"],
+                        }
+                  ),
                 },
               },
             ],

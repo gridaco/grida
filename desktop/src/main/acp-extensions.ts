@@ -98,6 +98,7 @@ export namespace AcpExtensions {
   export type Grant = Readonly<{
     tools: readonly NativeDesktopTools.Tool[];
     instructions?: string;
+    unavailable: readonly string[];
     close(): void;
   }>;
 
@@ -135,10 +136,19 @@ export namespace AcpExtensions {
       // Pin installed sources once per Main process. The projection itself
       // is checked afresh on every launch, including after a chat switch.
       if (source?.directory !== resourcesPath) {
-        source = {
-          directory: resourcesPath,
-          commands: resolveCommands(resourcesPath),
-        };
+        const pending = resolveCommands(resourcesPath);
+        source = { directory: resourcesPath, commands: pending };
+        // Retain verified command identities. A failed lookup should be
+        // retried on the next launch and must not invalidate a newer lookup.
+        void pending.then(
+          (commands) => {
+            if (!commands.length && source?.commands === pending)
+              source = undefined;
+          },
+          () => {
+            if (source?.commands === pending) source = undefined;
+          }
+        );
       }
       const commands = await source.commands;
       if (!commands.length) return;
@@ -151,12 +161,15 @@ export namespace AcpExtensions {
       if (!programs || programs.bin.includes(path.delimiter)) return;
       const skills = new Map<string, string>();
       const inventory: string[] = [];
+      const unavailable: string[] = [];
       for (const { source, command, guide, purpose } of guides) {
         if (
           !commands.some((c) => path.basename(c.path) === command) ||
           !source.skills.includes(source.id)
-        )
+        ) {
+          unavailable.push(command);
           continue;
+        }
         const name = source.id + "/" + source.id;
         skills.set(name, guide);
         inventory.push(command + " for " + purpose + " (" + name + ")");
@@ -174,6 +187,7 @@ export namespace AcpExtensions {
         scope;
       const grant: Grant = {
         instructions,
+        unavailable,
         tools: [
           {
             revision: 1,

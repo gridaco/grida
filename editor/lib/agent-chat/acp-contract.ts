@@ -29,6 +29,50 @@ export type AcpModels = {
   resolvedDefaultId?: string;
   options: { id: string; name: string; description?: string }[];
 };
+
+/** Settings shared by live sessions and Home. Only advertised options are selectable. */
+export namespace AcpSettings {
+  /** Apply the model before its dependent settings, then recheck access last. */
+  export const keys = [
+    "model",
+    "effort",
+    "speed",
+    "ultracode",
+    "plan",
+    "mode",
+  ] as const;
+  export type Key = (typeof keys)[number];
+  export function field(key: Key) {
+    return key === "model" ? "models" : key;
+  }
+  export type Snapshot = Partial<Record<ReturnType<typeof field>, AcpModels>>;
+
+  /** Home transports these controls as booleans, the session uses option IDs. */
+  export const toggles = {
+    plan: { agent: "codex", on: "plan", off: "default" },
+    ultracode: { agent: "claude", on: "on", off: "off" },
+  } as const satisfies Partial<
+    Record<Key, { agent: AcpAgent; on: string; off: string }>
+  >;
+  export function isToggle(key: Key): key is keyof typeof toggles {
+    return Object.hasOwn(toggles, key);
+  }
+
+  export type Action =
+    | { type: Exclude<Key, "mode">; chatId: string; id: string }
+    | {
+        type: "mode";
+        chatId: string;
+        agent: AcpAgent;
+        id: string;
+        confirmed?: boolean;
+        profile?: { name: string; description?: string };
+      };
+  export function isAction(action: AcpAction): action is Action {
+    return keys.some((key) => key === action.type);
+  }
+}
+
 export type AcpMessage = TranscriptActivity.Record & {
   id: string;
   role: "user" | "assistant";
@@ -41,6 +85,7 @@ export type AcpMessage = TranscriptActivity.Record & {
   createdAtMs?: number;
   completedAtMs?: number;
   stopped?: boolean;
+  failure?: string;
 };
 export const ACP_QUEUE_LIMIT = 20;
 export type AcpQueue = {
@@ -57,7 +102,7 @@ export type AcpQueueChange =
   | { type: "resume" }
   | { type: "steer"; id: string; turnId: string };
 
-export type AcpView = {
+export type AcpView = AcpSettings.Snapshot & {
   readState?: NativeChatReadState;
   /** The observed prompt is the only eligible target for a correction. */
   turnId?: string;
@@ -86,18 +131,13 @@ export type AcpView = {
   messages: AcpMessage[];
   status: "idle" | "connecting" | "running" | "stopping" | "uncertain";
   error?: string;
+  integrationNotice?: string;
   selectionLabel?: string;
   permissions: AcpPermission[];
   questions?: AcpQuestion[];
   suggestions?: string[];
-  models?: AcpModels;
-  mode?: AcpModels;
   /** Claude session preference to restore when explicitly leaving Plan. */
   beforePlan?: "auto" | "acceptEdits";
-  effort?: AcpModels;
-  speed?: AcpModels;
-  ultracode?: AcpModels;
-  plan?: AcpModels;
   preparing?: boolean;
   loadingModels?: boolean;
   canFork?: boolean;
@@ -144,19 +184,7 @@ export type AcpAction =
     }
   | { type: "clearSelection"; chatId: string }
   | { type: "prepare"; chatId: string }
-  | {
-      type: "mode";
-      chatId: string;
-      agent: AcpAgent;
-      id: string;
-      confirmed?: boolean;
-      profile?: { name: string; description?: string };
-    }
-  | {
-      type: "model" | "effort" | "speed" | "ultracode" | "plan";
-      chatId: string;
-      id: string;
-    }
+  | AcpSettings.Action
   | { type: "rename"; id: string; title: string }
   | { type: "archive" | "restore" | "unread" | "delete"; id: string }
   | { type: "draft" | "send"; text: string; chatId: string }
@@ -198,17 +226,13 @@ export namespace AcpAccessMode {
   }
 }
 export type AcpHomeChoices = {
-  model?: string;
-  effort?: string;
-  mode?: string | { id: string; confirmed: true };
-  speed?: string;
-  ultracode?: boolean;
-  plan?: boolean;
+  [K in AcpSettings.Key]?: K extends "mode"
+    ? string | { id: string; confirmed: true }
+    : K extends keyof typeof AcpSettings.toggles
+      ? boolean
+      : string;
 };
-export type AcpHomePreview = Pick<
-  AcpView,
-  "models" | "effort" | "speed" | "mode" | "plan" | "ultracode" | "quota"
->;
+export type AcpHomePreview = AcpSettings.Snapshot & Pick<AcpView, "quota">;
 export type ChatAgent = "grida" | AcpAgent;
 export type AgentPreferenceSnapshot = {
   agent: ChatAgent;

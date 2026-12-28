@@ -74,6 +74,7 @@ import {
 } from "./workspace-watcher-host";
 import { trashWorkspaceEntry } from "./workspace-files";
 import { unavailableChatGptOAuth } from "./chatgpt-oauth";
+import type { DesktopChatNavigation } from "./desktop-chat-navigation";
 import type { NativeDesktopAgent } from "./native-desktop-agent";
 import {
   isPersonalizationChange,
@@ -90,7 +91,6 @@ import {
   NativeChatIpc,
   type ActiveNativeChat,
   type NativeChatNestedDeckOwner,
-  type NativeChatWindowTarget,
   type NativeWelcomeWorkspace,
 } from "./native-chat-ipc";
 import type { NativeDocumentFiles } from "./native-document-files";
@@ -130,7 +130,8 @@ type RegisterIpcHandlersOptions = {
   browser_history?: BrowserHistory;
   browser_downloads?: BrowserDownloads;
   on_browser_tools?: (tools: DesktopBrowserTools) => void;
-  on_native_chat?: (chat: NativeChatIpc) => void;
+  /** Only the synthetic chat benchmark and settings fixtures have no navigation. */
+  chat_navigation: DesktopChatNavigation | null;
   resolve_ipc_role: (window: BrowserWindow) => DesktopIpcRole | null;
   open_settings: (section?: DesktopSettingsSection) => void | Promise<void>;
   projects?: Pick<
@@ -145,18 +146,6 @@ type RegisterIpcHandlersOptions = {
   >;
   archives?: NativeArchives;
   chat_catalog?: DesktopChatCatalog;
-  open_restored_chat?: (workspaceId: string, sessionId: string) => boolean;
-  open_chat_reference?: (
-    workspaceId: string,
-    sessionId: string,
-    current: () => boolean
-  ) => boolean;
-  open_native_chat_window?: (
-    workspaceId: string,
-    target: NativeChatWindowTarget,
-    event: IpcMainInvokeEvent,
-    current: () => boolean
-  ) => Promise<boolean>;
   global_hooks?: NativeAgentHooks;
   chat_image_generation?: {
     preferences: Pick<
@@ -354,7 +343,10 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       return project.extensionId;
     }
   );
-  options.on_native_chat?.(nativeChat);
+  const navigation =
+    options.chat_navigation === null
+      ? undefined
+      : options.chat_navigation.bind(nativeChat);
   const externalAgent = new NativeExternalRunIpc(
     editorOrigin,
     (sender) => admittedWindow(sender) !== null,
@@ -552,12 +544,12 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
   const archives = new NativeArchiveIpc(
     options.archives,
     (sender) => admittedWindow(sender) !== null,
-    options.open_restored_chat
+    navigation?.openRestored
   );
   const catalogIpc = new DesktopChatCatalogIpc(
     options.chat_catalog,
     (sender) => admittedWindow(sender) !== null,
-    options.open_chat_reference
+    navigation?.openReference
   );
   guarded(
     IPC_CHANNELS.NATIVE_CHAT_RESOLVE_REFERENCE,
@@ -1042,7 +1034,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
     nativeChat.load(event, id)
   );
   guarded(IPC_CHANNELS.NATIVE_CHAT_OPEN_WINDOW, (event, ...args: unknown[]) => {
-    const open = options.open_native_chat_window;
+    const open = navigation?.openWindow;
     return nativeChat.openWindow(
       event,
       open &&

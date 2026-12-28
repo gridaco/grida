@@ -15,7 +15,6 @@ import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from "electron";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AcpIndex, AcpView } from "../../src/acp-contract";
 import type { AcpClient, AcpClientEvent } from "../../src/main/acp-client";
-import type { notifyChat } from "../../src/main/agent-notifications";
 import { AcpProcess } from "../../src/main/acp-process";
 import { BUNDLED_RENDERER_BASE_URL as base } from "../../src/main/bundled-renderer-origin";
 import { startDesktopAgents } from "./desktop-agents";
@@ -23,7 +22,10 @@ import { startDesktopAgents } from "./desktop-agents";
 type Handler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
 type Host = Parameters<typeof startDesktopAgents>[0];
 const ipc = vi.hoisted(() => ({
-  notify: vi.fn<typeof notifyChat>(),
+  notify:
+    vi.fn<
+      (notice: { title: string; body: string }, click: () => void) => void
+    >(),
   focus: vi.fn<() => void>(),
   handlers: new Map<string, Handler>(),
   windows: new Map<WebContents, BrowserWindow>(),
@@ -31,6 +33,19 @@ const ipc = vi.hoisted(() => ({
   list: vi.fn<() => Promise<Workspace[]>>(),
 }));
 vi.mock("electron", () => ({
+  Notification: class extends EventEmitter {
+    static isSupported() {
+      return true;
+    }
+    constructor(private readonly notice: { title: string; body: string }) {
+      super();
+    }
+    show() {
+      ipc.notify(this.notice, () => {
+        this.emit("click");
+      });
+    }
+  },
   app: { isPackaged: false, getAppPath: () => process.cwd(), focus: ipc.focus },
   ipcMain: {
     handle: (channel: string, handler: Handler) =>
@@ -53,11 +68,6 @@ vi.mock("../../src/main/workspace-file-worker", () => ({
   WorkspaceFileWorkers: class {
     close() {}
   },
-}));
-vi.mock("../../src/main/agent-notifications", () => ({
-  notifyChat: ipc.notify,
-  nativeChatOrigin: () => undefined,
-  hasNativeChatWindowHandoff: () => false,
 }));
 vi.mock("../../src/main/acp-extensions", () => ({
   AcpExtensions: { prepare: async () => undefined },
@@ -179,6 +189,12 @@ function setup() {
       resourcesPath: temp,
     } as Host["profile"],
     preferences: {} as Host["preferences"],
+    navigation: {
+      can_open: () => true,
+      register: () => false,
+      admits: () => false,
+    },
+    projects: undefined,
     catalog: undefined,
     archives: undefined,
     openAgentSettings: () => {},
@@ -241,11 +257,9 @@ describe.skipIf(process.platform === "win32")(
       second.finish();
       await vi.waitFor(() => expect(ipc.notify).toHaveBeenCalledOnce());
       const [notice, click] = ipc.notify.mock.calls[0];
-      expect(notice).toMatchObject({
-        chatId: second.chatId,
-        kind: "settled",
-        status: "succeeded",
-        text: "Background response",
+      expect(notice).toEqual({
+        title: "Another request",
+        body: "Background response",
       });
       expect(ipc.focus).not.toHaveBeenCalled();
       click();

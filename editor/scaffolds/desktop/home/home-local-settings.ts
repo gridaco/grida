@@ -1,5 +1,6 @@
 import {
   AcpAccessMode,
+  AcpSettings,
   type AcpAction,
   type AcpAgent,
   type AcpHomeChoices,
@@ -22,12 +23,11 @@ export class HomeLocalSettings {
       preview.mode && options?.some(({ id }) => id === preview.mode?.selected)
         ? { ...preview.mode, options }
         : undefined;
-    this.preview = {
-      ...preview,
-      mode,
-      plan: agent === "codex" ? preview.plan : undefined,
-      ultracode: agent === "claude" ? preview.ultracode : undefined,
-    };
+    this.preview = { ...preview, mode };
+    for (const key of AcpSettings.keys) {
+      if (AcpSettings.isToggle(key) && AcpSettings.toggles[key].agent !== agent)
+        delete this.preview[key];
+    }
   }
 
   readonly preview: AcpHomePreview;
@@ -36,26 +36,16 @@ export class HomeLocalSettings {
     state: HomeLocalSettings.Selection,
     action: AcpAction
   ): HomeLocalSettings.Selection {
-    switch (action.type) {
-      case "mode":
-        if (
-          action.agent !== this.agent ||
-          action.profile ||
-          !AcpAccessMode.home(this.agent, action.id, action.confirmed)
-        )
-          return state;
-        break;
-      case "model":
-      case "speed":
-      case "effort":
-      case "plan":
-      case "ultracode":
-        break;
-      default:
-        return state;
-    }
+    if (!AcpSettings.isAction(action)) return state;
+    if (
+      action.type === "mode" &&
+      (action.agent !== this.agent ||
+        action.profile ||
+        !AcpAccessMode.home(this.agent, action.id, action.confirmed))
+    )
+      return state;
     const { type, id } = action;
-    const key = type === "model" ? "models" : type;
+    const key = AcpSettings.field(type);
     const offered = this.preview[key];
     if (!offered?.options.some((option) => option.id === id)) return state;
     if (state[key]?.selected === id) return state;
@@ -81,14 +71,8 @@ export class HomeLocalSettings {
 
   choices(selection: HomeLocalSettings.Selection): AcpHomeChoices | undefined {
     const choices: AcpHomeChoices = {};
-    for (const key of [
-      "models",
-      "effort",
-      "speed",
-      "mode",
-      "plan",
-      "ultracode",
-    ] as const) {
+    for (const type of AcpSettings.keys) {
+      const key = AcpSettings.field(type);
       const id = selection[key]?.selected;
       const offered = this.preview[key];
       if (
@@ -98,14 +82,17 @@ export class HomeLocalSettings {
         !offered.options.some((option) => option.id === id)
       )
         continue;
-      if (key === "mode") {
+      if (type === "mode") {
         const confirmed = selection.confirmedMode === id;
         if (!AcpAccessMode.home(this.agent, id, confirmed))
           throw new Error("Review your access choice before sending.");
         choices.mode = confirmed ? { id, confirmed: true } : id;
-      } else if (key === "plan") choices.plan = id === "plan";
-      else if (key === "ultracode") choices.ultracode = id === "on";
-      else choices[key === "models" ? "model" : key] = id;
+      } else if (AcpSettings.isToggle(type)) {
+        const toggle = AcpSettings.toggles[type];
+        if (id !== toggle.on && id !== toggle.off)
+          throw new Error("Review your choices before sending.");
+        choices[type] = id === toggle.on;
+      } else choices[type] = id;
     }
     return Object.keys(choices).length ? choices : undefined;
   }

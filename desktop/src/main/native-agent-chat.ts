@@ -1,4 +1,5 @@
 // GRIDA-SEC-004 — attached native chat controls owned by Electron main.
+import { ChatLifecycle } from "./chat-lifecycle";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -284,7 +285,7 @@ export type NativeAgentChatLaunch = Omit<
   cwd: string;
   /** Main-owned private roots for image custody when no workspace is mounted. */
   protectedPaths?: readonly string[];
-  onLifecycle?: (event: NativeChatLifecycle, current: () => boolean) => void;
+  onLifecycle?: ChatLifecycle.Observer<NativeChatLifecycle>;
   onChatRoute?: (
     source: NativeAgentChat,
     request: NativeChatRoutes.Request,
@@ -292,34 +293,8 @@ export type NativeAgentChatLaunch = Omit<
   ) => Promise<NativeChatRoutes.Reply>;
 };
 
-export type NativeChatCompletionPreview = Readonly<{
-  title: string | null;
-  text: string | null;
-}>;
-
-export type NativeChatLifecycle = Readonly<
-  { sessionId: string; turnId: string } & (
-    | {
-        kind: "settled";
-        session: NativeChatSession;
-        status: NativeChatTurnSummary["status"];
-        readPreview?: () => Promise<NativeChatCompletionPreview>;
-      }
-    | {
-        kind: "automatic_compaction_settled";
-        status: NativeChatTurnSummary["status"];
-      }
-    | { kind: "approval_required"; waitId: string }
-    | {
-        kind: "question_asked";
-        waitId: string;
-        session: NativeChatSession;
-        side: boolean;
-        title: string | null;
-        question: string;
-      }
-  )
->;
+export type NativeChatCompletionPreview = ChatLifecycle.Preview;
+export type NativeChatLifecycle = ChatLifecycle.Event<NativeChatSession>;
 
 export type NativeChatSession = Readonly<{
   id: string;
@@ -4059,8 +4034,13 @@ export class NativeAgentChat {
           : { kind, sessionId, turnId, status };
     } else return;
     const detail = "status" in event ? event.status : event.waitId;
-    if (this.rememberLifecycle([sessionId, turnId, kind, detail]))
-      this.onLifecycle?.(event, () => this.ownsSession(session));
+    if (
+      this.onLifecycle &&
+      this.rememberLifecycle([sessionId, turnId, kind, detail])
+    )
+      ChatLifecycle.publish(this.onLifecycle, event, () =>
+        this.ownsSession(session)
+      );
   }
 
   private rememberLifecycle(identity: unknown): boolean {
@@ -4127,7 +4107,9 @@ export class NativeAgentChat {
     );
     const question =
       "questions" in prompt ? prompt.questions[0].question : prompt.question;
-    this.onLifecycle?.(
+    if (!this.onLifecycle) return;
+    ChatLifecycle.publish(
+      this.onLifecycle,
       {
         kind: "question_asked",
         sessionId,

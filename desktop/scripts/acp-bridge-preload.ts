@@ -49,7 +49,13 @@ export function exposeAgentPreferences() {
   contextBridge.exposeInMainWorld("gridaAgentPreferences", api);
 }
 
-function navigation(): ChatNavigation {
+// Consumers can use a partial bridge in a gallery or an older shell. Both
+// real preload roles must supply every service in their own authority.
+type DesktopChatBridge = Required<Omit<AcpBridge, "window">> & {
+  window: Required<NonNullable<AcpBridge["window"]>>;
+};
+
+function navigation(): Required<ChatNavigation> {
   return {
     index: () => ipcRenderer.invoke("acp:popup-index"),
     onIndexChange: (listener) => listen("acp:index-changed", () => listener()),
@@ -98,7 +104,7 @@ export function exposeChat(role: "workspace" | "chat", desktop = false) {
         );
   if (!valid) return false;
 
-  const bridge: AcpBridge = {
+  const bridge: DesktopChatBridge = {
     read: () => ipcRenderer.invoke("acp:read"),
     readImage: (chatId, digest) =>
       ipcRenderer.invoke("acp:read-image", chatId, digest),

@@ -1,3 +1,4 @@
+// GRIDA-SEC-004 / GRIDA-SEC-014 — Main supplies the command runtime for the staged workspace.
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
@@ -14,7 +15,8 @@ import { NativeCommandRuntime } from "./native-command-runtime";
 
 type Pin = Readonly<{ path: string; sha256: number[] }>;
 
-/** The command block of a native launch profile under the Default preset. */
+/** Maximum command capabilities. NativeAgentPermissions applies the
+ * selected workspace's narrower scope before staging a worker profile. */
 export type NativeCommandProfile = Readonly<{
   helper: Pin;
   /** Local directory requests are captured separately from the wire command. */
@@ -106,7 +108,14 @@ export namespace NativeCommandProfiles {
     }
     const runtime =
       process.platform === "darwin"
-        ? ["/usr/bin", "/bin", "/usr/lib", "/System/Library"]
+        ? // macOS /bin/sh reads the system shell selection even for a confined command.
+          [
+            "/usr/bin",
+            "/bin",
+            "/usr/lib",
+            "/System/Library",
+            "/private/var/select",
+          ]
         : ["/usr/bin", "/bin", "/usr/lib", "/lib", "/lib64"];
     const runtimePaths: string[] = [];
     for (const root of runtime) {

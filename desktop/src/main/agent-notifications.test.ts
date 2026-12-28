@@ -78,6 +78,27 @@ const event: NativeChatLifecycle = {
 
 function navigation() {
   return {
+    allowReopen: true,
+    focusGrida:
+      vi.fn<
+        (
+          window: BrowserWindow,
+          sessionId: string,
+          current: () => boolean
+        ) => void
+      >(),
+    chatPresentation: (sender: unknown, session: NativeChatSession) => {
+      const window = host
+        .windows()
+        .find((w) => (w as BrowserWindow).webContents === sender) as
+        | BrowserWindow
+        | undefined;
+      const url = window?.webContents.getURL();
+      if (!url) return;
+      const params = new URL(url).searchParams;
+      if (params.has("chat-window"))
+        return params.get("session") === session.id;
+    },
     can_open: () => true,
     admits: vi.fn<() => boolean>(() => true),
     register: vi.fn<(window: unknown) => boolean>(() => true),
@@ -145,57 +166,32 @@ beforeEach(() => {
   host.click = undefined;
 });
 
-it.each(["Claude", "Codex"])(
-  "uses the common preview rules and click action for %s",
-  (title) => {
-    const attend = vi.fn<() => void>();
-    notifyChat(
-      { kind: "settled", status: "succeeded" },
-      attend,
-      { title: "Logo", text: "**Done** [preview](https://example.org)" },
-      title
-    );
-    expect(host.shown).toHaveBeenCalledWith({
-      title: "Logo",
-      body: "Done preview",
-    });
-    expect(attend).not.toHaveBeenCalled();
-    host.click!();
-    expect(attend).toHaveBeenCalledOnce();
-    notifyChat(
-      { title: "Logo", kind: "question_asked", question: "**Which** shape?" },
-      attend,
-      undefined,
-      title
-    );
-    expect(host.shown).toHaveBeenLastCalledWith({
-      title: "Logo",
-      body: "Which shape?",
-    });
-    notifyChat({ kind: "approval_required" }, attend, undefined, title);
-    expect(host.shown).toHaveBeenLastCalledWith({
-      title,
-      body: "Waiting for your approval",
-    });
-    notifyChat(
-      { kind: "settled", status: "failed" },
-      attend,
-      { title: "Private chat", text: "Private error" },
-      title
-    );
-    expect(host.shown).toHaveBeenLastCalledWith({ title, body: "Run failed" });
-    notifyChat(
-      { kind: "settled", status: "uncertain" },
-      attend,
-      undefined,
-      title
-    );
-    expect(host.shown).toHaveBeenLastCalledWith({
-      title,
-      body: "Turn outcome needs review",
-    });
-  }
-);
+it("checks a live grant and focus again before exposing a reply", async () => {
+  const authorized = Promise.withResolvers<boolean>();
+  const readPreview = vi.fn<() => Promise<{ title: null; text: null }>>();
+  let focused = false;
+  const pending = notifyChat(
+    {
+      ...event,
+      kind: "settled",
+      status: "succeeded",
+      session: { id: event.sessionId },
+      readPreview,
+    },
+    {
+      title: "Claude",
+      background: () => !focused,
+      current: () => true,
+      authorized: () => authorized.promise,
+      attend: () => {},
+    }
+  );
+  focused = true;
+  authorized.resolve(true);
+  await pending;
+  expect(readPreview).not.toHaveBeenCalled();
+  expect(host.shown).not.toHaveBeenCalled();
+});
 
 it("keeps the native model and latest session staged while a local pane returns", () => {
   const target = workspaceWindow();
@@ -427,7 +423,16 @@ it("pairs a Film pop-out to its admitted project and shares the comment channel 
   };
   film.activate(project, scope, true);
   await expect(
-    openNativeChatWindow(workspaceId, firstChat, navigation(), origin.invoke())
+    openNativeChatWindow(
+      workspaceId,
+      firstChat,
+      {
+        ...navigation(),
+        chatPresentation: (sender: unknown, session) =>
+          sender === popup.sender && session === firstChat.session,
+      },
+      origin.invoke()
+    )
   ).resolves.toBe(true);
   expect(host.path).toHaveBeenCalledWith(
     expect.objectContaining({ chat_film_entry: entry })

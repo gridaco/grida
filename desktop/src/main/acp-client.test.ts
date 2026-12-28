@@ -611,7 +611,7 @@ describe("AcpClient", () => {
         mode: { selected: name === "claude" ? "auto" : "agent" },
       });
       expect(p.events).toEqual([]);
-      await expect(p.client.setModel("a")).rejects.toThrow("Connect");
+      await expect(p.client.setChoice("model", "a")).rejects.toThrow("Connect");
       await expect(p.client.prompt("not connected")).rejects.toThrow("Connect");
       expect(p.child.stdin.readableLength).toBe(0);
     }
@@ -663,7 +663,7 @@ describe("AcpClient", () => {
         name: "Default",
       });
       // Selecting a different model sends exactly that provider's id.
-      const changing = p.client.setModel("o1");
+      const changing = p.client.setChoice("model", "o1");
       const request = await p.read();
       expect(request.params).toEqual({
         sessionId,
@@ -737,7 +737,7 @@ describe("AcpClient", () => {
       params: { sessionId, prompt: [{ type: "text", text: "hello" }] },
     });
     await expect(p.client.prompt("concurrent")).rejects.toThrow("busy");
-    await expect(p.client.setModel("b")).rejects.toThrow("busy");
+    await expect(p.client.setChoice("model", "b")).rejects.toThrow("busy");
     p.update(text("foreign"), "other");
     p.update({ ...text("private"), sessionUpdate: "agent_thought_chunk" });
     p.update(text("one"));
@@ -984,8 +984,10 @@ describe("AcpClient", () => {
         ],
       },
     });
-    await expect(p.client.setModel("unknown")).rejects.toThrow("unavailable");
-    const selecting = p.client.setModel("b");
+    await expect(p.client.setChoice("model", "unknown")).rejects.toThrow(
+      "unavailable"
+    );
+    const selecting = p.client.setChoice("model", "b");
     const request = await p.read();
     expect(request).toMatchObject({
       method: "session/set_config_option",
@@ -1030,24 +1032,28 @@ describe("AcpClient", () => {
           ],
         },
       });
-      await expect(p.client.setEffort("medium")).rejects.toThrow("unavailable");
-      await expect(p.client.setSpeed("fast")).rejects.toThrow("unavailable");
-      await p.client.setSpeed("off");
-      const changing = p.client.setEffort(level);
+      await expect(p.client.setChoice("effort", "medium")).rejects.toThrow(
+        "unavailable"
+      );
+      await expect(p.client.setChoice("speed", "fast")).rejects.toThrow(
+        "unavailable"
+      );
+      await p.client.setChoice("speed", "off");
+      const changing = p.client.setChoice("effort", level);
       const request = await p.read();
       expect(request).toMatchObject({
         method: "session/set_config_option",
         params: { sessionId, configId: effortId, value: level },
       });
-      await expect(p.client.setModel("b")).rejects.toThrow("busy");
-      await expect(p.client.setSpeed("on")).rejects.toThrow("busy");
+      await expect(p.client.setChoice("model", "b")).rejects.toThrow("busy");
+      await expect(p.client.setChoice("speed", "on")).rejects.toThrow("busy");
       expect(p.events).toHaveLength(1);
       p.send({
         id: request.id,
         result: { configOptions: config(level, "off") },
       });
       await changing;
-      const enable = p.client.setSpeed("on");
+      const enable = p.client.setChoice("speed", "on");
       const next = await p.read();
       expect(next).toMatchObject({
         method: "session/set_config_option",
@@ -1071,8 +1077,10 @@ describe("AcpClient", () => {
     const p = peer("claude");
     await p.start([setting("off")]);
     expect(p.events[0]).toMatchObject({ ultracode: { selected: "off" } });
-    await expect(p.client.setUltracode("auto")).rejects.toThrow("unavailable");
-    const enable = p.client.setUltracode("on");
+    await expect(p.client.setChoice("ultracode", "auto")).rejects.toThrow(
+      "unavailable"
+    );
+    const enable = p.client.setChoice("ultracode", "on");
     const request = await p.read();
     expect(request).toMatchObject({
       method: "session/set_config_option",
@@ -1081,13 +1089,15 @@ describe("AcpClient", () => {
     p.send({ id: request.id, result: { configOptions: [setting("on")] } });
     await enable;
     expect(p.events.at(-1)).toMatchObject({ ultracode: { selected: "on" } });
-    const disable = p.client.setUltracode("off");
+    const disable = p.client.setChoice("ultracode", "off");
     p.send({ id: (await p.read()).id, result: { configOptions: [] } });
     await expect(disable).rejects.toThrow("confirm");
-    await expect(p.client.setUltracode("on")).rejects.toThrow("unavailable");
+    await expect(p.client.setChoice("ultracode", "on")).rejects.toThrow(
+      "unavailable"
+    );
     const codex = peer();
     await codex.start([setting("off")]);
-    await expect(codex.client.setUltracode("on")).rejects.toThrow(
+    await expect(codex.client.setChoice("ultracode", "on")).rejects.toThrow(
       "unavailable"
     );
   });
@@ -1106,9 +1116,11 @@ describe("AcpClient", () => {
       ];
       await p.start(config(from));
       expect(p.events.at(-1)).toMatchObject({ mode: { selected: from } });
-      await expect(p.client.setMode("anything")).rejects.toThrow("unavailable");
-      await p.client.setMode(from);
-      const request = p.client.setMode(to);
+      await expect(p.client.setChoice("mode", "anything")).rejects.toThrow(
+        "unavailable"
+      );
+      await p.client.setChoice("mode", from);
+      const request = p.client.setChoice("mode", to);
       const change = await p.read();
       expect(change).toMatchObject({
         method: "session/set_config_option",
@@ -1135,7 +1147,9 @@ describe("AcpClient", () => {
         })
       );
       expect(p.events).toHaveLength(3);
-      await expect(p.client.setMode(to)).rejects.toThrow("unavailable");
+      await expect(p.client.setChoice("mode", to)).rejects.toThrow(
+        "unavailable"
+      );
     }
   );
 
@@ -1175,7 +1189,7 @@ describe("AcpClient", () => {
         ],
       },
     });
-    const change = p.client.setMode(profile);
+    const change = p.client.setChoice("mode", profile);
     const request = await p.read();
     expect(request.params).toEqual({
       sessionId,
@@ -1193,7 +1207,7 @@ describe("AcpClient", () => {
       permissionMode(selected, ["default", "auto", "acceptEdits"]),
     ];
     await p.start(config("default"));
-    const change = p.client.setMode("auto");
+    const change = p.client.setChoice("mode", "auto");
     p.send({
       id: (await p.read()).id,
       result: { configOptions: config("acceptEdits") },
@@ -1215,7 +1229,7 @@ describe("AcpClient", () => {
       expect(p.events[0]).toMatchObject({
         mode: { selected, options: [{ id: selected, name: selected }] },
       });
-      await expect(p.client.setMode("future-mode")).rejects.toThrow(
+      await expect(p.client.setChoice("mode", "future-mode")).rejects.toThrow(
         "unavailable"
       );
     }
@@ -1247,13 +1261,15 @@ describe("AcpClient", () => {
       const p = peer();
       await p.start([...models("a"), ...invalid]);
       expect(p.events[0]).not.toHaveProperty("mode");
-      await expect(p.client.setMode("agent")).rejects.toThrow("unavailable");
+      await expect(p.client.setChoice("mode", "agent")).rejects.toThrow(
+        "unavailable"
+      );
     }
     const claude = peer("claude");
     await claude.start([mode]);
-    await expect(claude.client.setMode("workspace-write")).rejects.toThrow(
-      "unavailable"
-    );
+    await expect(
+      claude.client.setChoice("mode", "workspace-write")
+    ).rejects.toThrow("unavailable");
   });
 
   it("changes only Codex collaboration mode and follows confirmation or withdrawal", async () => {
@@ -1270,9 +1286,11 @@ describe("AcpClient", () => {
         ],
       },
     });
-    await expect(p.client.setPlan("auto")).rejects.toThrow("unavailable");
-    await p.client.setPlan("default");
-    const enabling = p.client.setPlan("plan");
+    await expect(p.client.setChoice("plan", "auto")).rejects.toThrow(
+      "unavailable"
+    );
+    await p.client.setChoice("plan", "default");
+    const enabling = p.client.setChoice("plan", "plan");
     const request = await p.read();
     expect(request.method).toBe("session/set_config_option");
     expect(request.params).toEqual({
@@ -1287,7 +1305,7 @@ describe("AcpClient", () => {
     });
     await enabling;
     expect(p.events.at(-1)).toMatchObject({ plan: { selected: "plan" } });
-    const disabling = p.client.setPlan("default");
+    const disabling = p.client.setChoice("plan", "default");
     const next = await p.read();
     expect(next.params).toEqual({
       sessionId,
@@ -1307,7 +1325,9 @@ describe("AcpClient", () => {
         models: { selected: "", options: [] },
       })
     );
-    await expect(p.client.setPlan("default")).rejects.toThrow("unavailable");
+    await expect(p.client.setChoice("plan", "default")).rejects.toThrow(
+      "unavailable"
+    );
   });
 
   it("rejects Claude and any Codex setting outside the collaboration allowlist", async () => {
@@ -1315,7 +1335,9 @@ describe("AcpClient", () => {
     const claude = peer("claude");
     await claude.start([option]);
     expect(claude.events).toEqual([]);
-    await expect(claude.client.setPlan("plan")).rejects.toThrow("unavailable");
+    await expect(claude.client.setChoice("plan", "plan")).rejects.toThrow(
+      "unavailable"
+    );
     for (const invalid of [
       { ...option, id: "mode" },
       { ...option, category: "mode" },
@@ -1328,7 +1350,9 @@ describe("AcpClient", () => {
       const codex = peer();
       await codex.start([invalid]);
       expect(codex.events).toEqual([]);
-      await expect(codex.client.setPlan("plan")).rejects.toThrow("unavailable");
+      await expect(codex.client.setChoice("plan", "plan")).rejects.toThrow(
+        "unavailable"
+      );
     }
   });
 
@@ -1339,7 +1363,7 @@ describe("AcpClient", () => {
       effort("reasoning_effort", "low"),
       speed("fast-mode", "off"),
     ]);
-    const change = p.client.setModel("b");
+    const change = p.client.setChoice("model", "b");
     const request = await p.read();
     const configOptions = [
       ...models("b"),
@@ -1348,9 +1372,13 @@ describe("AcpClient", () => {
     p.send({ id: request.id, result: { configOptions } });
     await change;
     expect(p.events.at(-1)).not.toHaveProperty("speed");
-    await expect(p.client.setSpeed("on")).rejects.toThrow("unavailable");
-    await expect(p.client.setEffort("low")).rejects.toThrow("unavailable");
-    const selection = p.client.setEffort("new-level");
+    await expect(p.client.setChoice("speed", "on")).rejects.toThrow(
+      "unavailable"
+    );
+    await expect(p.client.setChoice("effort", "low")).rejects.toThrow(
+      "unavailable"
+    );
+    const selection = p.client.setChoice("effort", "new-level");
     const next = await p.read();
     expect(next.params).toMatchObject({
       configId: "reasoning_effort",
@@ -1382,8 +1410,10 @@ describe("AcpClient", () => {
       })
     );
     expect(p.events).toHaveLength(4);
-    await expect(p.client.setModel("a")).rejects.toThrow("unavailable");
-    await expect(p.client.setEffort("new-level")).rejects.toThrow(
+    await expect(p.client.setChoice("model", "a")).rejects.toThrow(
+      "unavailable"
+    );
+    await expect(p.client.setChoice("effort", "new-level")).rejects.toThrow(
       "unavailable"
     );
   });
@@ -1399,9 +1429,15 @@ describe("AcpClient", () => {
       { ...speed("fast-mode", "off"), category: "mode" },
     ]);
     expect(p.events).toEqual([]);
-    await expect(p.client.setModel("b")).rejects.toThrow("unavailable");
-    await expect(p.client.setEffort("high")).rejects.toThrow("unavailable");
-    await expect(p.client.setSpeed("on")).rejects.toThrow("unavailable");
+    await expect(p.client.setChoice("model", "b")).rejects.toThrow(
+      "unavailable"
+    );
+    await expect(p.client.setChoice("effort", "high")).rejects.toThrow(
+      "unavailable"
+    );
+    await expect(p.client.setChoice("speed", "on")).rejects.toThrow(
+      "unavailable"
+    );
   });
 
   it("ignores malformed, duplicated and ambiguous selections without losing valid pickers", async () => {
@@ -1414,7 +1450,7 @@ describe("AcpClient", () => {
     ]);
     expect(p.events[0]).not.toHaveProperty("effort");
     expect(p.events[0]).not.toHaveProperty("speed");
-    const change = p.client.setModel("b");
+    const change = p.client.setChoice("model", "b");
     const request = await p.read();
     p.send({
       id: request.id,
@@ -1443,14 +1479,16 @@ describe("AcpClient", () => {
     const p = peer();
     await p.start([effort("reasoning_effort", "low")]);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const change = p.client.setEffort("high");
+    const change = p.client.setChoice("effort", "high");
     await p.read();
     await Promise.all([
       expect(change).rejects.toThrow("effort change timed out"),
       vi.advanceTimersByTimeAsync(15000),
     ]);
     expect(p.events.at(-1)).toMatchObject({ type: "disconnected" });
-    await expect(p.client.setEffort("high")).rejects.toThrow("Connect");
+    await expect(p.client.setChoice("effort", "high")).rejects.toThrow(
+      "Connect"
+    );
   });
 
   it("requires negotiated fork support and keeps the original conversation open", async () => {
@@ -2056,6 +2094,18 @@ describe("AcpClient", () => {
       vi.advanceTimersByTimeAsync(1000),
     ]);
   });
+
+  it.each(["refusal", "max_turn_requests", "max_tokens"])(
+    "keeps %s distinct from an interrupted connection",
+    async (stopReason) => {
+      const p = peer();
+      await p.start();
+      const turn = p.client.prompt("edit");
+      const { id } = await p.read();
+      p.send({ id, result: { stopReason } });
+      expect(await turn).toMatchObject({ failed: expect.any(String) });
+    }
+  );
 
   it.each(["eof", "oversize"])(
     "rejects uncertain turns on %s and never retries",

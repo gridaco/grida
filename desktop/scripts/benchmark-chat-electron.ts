@@ -440,6 +440,7 @@ async function benchmark() {
       user_data_path: profile.userData,
     });
     registerIpcHandlers({
+      chat_navigation: null,
       profile,
       resolve_ipc_role: (window) => (admitted.has(window) ? "main" : null),
       open_settings: () => {},

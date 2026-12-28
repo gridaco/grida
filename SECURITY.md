@@ -1721,6 +1721,11 @@ actions.
   for its registered directory. A nested deck requires the exact canonical
   bundle under the committed workspace. Its worker and saved chats bind to
   both directory identities, and its file grant covers only the bundle.
+  [Profile staging](desktop/src/main/native-agent-permissions.ts) also
+  restricts the [command runtime](desktop/src/main/native-agent-command-profile.ts)
+  to the selected roots and runtime files. Only an ordinary workspace can
+  retain disk reads or offer Full access. The [worker test](desktop/src/main/native-desktop-agent.test.ts)
+  checks a file in the deck, its parent, a sibling and a link outside the deck.
   Main rechecks the nested bundle before delivery and drains its worker on
   replacement, after the last frame leaves, or on parent Forget. A standalone
   SVG requires the [exact native document owner](desktop/src/main/native-document-files.ts) and
@@ -1872,6 +1877,11 @@ actions.
   [Desktop worker owner](desktop/src/main/native-desktop-agent.ts) fences
   delivery and notification clicks by the current account, worker, chat and
   its model connection.
+  Both launchers bind [chat navigation](desktop/src/main/desktop-chat-navigation.ts)
+  to the same authorized workspace checks for restores, references,
+  notification clicks and pop-outs. The isolated launcher admits only its
+  current project. The [lifecycle observer](desktop/src/main/chat-lifecycle.ts)
+  reports failures by event kind without recording payloads.
   For a successful turn, [Main](desktop/src/main/agent-notifications.ts) can
   show the chat title and a bounded excerpt from that turn’s saved final reply.
   For a question, it can show the chat title and the question from the matching
@@ -4986,6 +4996,9 @@ durable or discard unrelated OAuth records.
    protects the native state and additional custody paths. The profile path
    changes with its contents, so simultaneous launches with different
    selections cannot substitute one another's scope before startup.
+   Staging limits the [command profile](desktop/src/main/native-agent-command-profile.ts)
+   to the selected workspace's read authority. A nested deck receives no
+   broader command reads, extra output root or Full access option.
    The [native chat store](desktop/src/main/native-chat-store.ts) refuses a
    native chat store that overlaps the selected credential home. The
    [Desktop catalog](desktop/src/main/native-desktop-chat-catalog.ts) takes

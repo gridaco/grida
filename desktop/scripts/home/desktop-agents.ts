@@ -25,6 +25,7 @@ import { WorkspaceFileWorkers } from "../../src/main/workspace-file-worker";
 import { projectFileReferences } from "../acp-chat-windows";
 import {
   attendLocalChat,
+  focusGrida as focusProjectGrida,
   chooseProjectFiles,
   createChatSession,
   type LocalTarget,
@@ -46,8 +47,8 @@ type Host = Pick<
   subject: () => string | undefined;
   followUp: () => "queue" | "steer";
   browserTools: () => DesktopBrowserTools | undefined;
-  navigation?: Parameters<typeof reopenChatWindow>[3];
-  projects?: Parameters<typeof reopenChatWindow>[4];
+  navigation: Parameters<typeof reopenChatWindow>[3];
+  projects: Parameters<typeof reopenChatWindow>[4];
 };
 type Preview = {
   id: string;
@@ -311,7 +312,6 @@ export function startDesktopAgents(host: Host) {
         pending.target = target;
         return;
       }
-      if (!host.navigation) return;
       const timer = setTimeout(() => openingChats.delete(file), 30_000);
       const request = { id, target, timer };
       openingChats.set(file, request);
@@ -635,12 +635,7 @@ export function startDesktopAgents(host: Host) {
   return {
     clear,
     focusGrida(window: BrowserWindow, id: string, valid: () => boolean) {
-      const project = views.get(window)?.project;
-      if (!project || project.chat.gridaSelected || !current(project)) return;
-      project.windows.attend(
-        { agent: "grida", id },
-        () => current(project) && valid()
-      );
+      focusProjectGrida(views.get(window)?.project, id, current, valid);
     },
     async forget(id: string, removal: Promise<void>) {
       revokeClicks(id);

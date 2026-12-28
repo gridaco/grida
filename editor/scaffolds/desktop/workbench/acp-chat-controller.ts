@@ -1,5 +1,6 @@
 import {
   ACP_QUEUE_LIMIT,
+  AcpSettings,
   type AcpAction,
   type AcpBridge,
   type AcpView,
@@ -201,15 +202,7 @@ export class AcpChatController {
       }
       return;
     }
-    if (
-      action.type === "mode" ||
-      action.type === "model" ||
-      action.type === "speed" ||
-      action.type === "ultracode" ||
-      action.type === "plan" ||
-      action.type === "effort" ||
-      action.type === "prepare"
-    ) {
+    if (AcpSettings.isAction(action) || action.type === "prepare") {
       if (
         action.chatId !== view.chatId ||
         (action.type === "mode" && action.agent !== view.agent) ||
@@ -223,8 +216,7 @@ export class AcpChatController {
         if (!view.agents.some((a) => a.agent === view.agent && a.available))
           return;
       } else {
-        const choices =
-          action.type === "model" ? view.models : view[action.type];
+        const choices = view[AcpSettings.field(action.type)];
         if (!choices?.options.some((option) => option.id === action.id)) return;
       }
     }

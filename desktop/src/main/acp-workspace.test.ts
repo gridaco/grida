@@ -27,7 +27,7 @@ import type { AcpExtensions } from "./acp-extensions";
 import type { DesktopBrowserToolLease } from "./desktop-browser-tools";
 import {
   AcpWorkspace,
-  type AcpAttention,
+  type AcpLifecycle,
   type HomeChat,
 } from "./acp-workspace";
 
@@ -86,11 +86,9 @@ function agent(pendingQuota?: Promise<void>, supportsImages = true) {
     cancel: vi.fn<AcpClient["cancel"]>().mockResolvedValue(undefined),
     answer: vi.fn<AcpClient["answer"]>(),
     answerQuestion: vi.fn<AcpClient["answerQuestion"]>(),
-    setEffort: vi.fn<AcpClient["setEffort"]>(async () => {}),
-    setPlan: vi.fn<AcpClient["setPlan"]>(async () => {}),
-    setMode: vi.fn<AcpClient["setMode"]>(async () => {}),
-    setSpeed: vi.fn<AcpClient["setSpeed"]>(async () => {}),
-    setModel: vi.fn<AcpClient["setModel"]>(async (id) => models(id)),
+    setChoice: vi.fn<AcpClient["setChoice"]>(async (key, id) => {
+      if (key === "model") models(id);
+    }),
   };
   const close = vi.fn<() => Promise<boolean>>(async () => true);
   vi.mocked(AcpProcess.launch).mockImplementationOnce(
@@ -104,7 +102,8 @@ function agent(pendingQuota?: Promise<void>, supportsImages = true) {
     close,
     emit: (event: AcpClientEvent) => emit(event),
     pending() {
-      const turn = Promise.withResolvers<"completed" | "cancelled">();
+      const turn =
+        Promise.withResolvers<Awaited<ReturnType<AcpClient["prompt"]>>>();
       client.prompt.mockReturnValueOnce(turn.promise);
       return turn;
     },
@@ -123,12 +122,19 @@ function fixture() {
   const launch = vi.mocked(AcpProcess.launch).mockReset();
   const dir = mkdtempSync(join(tmpdir(), "grida-acp-workspace-"));
   const host = {
+    attached: () => true,
+    grida: undefined,
+    film: undefined,
+    selection: undefined,
+    browser: undefined,
+    extensions: async () => undefined,
+    followUp: () => "queue" as const,
     root: join(dir, "project"),
     bundle: join(dir, "app"),
     file: join(dir, "history.json"),
     check: vi.fn<() => Promise<void>>(async () => {}),
     publish: vi.fn<(view: AcpView) => void>(),
-    notify: vi.fn<(event: AcpAttention, current: () => boolean) => void>(),
+    onLifecycle: vi.fn<(event: AcpLifecycle, current: () => boolean) => void>(),
   };
   const owners: AcpWorkspace[] = [];
   const starting = vi.fn<() => boolean>(() => false);
@@ -410,37 +416,54 @@ describe("workspace chat ownership", () => {
       peer.emit({ type: "question", question });
       peer.emit({ type: "permission", permission: review });
     }
-    expect(host.notify).toHaveBeenCalledTimes(2);
-    expect(host.notify.mock.calls.every(([, current]) => current())).toBe(true);
+    expect(host.onLifecycle).toHaveBeenCalledTimes(2);
+    expect(host.onLifecycle.mock.calls.every(([, current]) => current())).toBe(
+      true
+    );
     peer.emit({
       type: "questionClosed",
       id: question.id,
       answers: [["Private"]],
     });
     peer.emit({ type: "permissionClosed", id: review.id });
-    expect(host.notify.mock.calls.some(([, current]) => current())).toBe(false);
+    expect(host.onLifecycle.mock.calls.some(([, current]) => current())).toBe(
+      false
+    );
     await w.dispatch({ type: "rename", id: chatId, title: "Selected clip" });
     peer.emit({ type: "text", text: "\n\nFinal **answer**" });
     turn.resolve("completed");
     await setImmediate();
     peer.emit({ type: "permission", permission: review });
-    const owner = { chatId, agent: "claude" };
-    expect(host.notify.mock.calls.map(([event]) => event)).toEqual([
-      {
-        ...owner,
-        kind: "question_asked",
-        title: "Choose a clip",
-        question: "Which clip?",
-      },
-      { ...owner, kind: "approval_required", title: null },
-      {
-        ...owner,
-        kind: "settled",
-        title: "Selected clip",
-        status: "succeeded",
-        text: "Final **answer**",
-      },
-    ]);
+    const [questionEvent, approval, settled] = host.onLifecycle.mock.calls.map(
+      ([event]) => event
+    );
+    const owner = {
+      sessionId: chatId,
+      agent: "claude",
+      turnId: questionEvent.turnId,
+    };
+    expect(questionEvent).toMatchObject({
+      ...owner,
+      kind: "question_asked",
+      waitId: question.id,
+      title: "Choose a clip",
+      question: "Which clip?",
+    });
+    expect(approval).toEqual({
+      ...owner,
+      kind: "approval_required",
+      waitId: review.id,
+    });
+    expect(settled).toMatchObject({
+      ...owner,
+      kind: "settled",
+      status: "succeeded",
+    });
+    if (settled.kind !== "settled") throw Error("Missing settlement");
+    expect(await settled.readPreview?.()).toEqual({
+      title: "Selected clip",
+      text: "Final **answer**",
+    });
     await w.close();
     expect(w.hasChat(chatId, "claude")).toBe(false);
     const reopened = open();
@@ -449,10 +472,61 @@ describe("workspace chat ownership", () => {
     expect(reopened.hasChat(chatId, "claude")).toBe(false);
     await reopened.dispatch({ type: "delete", id: chatId });
     expect(reopened.hasChat(chatId, "claude")).toBe(false);
-    expect(host.notify).toHaveBeenCalledTimes(3);
+    expect(host.onLifecycle).toHaveBeenCalledTimes(3);
   });
 
-  it("keeps startup, Stop and cancelled responses silent, including late peer events", async () => {
+  it("keeps a confirmed refusal reviewable without marking it uncertain or replaying it", async () => {
+    const { w, host, open } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "Try");
+    const failed = "The agent declined this request.";
+    turn.resolve({ failed });
+    await setImmediate();
+    expect(host.onLifecycle.mock.calls[0][0]).toMatchObject({
+      kind: "settled",
+      status: "failed",
+    });
+    await w.close();
+    const saved = open().view();
+    expect(saved.status).toBe("idle");
+    expect(saved.messages.at(-1)?.failure).toBe(failed);
+    expect(peer.prompt).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a finished reply if Stop loses the race, even if the observer fails", async () => {
+    const { w, host } = fixture();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => {
+      warn.mockRestore();
+    });
+    host.onLifecycle.mockImplementationOnce(async () => {
+      throw Error("private error");
+    });
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "Start");
+    expect(w.view().integrationNotice).toContain("bundled commands");
+    await enqueue(w, "Later");
+    await w.dispatch({ type: "stop", chatId: w.view().chatId });
+    turn.resolve("completed");
+    await setImmediate();
+    expect(host.onLifecycle.mock.calls[0][0]).toMatchObject({
+      kind: "settled",
+      status: "succeeded",
+    });
+    expect(w.view()).toMatchObject({
+      status: "idle",
+      queue: { held: true },
+      readState: { unread: true },
+    });
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "[chat] Lifecycle observer failed",
+      "settled"
+    );
+  });
+
+  it("reports cancellation separately from lost Stop confirmation and ignores preflight and late events", async () => {
     const { w, host } = fixture();
     const peer = agent();
     const cancelled = peer.pending();
@@ -471,7 +545,10 @@ describe("workspace chat ownership", () => {
     stopped.reject(new Error("Connection lost while stopping"));
     await setImmediate();
     expect(w.view().status).toBe("uncertain");
-    expect(host.notify).not.toHaveBeenCalled();
+    expect(host.onLifecycle.mock.calls.map(([event]) => event)).toMatchObject([
+      { kind: "settled", status: "cancelled", sessionId: chatId },
+      { kind: "settled", status: "uncertain", sessionId: chatId },
+    ]);
   });
 
   it.each([
@@ -488,15 +565,15 @@ describe("workspace chat ownership", () => {
         peer.emit({ type: "text", text: "Partial text" });
       turn.reject(failure);
       await setImmediate();
-      expect(host.notify).toHaveBeenCalledOnce();
-      expect(host.notify.mock.calls[0][0]).toEqual({
+      expect(host.onLifecycle).toHaveBeenCalledOnce();
+      const event = host.onLifecycle.mock.calls[0][0];
+      expect(event).toMatchObject({
         kind: "settled",
         status,
         agent: "codex",
-        chatId: w.view().chatId,
-        title: null,
-        text: null,
+        sessionId: w.view().chatId,
       });
+      expect(event).not.toHaveProperty("readPreview");
     }
   );
 
@@ -558,19 +635,21 @@ describe("workspace chat ownership", () => {
     expect(w.present().messages.at(-1)?.text).toBe("second reply");
     expect(launch).toHaveBeenCalledOnce();
     expect(peer.prompt).toHaveBeenCalledTimes(2);
-    const owner = { chatId: id, agent: "codex" };
-    const result = {
-      ...owner,
-      title: "Start",
-      kind: "settled",
-      status: "succeeded",
-    };
-    expect(host.notify.mock.calls.map(([event]) => event)).toEqual([
-      { ...owner, kind: "approval_required", title: null },
-      // The first reply ended on an approval receipt. Earlier progress
-      // text is not the answer, so the notification uses fallback copy.
-      { ...result, text: null },
-      { ...result, text: "second reply" },
+    const events = host.onLifecycle.mock.calls.map(([e]) => e);
+    expect(events.map((e) => e.kind)).toEqual([
+      "approval_required",
+      "settled",
+      "settled",
+    ]);
+    expect(events[0].turnId).toBe(events[1].turnId);
+    expect(events[1].turnId).not.toBe(events[2].turnId);
+    // Tool activity preceding an approval is not the final reply.
+    const previews = await Promise.all(
+      events.flatMap((e) => (e.kind === "settled" ? [e.readPreview?.()] : []))
+    );
+    expect(previews).toEqual([
+      { title: "Start", text: null },
+      { title: "Start", text: "second reply" },
     ]);
   });
 
@@ -1097,7 +1176,7 @@ describe("AcpWorkspace", () => {
     const peer = agent();
     await send(w, "keep this");
     expect(peer.prompt).not.toHaveBeenCalled();
-    expect(host.notify).not.toHaveBeenCalled();
+    expect(host.onLifecycle).not.toHaveBeenCalled();
     expect(w.view()).toMatchObject({
       status: "idle",
       messages: [],
@@ -1203,7 +1282,7 @@ describe("AcpWorkspace", () => {
     await setImmediate();
     expect(w.view().models?.selected).toBe("a");
     await w.dispatch({ type: "model", chatId: w.view().chatId, id: "b" });
-    expect(first.setModel).toHaveBeenCalledExactlyOnceWith("b");
+    expect(first.setChoice).toHaveBeenCalledExactlyOnceWith("model", "b");
     expect(w.view().models?.selected).toBe("b");
     await send(w, "follow-up");
     expect(first.start).toHaveBeenCalledOnce();
@@ -1453,7 +1532,7 @@ describe("AcpWorkspace", () => {
     await send(w, "first");
     await draft(w, "next");
     const changed = Promise.withResolvers<void>();
-    peer.setModel.mockReturnValueOnce(changed.promise);
+    peer.setChoice.mockReturnValueOnce(changed.promise);
     const switching = w.dispatch({
       type: "model",
       chatId: w.view().chatId,
@@ -1966,7 +2045,7 @@ describe("local model picker", () => {
     await draft(w, "pending");
     await w.dispatch({ type: "model", id: "b", chatId });
     expect(live.start).toHaveBeenCalledOnce();
-    expect(live.setModel).toHaveBeenCalledExactlyOnceWith("b");
+    expect(live.setChoice).toHaveBeenCalledExactlyOnceWith("model", "b");
     expect(live.prompt).not.toHaveBeenCalled();
     expect(w.view()).toMatchObject({
       models: { selected: "b" },
@@ -2062,7 +2141,7 @@ describe("local model picker", () => {
     await setImmediate();
     const live = agent();
     await w.dispatch({ type: "model", chatId, id: "gone" });
-    expect(live.setModel).not.toHaveBeenCalled();
+    expect(live.setChoice).not.toHaveBeenCalled();
     expect(live.prompt).not.toHaveBeenCalled();
     expect(w.view()).toMatchObject({
       models: { selected: "a" },
@@ -2217,8 +2296,12 @@ describe("local model picker", () => {
         speed: choices(speed, ["on", "off"]),
       });
     publish("low", "off");
-    peer.setEffort.mockImplementationOnce(async (id) => publish(id, "off"));
-    peer.setSpeed.mockImplementationOnce(async (id) => publish("max", id));
+    peer.setChoice.mockImplementationOnce(async (_key, id) =>
+      publish(id, "off")
+    );
+    peer.setChoice.mockImplementationOnce(async (_key, id) =>
+      publish("max", id)
+    );
     await w.dispatch({ type: "effort", id: "max", chatId });
     await w.dispatch({ type: "speed", id: "on", chatId });
     expect(w.view()).toMatchObject({
@@ -2287,7 +2370,7 @@ describe("local model picker", () => {
     await expect(
       w.dispatch({ type: "model", chatId, id: "bogus" })
     ).rejects.toThrow("Unavailable choice");
-    expect(peer.setModel).not.toHaveBeenCalled();
+    expect(peer.setChoice).not.toHaveBeenCalled();
     await w.dispatch({ type: "select", agent: "claude" });
     expect(peer.close).toHaveBeenCalledOnce();
     expect(w.view().models).toBeUndefined();
@@ -2305,7 +2388,7 @@ describe("local model picker", () => {
     await draft(w, "note");
     await w.dispatch({ type: "prepare", chatId });
     await setImmediate();
-    peer.setModel.mockRejectedValueOnce(new ClientError("Rejected"));
+    peer.setChoice.mockRejectedValueOnce(new ClientError("Rejected"));
     await w.dispatch({ type: "model", chatId, id: "b" });
     expect(w.view()).toMatchObject({
       models: { selected: "a" },
@@ -2589,9 +2672,9 @@ it("allows only a collaboration choice offered by the current agent and clears i
       },
     });
   report("default");
-  peer.setPlan.mockImplementationOnce(async (id) => report(id));
+  peer.setChoice.mockImplementationOnce(async (_key, id) => report(id));
   await w.dispatch(activate);
-  expect(peer.setPlan).toHaveBeenCalledExactlyOnceWith("plan");
+  expect(peer.setChoice).toHaveBeenCalledExactlyOnceWith("plan", "plan");
   expect(w.view().plan?.selected).toBe("plan");
   await w.dispatch({ type: "select", agent: "claude" });
   expect(w.view().plan).toBeUndefined();
@@ -2627,7 +2710,9 @@ describe("Local permission modes", () => {
           mode: { selected, options: [option(initial), option(id)] },
         });
       report(initial);
-      peer.setMode.mockImplementationOnce(async (value) => report(value));
+      peer.setChoice.mockImplementationOnce(async (_key, value) =>
+        report(value)
+      );
       const change = { type: "mode", agent: name, id, chatId } as const;
       await expect(w.dispatch(change)).rejects.toThrow(/Confirm/);
       await expect(w.dispatch({ ...change, confirmed: false })).rejects.toThrow(
@@ -2643,13 +2728,13 @@ describe("Local permission modes", () => {
       await expect(
         w.dispatch({ ...change, confirmed: true, chatId: "other" })
       ).rejects.toThrow("Connect first");
-      expect(peer.setMode).not.toHaveBeenCalled();
+      expect(peer.setChoice).not.toHaveBeenCalled();
       await w.dispatch({
         ...change,
         confirmed: true,
         ...(id.startsWith("permission-profile:") && { profile }),
       });
-      expect(peer.setMode).toHaveBeenCalledExactlyOnceWith(id);
+      expect(peer.setChoice).toHaveBeenCalledExactlyOnceWith("mode", id);
       expect(w.view()).toMatchObject({
         agent: name,
         mode: { selected: id },
@@ -2741,7 +2826,7 @@ describe("Local permission modes", () => {
       ...settings("Changed access"),
       error: expect.stringMatching(/permission option changed/),
     });
-    expect(peer.setMode).not.toHaveBeenCalled();
+    expect(peer.setChoice).not.toHaveBeenCalled();
     expect(peer.prompt).not.toHaveBeenCalled();
   });
 
@@ -2766,7 +2851,7 @@ describe("Local permission modes", () => {
       });
     report("agent");
     const gate = Promise.withResolvers<void>();
-    peer.setMode.mockImplementationOnce(async (id) => {
+    peer.setChoice.mockImplementationOnce(async (_key, id) => {
       await gate.promise;
       report(id);
     });
@@ -2783,7 +2868,7 @@ describe("Local permission modes", () => {
     await expect(w.dispatch({ ...change, id: "agent" })).rejects.toThrow(
       "Agent busy"
     );
-    expect(peer.setMode).toHaveBeenCalledOnce();
+    expect(peer.setChoice).toHaveBeenCalledExactlyOnceWith("mode", change.id);
     expect(w.view().mode?.selected).toBe(change.id);
     pending.resolve("completed");
     await setImmediate();
@@ -2913,15 +2998,10 @@ describe("Workspace-owned desktop tools", () => {
     turn.resolve("cancelled");
     await setImmediate();
     expect(lease.close).toHaveBeenCalledOnce();
-    const wait = {
-      kind: "approval_required",
-      agent: "codex",
-      chatId: workspace.view().chatId,
-      title: null,
-    };
-    expect(host.notify.mock.calls.map(([event]) => event)).toEqual([
-      wait,
-      wait,
+    expect(host.onLifecycle.mock.calls.map(([event]) => event)).toMatchObject([
+      { kind: "approval_required", waitId: first.id },
+      { kind: "approval_required", waitId: second.id },
+      { kind: "settled", status: "cancelled" },
     ]);
   });
 
@@ -2938,7 +3018,7 @@ describe("Workspace-owned desktop tools", () => {
     });
     await send(workspace, "use a skill");
     await workspace.dispatch({ type: "stop", chatId: workspace.view().chatId });
-    grant.resolve({ tools: [], close });
+    grant.resolve({ tools: [], unavailable: [], close });
     await setImmediate();
     expect(launch).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
@@ -3326,13 +3406,13 @@ describe("Home to workspace", () => {
         return "session";
       });
       const ready = Promise.withResolvers<void>();
-      peer.setMode.mockImplementationOnce(async (value) => {
+      peer.setChoice.mockImplementationOnce(async (_key, value) => {
         await ready.promise;
         report(value);
       });
       chat.present();
       await vi.waitFor(() =>
-        expect(peer.setMode).toHaveBeenCalledExactlyOnceWith(id)
+        expect(peer.setChoice).toHaveBeenCalledExactlyOnceWith("mode", id)
       );
       expect(peer.prompt).not.toHaveBeenCalled();
       ready.resolve();
@@ -3346,7 +3426,7 @@ describe("Home to workspace", () => {
         role: "user",
         text: "My new task",
       });
-      expect(peer.setMode).toHaveBeenCalledTimes(1);
+      expect(peer.setChoice).toHaveBeenCalledTimes(1);
       expect(peer.prompt).toHaveBeenCalledTimes(1);
     }
   );
@@ -3383,7 +3463,7 @@ describe("Home to workspace", () => {
       expect(chat.view().error).toContain("permission option changed")
     );
     expect(chat.view().draft).toBe("Review me");
-    expect(peer.setMode).not.toHaveBeenCalled();
+    expect(peer.setChoice).not.toHaveBeenCalled();
     expect(peer.prompt).not.toHaveBeenCalled();
   });
 
@@ -3406,8 +3486,8 @@ describe("Home to workspace", () => {
       desktop.present();
       await vi.waitFor(() => expect(desktop.view().status).toBe("idle"));
       expect(client.prompt).toHaveBeenCalledTimes(1);
-      expect(client.setModel).toHaveBeenCalledWith("b");
-      expect(client.setModel.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(client.setChoice).toHaveBeenCalledWith("model", "b");
+      expect(client.setChoice.mock.invocationCallOrder[0]).toBeLessThan(
         client.prompt.mock.invocationCallOrder[0]
       );
       expect(desktop.view().messages[0]).toMatchObject({

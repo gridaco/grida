@@ -9,10 +9,7 @@
  */
 
 import { fromMarkdown } from "mdast-util-from-markdown";
-import type {
-  NativeChatCompletionPreview,
-  NativeChatLifecycle,
-} from "./native-agent-chat";
+import type { ChatLifecycle } from "./chat-lifecycle";
 
 /** Default title for lifecycle notifications without a chat title. */
 export const FALLBACK_TITLE = "Grida Agent";
@@ -44,64 +41,69 @@ function plainText(node: MarkdownNode): string {
 }
 
 export namespace agent_notifications {
-  // Execution identifiers and click handling stay with the originating host.
-  type Settled = Extract<NativeChatLifecycle, { kind: "settled" }>;
-  export type Fact =
-    | Pick<Settled, "kind" | "status">
-    | { kind: "automatic_compaction_settled" }
-    | { kind: "approval_required" }
-    | {
-        kind: "question_asked";
-        question: string;
-        title: string | null;
-        side?: boolean;
-      };
+  export type Content = { title: string; body: string };
   export type Decision = {
-    title: string;
-    body: string;
+    scope: "workspace" | "chat";
+    readPreview?: () => Promise<ChatLifecycle.Preview>;
+    content(preview?: ChatLifecycle.Preview): Content;
   };
 
-  /**
-   * Which lifecycle facts become a notification, and the copy — this
-   * function IS the RFC `events` §when-to-notify table; if they disagree,
-   * one of them drifted. A cancelled turn is silent: the user did it.
-   *
-   * The mapping is exhaustive over lifecycle kinds and settled statuses,
-   * so growing either vocabulary fails the desktop build until this table decides
-   * notify-or-silent for it. At runtime an unknown value (version skew)
-   * falls through to SILENT — never to a wrong notification.
-   */
+  /** One exhaustive decision owns suppression, visibility and copy.
+   * Resolve private previews only after the host confirms eligibility. */
   export function decide(
-    event: NativeChatLifecycle | Fact,
-    preview?: NativeChatCompletionPreview,
+    event: ChatLifecycle.Event,
     title = FALLBACK_TITLE
   ): Decision | null {
-    if (event.kind === "question_asked")
-      return {
-        title: event.title?.trim() || (event.side ? "Side chat" : title),
-        body:
-          plainText(fromMarkdown(event.question)).trim() ||
-          "Waiting for your answer",
-      };
-    if (event.kind === "approval_required")
-      return { title, body: "Waiting for your approval" };
-    if (event.kind === "automatic_compaction_settled") return null;
-    if (event.kind !== "settled") return silentOnUnknown(event);
-    const { status } = event;
-    switch (status) {
-      case "succeeded":
+    switch (event.kind) {
+      case "approval_required":
         return {
-          title: preview?.title?.trim() || title,
-          body: responsePreview(preview?.text) || "Turn completed",
+          scope: "workspace",
+          content: () => ({ title, body: "Waiting for your approval" }),
         };
-      case "failed":
-        return { title, body: "Run failed" };
-      case "uncertain":
-        return { title, body: "Turn outcome needs review" };
-      case "cancelled":
+      case "question_asked":
+        return {
+          scope: "chat",
+          content: () => ({
+            title: event.title?.trim() || (event.side ? "Side chat" : title),
+            body:
+              plainText(fromMarkdown(event.question)).trim() ||
+              "Waiting for your answer",
+          }),
+        };
+      case "automatic_compaction_settled":
         return null;
+      case "settled": {
+        const { status } = event;
+        switch (status) {
+          case "succeeded":
+            return {
+              scope: "chat",
+              readPreview: event.readPreview,
+              content: (preview) => ({
+                title: preview?.title?.trim() || title,
+                body: responsePreview(preview?.text) || "Turn completed",
+              }),
+            };
+          case "failed":
+          case "uncertain":
+            return {
+              scope: "chat",
+              content: () => ({
+                title,
+                body:
+                  status === "failed"
+                    ? "Run failed"
+                    : "Turn outcome needs review",
+              }),
+            };
+          case "cancelled":
+            return null;
+          default:
+            return silentOnUnknown(status);
+        }
+      }
       default:
-        return silentOnUnknown(status);
+        return silentOnUnknown(event);
     }
   }
 

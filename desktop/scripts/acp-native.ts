@@ -9,7 +9,10 @@ import { DesktopPersonalization } from "../src/main/desktop-personalization";
 import { ModelCatalogueStore } from "@grida/ai-host/model-catalogue";
 import { DesktopAccountSession } from "../src/main/account-session";
 import { desktopCommands } from "../src/main/desktop-commands";
-import { NativeDesktopAgent } from "../src/main/native-desktop-agent";
+import {
+  NativeDesktopAgent,
+  type DesktopChatLifecycle,
+} from "../src/main/native-desktop-agent";
 import { NativeDesktopProfile } from "../src/main/native-desktop-profile";
 import { createDesktopArchives } from "../src/main/native-desktop-archives";
 import { createDesktopChatCatalog } from "../src/main/native-desktop-chat-catalog";
@@ -26,7 +29,8 @@ import {
 export async function startGridaChat(
   directory: string,
   film: Parameters<typeof desktopCommands>[1],
-  admitted: () => boolean
+  admitted: () => boolean,
+  onLifecycle: DesktopChatLifecycle
 ) {
   const home = path.join(directory, "Home");
   const data = path.join(directory, "Agent");
@@ -77,6 +81,7 @@ export async function startGridaChat(
       launch: [...protection.launch, directory],
     },
     {
+      onLifecycle,
       bundledCommands: desktopCommands(profile.resourcesPath, film),
       openExternal: (url) => shell.openExternal(url),
       modelCatalogue: catalogue,
@@ -87,7 +92,9 @@ export async function startGridaChat(
     await catalogue.start();
     const selections = await openNativeChatSelections(native, profile.userData);
     const history = createDesktopChatCatalog(native, profile.resourcesPath);
-    if (history) native.bindChatRoutes(history.live, selections, admitted);
+    const archives = createDesktopArchives(native, profile.resourcesPath);
+    if (!history || !archives) throw new Error("native_chat_history_missing");
+    native.bindChatRoutes(history.live, selections, admitted);
     // Main owns the workspace catalog. Only provider services use the sidecar.
     await startOptionalProviderServices();
     // Wait for initial readiness only. An established conversation owns
@@ -116,9 +123,9 @@ export async function startGridaChat(
     return {
       native,
       availability,
-      archives: createDesktopArchives(native, profile.resourcesPath),
       ipc: {
         profile,
+        archives,
         ...nativeWorkspaceChatIpc(native, profile.resourcesPath),
         chat_catalog: history,
         native_chat_selections: selections,

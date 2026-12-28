@@ -48,6 +48,7 @@ import {
   type ServicesSidecarInfo,
 } from "./main/services-sidecar-supervisor";
 import { registerIpcHandlers } from "./main/ipc-handlers";
+import { createDesktopChatNavigation } from "./main/desktop-chat-navigation";
 import { ChatRendererStartup } from "./main/chat-renderer-startup";
 import { ChatStartupTiming } from "./main/chat-startup-timing";
 import { BrowserHistory } from "./main/browser-history";
@@ -60,15 +61,8 @@ import {
   registerWorkspaceMediaScheme,
   handleWorkspaceMediaProtocol,
 } from "./main/workspace-media-protocol";
-import {
-  focusNativeChat,
-  hasNativeChatWindowHandoff,
-  notifyNativeChat,
-  openNativeChatWindow,
-} from "./main/agent-notifications";
+import { hasNativeChatWindowHandoff } from "./main/agent-notifications";
 import { isNativeChatWindowUrl } from "./bridge/native-chat-window";
-import type { NativeChatIpc } from "./main/native-chat-ipc";
-import type { NativeChatLifecycle } from "./main/native-agent-chat";
 import { NativeCommandProfiles } from "./main/native-agent-command-profile";
 import { protocol_router } from "./main/protocol-router";
 import { dirtyState } from "./main/dirty-state";
@@ -1030,30 +1024,12 @@ app.on("ready", async () => {
     accountSession,
     (url, init) => session.defaultSession.fetch(url, init)
   );
-  let chatIpc: NativeChatIpc | undefined;
-  const chatNavigation = {
+  const chatNavigation = createDesktopChatNavigation({
     ...windowAdmission,
-    focusGrida: (window: BrowserWindow, id: string, valid: () => boolean) =>
+    allowReopen: true,
+    focusGrida: (window, id, valid) =>
       localAgents?.focusGrida(window, id, valid),
-    chatPresentation: (
-      ...args: Parameters<NativeChatIpc["chatPresentation"]>
-    ) => chatIpc?.chatPresentation(...args),
-  };
-  const onNativeLifecycle = (
-    workspaceId: string,
-    event: NativeChatLifecycle,
-    current: () => boolean,
-    profileId?: string
-  ) =>
-    notifyNativeChat(
-      workspaceId,
-      event,
-      chatNavigation,
-      current,
-      profileId
-    ).catch(() =>
-      console.warn("[agent-notifications] Could not deliver notification")
-    );
+  });
   let workspaceCatalog: NativeWorkspaceCatalog | undefined;
   let documentWorkers: ReturnType<typeof nativeWorkspaceMedia>;
   let desktopPreferences: DesktopPreferences;
@@ -1152,7 +1128,7 @@ app.on("ready", async () => {
           library: workbenchServices,
           bundledCommands,
           mcp,
-          onLifecycle: onNativeLifecycle,
+          onLifecycle: chatNavigation.onLifecycle,
           openExternal: (url: string) => shell.openExternal(url),
           workspaceCatalogRoot: path.dirname(catalog.directory),
           workspaceGrant: catalog.fileGrant.bind(catalog),
@@ -1270,7 +1246,7 @@ app.on("ready", async () => {
           profile.resourcesPath,
           protection,
           {
-            onLifecycle: onNativeLifecycle,
+            onLifecycle: chatNavigation.onLifecycle,
             bundledCommands,
             library: workbenchServices,
             openExternal: (url) => shell.openExternal(url),
@@ -1426,26 +1402,29 @@ app.on("ready", async () => {
   const native = nativeDesktopAgent;
   const chatCatalog = createDesktopChatCatalog(native, profile.resourcesPath);
   const archives = createDesktopArchives(native, profile.resourcesPath);
-  if (agentsFactory && native && ordinaryNativeChat) {
-    localAgents = agentsFactory({
-      profile,
-      navigation: windowAdmission,
-      projects: desktopProjects,
-      preferences: desktopPreferences,
-      onboarding: (window) => entryWindow?.ipcRoleFor(window) === "onboarding",
-      openAgentSettings: () =>
-        open_or_focus_settings(app, windowAdmission, "agents"),
-      catalog: chatCatalog,
-      archives,
-      admits: windowAdmission.admits,
-      subject: () => accountSession.currentSubject(),
-      followUp: () =>
-        native.personalization.personalizationSnapshot.followUpBehavior ??
-        "queue",
-      browserTools: () => browserTools,
-    });
-  }
-  if (native && chatCatalog && chatSelections) {
+  if (native) {
+    if (!chatCatalog || !archives || !chatSelections)
+      throw new Error("native_chat_history_missing");
+    if (agentsFactory && ordinaryNativeChat) {
+      localAgents = agentsFactory({
+        profile,
+        navigation: windowAdmission,
+        projects: desktopProjects,
+        preferences: desktopPreferences,
+        onboarding: (window) =>
+          entryWindow?.ipcRoleFor(window) === "onboarding",
+        openAgentSettings: () =>
+          open_or_focus_settings(app, windowAdmission, "agents"),
+        catalog: chatCatalog,
+        archives,
+        admits: windowAdmission.admits,
+        subject: () => accountSession.currentSubject(),
+        followUp: () =>
+          native.personalization.personalizationSnapshot.followUpBehavior ??
+          "queue",
+        browserTools: () => browserTools,
+      });
+    }
     const route = native.bindChatRoutes(
       chatCatalog.live,
       chatSelections,
@@ -1483,6 +1462,7 @@ app.on("ready", async () => {
     ready: () => isDesktopVoiceReady(voice.getSettings()),
   });
   browserHost = registerIpcHandlers({
+    chat_navigation: chatNavigation,
     profile,
     updates: desktopUpdates,
     chat_outputs: chatOutputs ?? undefined,
@@ -1499,9 +1479,6 @@ app.on("ready", async () => {
       shell.openExternal(
         new URL("/organizations/new", profile.editorBaseUrl).href
       ),
-    on_native_chat: (chat) => {
-      chatIpc = chat;
-    },
     browser_history: browserHistory,
     on_browser_tools: (tools) => {
       browserTools = tools;
@@ -1541,14 +1518,6 @@ app.on("ready", async () => {
     voice,
     archives,
     chat_catalog: chatCatalog,
-    open_restored_chat: (workspaceId, sessionId) =>
-      focusNativeChat(workspaceId, { sessionId }, windowAdmission),
-    open_chat_reference: (workspaceId, sessionId, current) =>
-      windowAdmission.can_open() &&
-      current() &&
-      focusNativeChat(workspaceId, { sessionId }, windowAdmission, current),
-    open_native_chat_window: (workspaceId, target, event, current) =>
-      openNativeChatWindow(workspaceId, target, chatNavigation, event, current),
     global_hooks: native?.globalHooks,
     personalization: native?.personalization,
     chat_image_generation: native && {

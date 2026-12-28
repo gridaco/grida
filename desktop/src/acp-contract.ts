@@ -23,4 +23,7 @@ export type {
   AcpTool,
   AcpView,
 } from "../../editor/lib/agent-chat/acp-contract";
-export { AcpAccessMode } from "../../editor/lib/agent-chat/acp-contract";
+export {
+  AcpAccessMode,
+  AcpSettings,
+} from "../../editor/lib/agent-chat/acp-contract";

@@ -20,7 +20,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { Readable, Writable } from "node:stream";
-import { AcpAccessMode } from "../acp-contract";
+import { AcpAccessMode, AcpSettings } from "../acp-contract";
 import type {
   AccountQuota,
   AcpAgent,
@@ -47,42 +47,43 @@ export type AcpClientEvent =
   | { type: "permission"; permission: AcpPermission }
   | { type: "permissionClosed"; id: string }
   | { type: "planStarted" }
-  | {
-      type: "models";
-      models: AcpModels;
-      effort?: AcpModels;
-      speed?: AcpModels;
-      ultracode?: AcpModels;
-      plan?: AcpModels;
-      mode?: AcpModels;
-    }
+  | ({ type: "models"; models: AcpModels } & AcpSettings.Snapshot)
   | { type: "quota"; quota: AccountQuota }
   | { type: "usage"; used: number; size: number }
   | { type: "commands"; commands: Command[] }
   | { type: "forkPoints"; points: ForkPoint[] }
   | { type: "disconnected"; message: string };
 
-// Only these provider settings can be changed from Desktop. Categories alone
-// cannot identify the operation a peer will perform for a given config ID.
-const configIds = {
-  codex: {
-    model: "model",
-    effort: "reasoning_effort",
-    speed: "fast-mode",
-    ultracode: undefined,
-    plan: "collaboration_mode",
-    mode: "mode",
+// Every adapter must name an exact config ID or explicitly decline the setting.
+// Home's toggles must be wired to the same agent that accepts their values.
+type ConfigIds<K extends AcpSettings.Key> =
+  K extends keyof typeof AcpSettings.toggles
+    ? {
+        [A in AcpAgent]: A extends (typeof AcpSettings.toggles)[K]["agent"]
+          ? string
+          : null;
+      }
+    : Record<AcpAgent, string | null>;
+
+const configOptions = {
+  model: { category: "model", codex: "model", claude: "model" },
+  effort: {
+    category: "thought_level",
+    codex: "reasoning_effort",
+    claude: "effort",
   },
-  claude: {
-    model: "model",
-    effort: "effort",
-    speed: "fast",
-    ultracode: "ultracode",
-    plan: undefined,
-    mode: "mode",
+  speed: { category: "speed", codex: "fast-mode", claude: "fast" },
+  ultracode: { category: "model_config", codex: null, claude: "ultracode" },
+  // Codex collaboration is independent of the agent's permission mode.
+  plan: {
+    category: "collaboration_mode",
+    codex: "collaboration_mode",
+    claude: null,
   },
-} as const;
-type Picker = keyof (typeof configIds)[AcpAgent];
+  mode: { category: "mode", codex: "mode", claude: "mode" },
+} as const satisfies {
+  [K in AcpSettings.Key]: { category: string } & ConfigIds<K>;
+};
 
 type Review = {
   options: Set<string>;
@@ -96,6 +97,10 @@ const disconnected = "The local agent disconnected. Reconnect to continue.";
 // Only locally authored explanations may cross into the renderer.
 export class ClientError extends Error {}
 export class LoginRequired extends ClientError {}
+
+/** A peer receipt is distinct from a transport failure. Only locally
+ * authored explanations can be persisted with a declined or limited turn. */
+export type AcpPromptReceipt = "completed" | "cancelled" | { failed: string };
 
 function validatePromptText(text: string) {
   // Main caps the user draft at 64 KiB separately from the editor context.
@@ -368,14 +373,14 @@ export function validTool(tool: AcpTool) {
 function picker(
   config: SessionConfigOption[],
   id: string,
-  category:
-    | "model"
-    | "thought_level"
-    | "speed"
-    | "model_config"
-    | "collaboration_mode"
-    | "mode"
+  key: AcpSettings.Key
 ): AcpModels | undefined {
+  const { category } = configOptions[key];
+  const toggle = AcpSettings.isToggle(key)
+    ? AcpSettings.toggles[key]
+    : key === "speed"
+      ? { on: "on", off: "off" }
+      : undefined;
   const matches = config.filter((option) => option?.id === id);
   const option = matches[0];
   if (
@@ -402,12 +407,7 @@ function picker(
         !validId(choice.name) ||
         choice.name.length > 256 ||
         choices.has(choice.value) ||
-        ((category === "speed" || category === "model_config") &&
-          choice.value !== "on" &&
-          choice.value !== "off") ||
-        (category === "collaboration_mode" &&
-          choice.value !== "default" &&
-          choice.value !== "plan")
+        (toggle && choice.value !== toggle.on && choice.value !== toggle.off)
       )
         return;
       const row = { id: choice.value, name: choice.name };
@@ -721,7 +721,7 @@ export class AcpClient {
   private readonly childActivity = new AcpChildActivity();
   private readonly turnEvents = new AcpTurnEvents();
   private readonly tools = new Map<string, ToolState>();
-  private pickers: Partial<Record<Picker, AcpModels>> = {};
+  private pickers: AcpSettings.Snapshot = {};
   private quotaSupported = false;
   private steeringSupported = false;
   private steering = false;
@@ -1083,7 +1083,7 @@ export class AcpClient {
     text: string,
     userId?: string,
     frame?: string
-  ): Promise<"completed" | "cancelled"> {
+  ): Promise<AcpPromptReceipt> {
     const sessionId = this.idleSession();
     if (frame && !this.supportsImages)
       throw new ClientError("This agent cannot receive video frames.");
@@ -1118,12 +1118,13 @@ export class AcpClient {
         case "cancelled":
           return "cancelled";
         case "max_tokens":
-          throw new ClientError("The agent reached its token limit.");
+          return { failed: "The agent reached its token limit." };
         case "max_turn_requests":
-          throw new ClientError("The agent reached its turn limit.");
+          return { failed: "The agent reached its turn limit." };
         case "refusal":
-          throw new ClientError("The agent declined this request.");
+          return { failed: "The agent declined this request." };
         default:
+          result.stopReason satisfies never;
           throw new ClientError("The agent did not confirm the outcome.");
       }
     } catch (error) {
@@ -1224,34 +1225,11 @@ export class AcpClient {
     }
   }
 
-  setModel(id: string): Promise<void> {
-    return this.changePicker("model", id);
-  }
-
-  setEffort(id: string): Promise<void> {
-    return this.changePicker("effort", id);
-  }
-
-  setSpeed(id: string): Promise<void> {
-    return this.changePicker("speed", id);
-  }
-
-  setUltracode(id: string): Promise<void> {
-    return this.changePicker("ultracode", id);
-  }
-
-  setMode(id: string): Promise<void> {
-    return this.changePicker("mode", id);
-  }
-
-  setPlan(id: string): Promise<void> {
-    return this.changePicker("plan", id);
-  }
-
-  private async changePicker(key: Picker, id: string): Promise<void> {
+  async setChoice(key: AcpSettings.Key, id: string): Promise<void> {
     const sessionId = this.idleSession();
-    const current = this.pickers[key];
-    const configId = configIds[this.agent][key];
+    const field = AcpSettings.field(key);
+    const current = this.pickers[field];
+    const configId = configOptions[key][this.agent];
     if (!configId || !current?.options.some((option) => option.id === id)) {
       throw new ClientError(`That ${key} is unavailable.`);
     }
@@ -1275,7 +1253,7 @@ export class AcpClient {
       );
       if (this.closed) throw this.closed;
       this.models(result?.configOptions);
-      if (this.pickers[key]?.selected !== id)
+      if (this.pickers[field]?.selected !== id)
         throw new ClientError(`The agent did not confirm the selected ${key}.`);
     } catch (error) {
       throw this.failure(error, `The local agent could not change the ${key}.`);
@@ -1474,43 +1452,31 @@ export class AcpClient {
     // change the effort range or remove fast mode entirely.
     const config =
       Array.isArray(options) && options.length <= 256 ? options : [];
-    const ids = configIds[this.agent];
-    const model = picker(config, ids.model, "model");
-    const effort = picker(config, ids.effort, "thought_level");
-    const speed = picker(config, ids.speed, "speed");
-    const ultracode =
-      ids.ultracode && picker(config, ids.ultracode, "model_config");
-    // Codex collaboration is independent of the agent's permission mode.
-    const plan = ids.plan && picker(config, ids.plan, "collaboration_mode");
-    const mode = permissionMode(this.agent, picker(config, ids.mode, "mode"));
-    return {
-      models: model ?? { selected: "", options: [] },
-      ...(effort && { effort }),
-      ...(speed && { speed }),
-      ...(ultracode && { ultracode }),
-      ...(plan && { plan }),
-      ...(mode && { mode }),
+    const snapshot: AcpSettings.Snapshot & { models: AcpModels } = {
+      models: { selected: "", options: [] },
     };
+    for (const key of AcpSettings.keys) {
+      const id = configOptions[key][this.agent];
+      if (id === null) continue;
+      const options = picker(config, id, key);
+      const offered =
+        key === "mode" ? permissionMode(this.agent, options) : options;
+      if (offered) snapshot[AcpSettings.field(key)] = offered;
+    }
+    return snapshot;
   }
 
   private models(options?: SessionConfigOption[] | null): void {
-    const choices = this.choices(options);
-    const { models: model, effort, speed, ultracode, plan, mode } = choices;
     const previous = this.pickers;
-    this.pickers = { model, effort, speed, ultracode, plan, mode };
+    const choices = this.choices(options);
+    this.pickers = choices;
     if (
-      model.options.length ||
-      effort ||
-      speed ||
-      ultracode ||
-      plan ||
-      mode ||
-      previous.model?.options.length ||
-      previous.effort ||
-      previous.speed ||
-      previous.ultracode ||
-      previous.plan ||
-      previous.mode
+      AcpSettings.keys.some((key) => {
+        const field = AcpSettings.field(key);
+        return (
+          choices[field]?.options.length || previous[field]?.options.length
+        );
+      })
     ) {
       this.onEvent({ type: "models", ...choices });
     }
