@@ -77,6 +77,39 @@ describe("agent_notifications.decide — when to notify (RFC events §when-to-no
     });
   });
 
+  it.each([
+    [
+      '::browser-complete{title="Verified *Turn* in Grida Videos"}\n\nApplied **Turn** to the active timeline.',
+      "Applied Turn to the active timeline.",
+    ],
+    ['::browser-complete{title="Done"}', "Turn completed"],
+    [
+      "Yes, I can make audio.\n\n| Tool | What it does |\n| --- | --- |\n| Sound | Generate music |",
+      "Yes, I can make audio.",
+    ],
+    [
+      "| Clip | State |\n| :--- | ---: |\n| **Turn** | [Ready](file:///private/movie.mp4) |",
+      "Clip State Turn Ready",
+    ],
+    [
+      "![Play demo](file:///private/demo.png)\n\n[WAV](demo.wav) · [MP3](demo.mp3)\n\nGeneration worked.",
+      "Generation worked.",
+    ],
+    [
+      "Run `a | b` with ~~old~~ **new** settings.<br>See [the guide][guide].\n\n[guide]: https://example.test/private",
+      "Run a | b with old new settings. See the guide.",
+    ],
+    [
+      'Done. ::browser-complete{title="Checked [output](file:///private/test)"} Next step.',
+      "Done. Next step.",
+    ],
+  ])("extracts the notification from %s", (text, expected) => {
+    const result = agent_notifications
+      .decide(settled("succeeded"))
+      ?.content({ title: null, text });
+    expect(result?.body).toBe(expected);
+  });
+
   it("shows questions in plain text", () => {
     const decision = agent_notifications.decide({
       kind: "question_asked",
@@ -86,7 +119,8 @@ describe("agent_notifications.decide — when to notify (RFC events §when-to-no
       waitId: "wait",
       side: false,
       title: null,
-      question: "Use the **current** version?",
+      question:
+        '::browser-complete{title="Ready"}\nUse the **current** version?',
     });
     expect(decision?.content().body).toBe("Use the current version?");
   });

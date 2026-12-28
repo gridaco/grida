@@ -9,34 +9,61 @@
  */
 
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { MarkdownPreview } from "../../../editor/lib/agent-chat/markdown-preview";
 import type { ChatLifecycle } from "./chat-lifecycle";
 
 /** Default title for lifecycle notifications without a chat title. */
 export const FALLBACK_TITLE = "Grida Agent";
 const MAX_PREVIEW_LENGTH = 180;
 
-type MarkdownNode = {
-  type: string;
-  value?: string;
-  alt?: string | null;
-  children?: readonly MarkdownNode[];
-};
+// Host UI instructions can precede a reply on their own line or share a
+// line with its first sentence. Strip quoted metadata before Markdown splits
+// a title into emphasis, links, etc. Keep literal pipes and ordinary colons.
+const directive =
+  /(^|[ \t])::[a-z][\w-]*\{(?:[\w-]+="(?:[^"\\\r\n]|\\.)*"[ \t]*)+\}[ \t]*/gm;
 
-function plainText(node: MarkdownNode): string {
-  switch (node.type) {
-    case "html":
-      return "";
-    case "break":
-      return "\n";
-    case "root":
-    case "list":
-    case "listItem":
-    case "blockquote":
-      return node.children?.map(plainText).join("\n") ?? "";
-    default:
-      return (
-        node.value ?? node.alt ?? node.children?.map(plainText).join("") ?? ""
+function attachmentRow(node: MarkdownPreview.MarkdownNode) {
+  return (
+    node.type === "paragraph" &&
+    node.children?.every(
+      (child) =>
+        child.type === "image" ||
+        child.type === "imageReference" ||
+        child.type === "link" ||
+        child.type === "linkReference" ||
+        (child.type === "text" && /^[\s·•|–—-]*$/.test(child.value ?? ""))
+    )
+  );
+}
+
+function plainText(markdown: string, kind: "reply" | "question"): string {
+  const source = markdown.slice(0, MarkdownPreview.MAX_SOURCE_LENGTH);
+  try {
+    const root = fromMarkdown(
+      source.replace(directive, "$1"),
+      MarkdownPreview.options
+    );
+    // Keep the explanation ahead of download controls and table data. If a
+    // table or attachment is the entire answer, its visible text still helps.
+    const hasProse =
+      kind === "reply" &&
+      root.children.some(
+        (node) => node.type === "paragraph" && !attachmentRow(node)
       );
+    const visible = hasProse
+      ? {
+          ...root,
+          children: root.children.filter(
+            (node) => node.type !== "table" && !attachmentRow(node)
+          ),
+        }
+      : root;
+    return MarkdownPreview.text(visible, "notification")
+      .replace(/[\s\p{Cc}]+/gu, " ")
+      .trim();
+  } catch {
+    // A malformed reply must not expose raw markup in the system banner.
+    return "";
   }
 }
 
@@ -66,7 +93,7 @@ export namespace agent_notifications {
           content: () => ({
             title: event.title?.trim() || (event.side ? "Side chat" : title),
             body:
-              plainText(fromMarkdown(event.question)).trim() ||
+              plainText(event.question, "question") ||
               "Waiting for your answer",
           }),
         };
@@ -109,9 +136,7 @@ export namespace agent_notifications {
 
   function responsePreview(text: string | null | undefined): string {
     if (!text) return "";
-    const line = plainText(fromMarkdown(text))
-      .replace(/[\s\p{Cc}]+/gu, " ")
-      .trim();
+    const line = plainText(text, "reply");
     const characters = Array.from(line);
     if (characters.length <= MAX_PREVIEW_LENGTH) return line;
     return (

@@ -200,9 +200,13 @@ project's chats. A fresh composer has no saved conversation selected.
 
 1. With system notifications enabled, start work in Claude and Codex and
    switch to Grida. Check the chat list while it stays open. When each reply
-   finishes, expect its own notification with the chat title and final reply.
-   Click one, then the other. Check the conversation, draft and agent each
-   time. Repeat from a pop-out and from a Grida reply while viewing Claude.
+   finishes, expect its own notification with the chat title and a plain-text
+   excerpt. Use a reply with a browser completion marker, a sentence and a
+   table or download links. Check that the sentence appears without the
+   marker, table syntax or download controls. A table alone should show
+   readable cell values. Click each notice and check the full formatted
+   reply, draft and agent. Repeat from a pop-out and from a Grida reply
+   while viewing Claude.
 2. Keep a reply off screen or the window blurred. Check the unread indicator
    until you see the reply in the focused chat. Choose **Mark unread** and
    dismiss the menu. The marker should stay until you revisit the reply.

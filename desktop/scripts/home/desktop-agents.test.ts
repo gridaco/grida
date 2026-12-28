@@ -253,13 +253,21 @@ describe.skipIf(process.platform === "win32")(
         chatId: second.chatId,
       });
       expect((await second.tab.index()).focus).toBeUndefined();
-      second.emit({ type: "text", text: "Background response" });
+      const reply = [
+        '::browser-complete{title="Checked the timeline"}',
+        "Applied **Turn** to the timeline.",
+        "",
+        "| Clip | Frames |",
+        "| --- | --- |",
+        "| Turn | 276 |",
+      ].join("\n");
+      second.emit({ type: "text", text: reply });
       second.finish();
       await vi.waitFor(() => expect(ipc.notify).toHaveBeenCalledOnce());
       const [notice, click] = ipc.notify.mock.calls[0];
       expect(notice).toEqual({
         title: "Another request",
-        body: "Background response",
+        body: "Applied Turn to the timeline.",
       });
       expect(ipc.focus).not.toHaveBeenCalled();
       click();
@@ -272,9 +280,7 @@ describe.skipIf(process.platform === "win32")(
       );
       await second.tab.invoke("handoff", { type: "open", id: second.chatId });
       expect((await second.tab.index()).focus).toBeUndefined();
-      expect((await second.tab.read()).messages.at(-1)?.text).toBe(
-        "Background response"
-      );
+      expect((await second.tab.read()).messages.at(-1)?.text).toBe(reply);
       expect(second.prompt).toHaveBeenCalledOnce();
     });
 

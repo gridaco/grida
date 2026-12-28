@@ -317,8 +317,11 @@ With system notifications turned on, Desktop tells you when a workspace chat
 finishes, fails or ends with an uncertain result while you’re away from that
 chat. This includes viewing another chat in the same project. When a turn
 succeeds, the notification shows the chat title and a short
-excerpt from the final reply. If the chat has no title, the agent's name
-appears instead. If the reply has no preview text, it shows **Turn completed**.
+plain-text excerpt from the final reply. When the reply includes a written
+explanation, the preview skips tables and separate rows of download links.
+A table on its own appears as readable text. Open the chat for the full
+reply. If the chat has no title, the agent's name appears instead. If the
+reply has no preview text, it shows **Turn completed**.
 
 In the Desktop development preview this works with Grida, Claude and Codex.
 Click a notification to return to its conversation, even if another agent

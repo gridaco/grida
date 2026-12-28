@@ -79,7 +79,9 @@ unavailable bundled commands or Grida tools and keep text input available.
 [Project files with local agents](./getting-started.md#use-project-files-with-claude-or-codex)
 
 **Background notifications** in the Desktop development preview cover
-Grida, Claude and Codex. Clicking a notification can switch agents or
+Grida, Claude and Codex. Completion previews show plain text from the
+reply, skipping interface instructions and favoring prose over tables
+and attachment links. Clicking a notification can switch agents or
 reopen the original workspace. A pop-out can return to its workspace
 during the switch. A reply stays unread until it is in view in the focused
 chat. [Returning to background work](./controls.md#return-to-background-work)
