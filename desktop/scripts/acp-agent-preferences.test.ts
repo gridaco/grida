@@ -35,6 +35,9 @@ vi.mock("../src/main/acp-workspace", () => ({
 const settings = base + "/desktop/settings#agents";
 const onboarding = base + "/desktop/onboarding";
 const workspace = base + "/desktop/workspace?id=0123456789abcdef";
+const chatWindow =
+  base +
+  "/desktop/workspace?chat-window=1&launch=aee61adc-55c4-4a30-b607-94526d8279f3&id=0123456789abcdef";
 const available = {
   agent: "claude",
   available: true,
@@ -116,7 +119,7 @@ it.each([
     const host = setup();
     const editor = endpoint(role, url);
     const home = endpoint("main", base + "/desktop/welcome");
-    const popup = endpoint("popup", workspace + "&chat-window=1");
+    const popup = endpoint("popup", chatWindow);
     const signedOut = endpoint(undefined, workspace);
     const otherTab = endpoint("settings", base + "/desktop/settings#models");
     const write = editor.invoke("set", "claude");
@@ -143,8 +146,6 @@ it.each([
 it.each([
   ["main", base + "/desktop"],
   ["main", base + "/desktop/welcome"],
-  ["main", workspace],
-  ["popup", workspace + "&chat-window=1"],
 ] as const)(
   "limits %s at %s to reading and the fixed settings action",
   async (role, url) => {
@@ -157,6 +158,36 @@ it.each([
     expect(host.set).not.toHaveBeenCalled();
     await chat.invoke("open", "https://example.com/");
     expect(host.open).toHaveBeenCalledExactlyOnceWith();
+  }
+);
+
+it.each([
+  ["main", workspace],
+  [
+    "main",
+    base +
+      "/desktop/workspace?video=1&project=aee61adc-55c4-4a30-b607-94526d8279f3&id=0123456789abcdef",
+  ],
+  ["main", chatWindow + "#draft=one"],
+  ["popup", chatWindow],
+] as const)(
+  "saves the default from %s at %s and keeps the settings shortcut",
+  async (role, url) => {
+    const host = setup();
+    const chat = endpoint(role, url);
+    const agents = endpoint("settings", settings);
+    await chat.invoke("set", "claude");
+    expect(host.saved()).toBe("claude");
+    expect(agents.send).toHaveBeenCalledExactlyOnceWith(
+      "acp:preferences:changed"
+    );
+    await chat.invoke("open");
+    expect(host.open).toHaveBeenCalledOnce();
+    await expect(chat.invoke("set", "codex")).rejects.toThrow(
+      "Agent unavailable"
+    );
+    expect(host.saved()).toBe("claude");
+    expect(agents.send).toHaveBeenCalledOnce();
   }
 );
 
@@ -176,6 +207,10 @@ it("rejects unrelated pages, roles, origins, detached frames and subframes", asy
     endpoint("main", base + "/desktop/settings#models"),
     endpoint("main", base + "/desktop/settings?tab=other#agents"),
     endpoint("popup", settings),
+    endpoint("popup", workspace),
+    endpoint("onboarding", workspace),
+    endpoint("main", workspace + "&id=abcdef1234567890"),
+    endpoint("main", base + "/desktop/workspace"),
     endpoint("main", onboarding),
     endpoint("onboarding", settings),
     endpoint(undefined, settings),
@@ -201,6 +236,14 @@ it("rechecks page and role before committing a queued choice", async () => {
   const signingOut = welcome.invoke("set", "claude");
   ipc.roles.set(welcome.owner, undefined);
   await expect(signingOut).rejects.toThrow("Inactive settings");
+  const chat = endpoint("main", workspace);
+  const switchProject = chat.invoke("set", "claude");
+  chat.frame.url = workspace.replace("0123456789abcdef", "fedcba9876543210");
+  await expect(switchProject).rejects.toThrow("Inactive settings");
+  const popup = endpoint("popup", chatWindow);
+  const roleChange = popup.invoke("set", "claude");
+  ipc.roles.set(popup.owner, "main");
+  await expect(roleChange).rejects.toThrow("Inactive settings");
   expect(host.saved()).toBe("grida");
   expect(welcome.send).not.toHaveBeenCalled();
   expect(editor.send).not.toHaveBeenCalled();

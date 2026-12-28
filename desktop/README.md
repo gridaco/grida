@@ -670,7 +670,9 @@ on that page to manage Grida's model connections. Grida is the default.
 If Desktop finds a local agent during first run, you can choose it on Welcome
 and go straight to workspace selection. The choice stays with this Desktop
 profile across restarts. Home and new chats in workspaces, Videos and pop-outs
-use it. You can still change the model and effort in the composer.
+use it. In an empty workspace chat or pop-out, click the large agent icon or
+name to change the same default. You can still change the model and effort
+in the composer.
 
 Pick a workspace and send a message, or use the arrow on an empty composer
 to open the workspace. Home sends only the chosen draft. Claude and Codex
@@ -698,7 +700,8 @@ session. Claude and Codex use their existing local sign-ins. If a selected
 installation is missing, reinstall it or choose another agent in Settings.
 Desktop checks again on focus and keeps your choice while it is unavailable.
 
-The chat list and search show all three agents in the current project.
+The chat list and search include all three agents in the current project.
+Claude and Codex chats have an agent icon. Grida chats start with the title.
 Search by title or agent name. **Archived** shows archived chats separately.
 Open a chat to manage it with its own agent. The title menu includes
 **Unarchive** for archived conversations. A new chat leaves earlier chats

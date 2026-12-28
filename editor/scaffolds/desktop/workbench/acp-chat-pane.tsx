@@ -26,7 +26,7 @@ import type {
 } from "@/lib/agent-chat/acp-contract";
 import { AcpChatController } from "./acp-chat-controller";
 import type { AgentComposerDraft } from "../shared/agent-composer-input";
-import { AgentIdentity } from "../shared/composer-agent";
+import { EmptyChatAgent } from "./empty-chat-agent";
 import { AcpComposer } from "./acp-composer";
 import { ChatWindowTitle } from "./chat-window";
 import type { ChatPopOut } from "./chat-list-header";
@@ -203,7 +203,7 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
   const pane = useRef<HTMLDivElement>(null);
 
   const empty = !view || (!view.messages.length && status === "idle");
-  usePreferredDraft(
+  const retryDefault = usePreferredDraft(
     // While a selection is in flight the visible owner can still be stale.
     state.pending === "select" || state.pending === "new" ? undefined : agent,
     () => {
@@ -258,7 +258,10 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
       }
     >
       {empty ? (
-        <AgentIdentity agent={agent} />
+        <EmptyChatAgent
+          agent={agent}
+          onReselect={locked ? undefined : retryDefault}
+        />
       ) : (
         <AcpTranscript
           key={chatId}

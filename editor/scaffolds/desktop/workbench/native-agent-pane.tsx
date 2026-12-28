@@ -1,5 +1,5 @@
 "use client";
-import { AgentIdentity } from "../shared/composer-agent";
+import { EmptyChatAgent } from "./empty-chat-agent";
 import { useChatAgents, usePreferredDraft } from "./chat-agents";
 
 import {
@@ -1404,7 +1404,7 @@ function NativeChatPane({
     !state.messages.length &&
     !state.outgoing.length &&
     !running;
-  usePreferredDraft("grida", () => {
+  const retryDefault = usePreferredDraft("grida", () => {
     if (
       !empty ||
       (initialSession && !controller.windowDraftId) ||
@@ -1535,7 +1535,7 @@ function NativeChatPane({
           </div>
         )}
         {empty ? (
-          <AgentIdentity agent="grida" />
+          <EmptyChatAgent agent="grida" onReselect={retryDefault} />
         ) : (
           <workspace_links.Opener.Provider
             value={

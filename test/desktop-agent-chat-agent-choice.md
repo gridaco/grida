@@ -13,6 +13,7 @@ covered_by:
   - desktop/scripts/desktop-local.test.ts
   - desktop/scripts/start-dev.test.ts
   - desktop/scripts/acp-agent-preferences.test.ts
+  - desktop/scripts/acp-bridge-preload.test.ts
   - desktop/src/main/desktop-preferences.test.ts
   - editor/scaffolds/desktop/settings/agent-settings.browser.tsx
   - desktop/src/main/acp-workspace.test.ts
@@ -43,8 +44,10 @@ project's chats. A fresh composer has no saved conversation selected.
    and Codex are available. The same choices should appear with `just desktop hot`.
 2. Set Grida in **Settings → Agents**. Send a short message, open one file and leave
    a second message unsent. Choose **New chat** and check the drawer. No
-   saved row should be selected. Set Claude in Settings and repeat with the other
-   file. Set Codex, start a new chat and confirm all three icons appear in the list.
+   saved row should be selected. Grida titles start at the left edge with
+   no agent icon or space reserved for one. Repeat with Claude and Codex
+   using the other file. Check that only Claude and Codex have icons in the
+   mixed list, in search and in **Archived**.
 3. Pop out chat, search for Grida and open the first chat. Verify its reply
    and file tab. Type a different unsent draft in the saved Grida chat window.
    Open the Claude conversation from the detached drawer. Check its own reply,
@@ -65,7 +68,7 @@ project's chats. A fresh composer has no saved conversation selected.
 1. Start the Desktop development preview from Home. Open the model menu
    and click **Agent settings…**. Choose a local agent. Verify that Home
    loads its model without a click, including after a restart. No agent
-   picker should appear in the heading or composer. Repeat with the other
+   picker should appear in the Home heading or composer. Repeat with the other
    local agent. Send a distinct short message to the selected project.
    Check the agent, settings and one reply, then reload. There must be no
    second send.
@@ -73,14 +76,19 @@ project's chats. A fresh composer has no saved conversation selected.
    local agent. Check the Grida thread. Reopen the local conversation and
    confirm it received no additional message.
 3. Open an empty workspace chat with no Grida model connected. With the
-   sidebar narrow and then wide, change the default in Settings from
-   Grida to Claude to Codex and back. The centered logo identifies the
-   default. Check that the list button, pop-out, input and Send stay in
+   sidebar narrow and then wide, click the centered icon or name. The menu
+   should have just the agent rows, with a trailing check beside the default.
+   Press Escape and confirm nothing changes. Switch from Grida to Claude
+   to Codex and back. Check the saved choice in Settings and change it
+   there too. Check that the list button, pop-out, input and Send stay in
    place during model discovery. Repeat in a pop-out. A change to a
    different agent must leave one usable chat window.
    Type a draft and change the default again. Check that the draft stays
    with its agent. Choose **New chat** from the list. Confirm it opens the
    new default without taking an earlier unsent draft. Repeat in Videos.
+   Return a pop-out with an unsent draft after changing the default.
+   Clearing the draft alone should leave the current agent in place.
+   Choosing the checked default again should switch the now empty chat once.
 4. Pop out the empty Grida draft while the model is loading. Type, return it,
    edit the text, then pop it out again. The draft follows the window. No
    conversation starts and no message is sent.

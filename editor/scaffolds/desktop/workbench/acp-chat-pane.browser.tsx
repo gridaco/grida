@@ -1086,13 +1086,25 @@ it("keeps matching session IDs distinct when selecting a different agent through
   await expect
     .element(chatList.getByRole("option", { name: "Local notes" }))
     .toHaveAttribute("aria-current", "true");
+  const native = chatList.getByRole("option", { name: "Native notes" });
+  await expect.element(native).not.toHaveAttribute("aria-current");
+  await expect.element(native).toHaveAttribute("aria-description", "Grida");
   await expect
-    .element(chatList.getByRole("option", { name: "Native notes" }))
-    .not.toHaveAttribute("aria-current");
+    .element(chatList.getByRole("img", { name: "Codex" }))
+    .toBeVisible();
+  await expect
+    .element(chatList.getByRole("img", { name: "Grida" }))
+    .not.toBeInTheDocument();
   await button("Search chats").click();
   const palette = page.getByRole("dialog", { name: "Search chats" });
+  await expect
+    .element(palette.getByRole("img", { name: "Codex" }))
+    .toBeVisible();
   await palette.getByPlaceholder("Search chats…").fill("Grida");
   await expect.element(palette.getByText("Native notes")).toBeVisible();
+  await expect
+    .element(palette.getByRole("img", { name: "Grida" }))
+    .not.toBeInTheDocument();
   await expect
     .element(palette.getByText("Local notes"))
     .not.toBeInTheDocument();
@@ -1111,6 +1123,12 @@ it("keeps all agents' archives separate and sends archive navigation to the owni
   await button("Archived").click();
   await expect.element(chatList.getByText("Local archive")).toBeVisible();
   await expect.element(chatList.getByText("Native archive")).toBeVisible();
+  await expect
+    .element(chatList.getByRole("img", { name: "Claude" }))
+    .toBeVisible();
+  await expect
+    .element(chatList.getByRole("img", { name: "Grida" }))
+    .not.toBeInTheDocument();
   await expect
     .element(chatList.getByText("Local notes"))
     .not.toBeInTheDocument();

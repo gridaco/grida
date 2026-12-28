@@ -21,13 +21,22 @@ export function AgentMark({ agent }: { agent: ChatAgent }) {
   );
 }
 
-/** The empty state identifies the agent that will handle the next message. */
-export function AgentIdentity({ agent }: { agent: ChatAgent }) {
+/** The mark and label always identify the owner of this draft. */
+export function AgentIdentity({
+  agent,
+  children,
+}: {
+  agent: ChatAgent;
+  children?: React.ReactNode;
+}) {
   const Logo = logos[agent];
   return (
-    <h2 className="my-auto flex flex-col items-center justify-center gap-3 px-7 py-3 text-base font-medium">
+    <span className="flex min-w-32 flex-col items-center justify-center gap-3 px-7 py-3">
       <Logo aria-hidden className="size-8" />
-      {names[agent]}
-    </h2>
+      <span className="relative">
+        {names[agent]}
+        {children}
+      </span>
+    </span>
   );
 }

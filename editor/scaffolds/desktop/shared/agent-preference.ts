@@ -56,7 +56,7 @@ class AgentPreferenceStore {
     };
   };
 
-  private refresh = async () => {
+  refresh = async () => {
     if (!this.api || !this.listeners.size) return;
     window.clearTimeout(this.retry);
     const revision = ++this.revision;
@@ -105,5 +105,11 @@ export function useAgentPreference() {
     active.read,
     disabled.read
   );
-  return { ...snapshot, enabled: !!api, setAgent: active.setAgent };
+  return {
+    ...snapshot,
+    enabled: !!api,
+    writable: !!api?.set,
+    refresh: active.refresh,
+    setAgent: active.setAgent,
+  };
 }

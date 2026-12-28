@@ -141,6 +141,10 @@ const chatListPanelClassName = `relative z-10 flex h-full flex-col font-normal t
 const chatListRowClassName =
   "flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50";
 
+function ChatListAgentMark({ agent }: { agent?: ChatAgent }) {
+  return agent && agent !== "grida" ? <AgentMark agent={agent} /> : null;
+}
+
 function ChatListRowContents({
   title,
   unread,
@@ -154,7 +158,7 @@ function ChatListRowContents({
 }) {
   return (
     <>
-      {agent && <AgentMark agent={agent} />}
+      <ChatListAgentMark agent={agent} />
       <span className={`min-w-0 flex-1 ${layout.chatListTitle}`}>
         <span>{title}</span>
       </span>
@@ -664,7 +668,7 @@ export function ChatListHeader({
                           disabled={selectionDisabled}
                           onSelect={() => selectChatFromList(id)}
                         >
-                          {agent && <AgentMark agent={agent} />}
+                          <ChatListAgentMark agent={agent} />
                           <span className="min-w-0 flex-1 truncate">
                             {title}
                           </span>

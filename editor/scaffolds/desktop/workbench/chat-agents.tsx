@@ -1,5 +1,5 @@
 "use client";
-import { createContext, useContext, useEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { AcpAgent, AcpIndex } from "@/lib/agent-chat/acp-contract";
 import type { ChatAgent } from "../shared/composer-agent";
 export { names, AgentMark, type ChatAgent } from "../shared/composer-agent";
@@ -46,21 +46,24 @@ export function usePreferredDraft(
   local?: { id: string; select: (agent: AcpAgent) => void }
 ) {
   const host = useChatAgents();
-  const handled = useRef<ChatAgent>(undefined);
+  const [handled, setHandled] = useState<ChatAgent | "retry">();
   useEffect(() => {
     const next = host?.preferred;
-    if (!next || !host || !owner || host.changing || next === handled.current)
-      return;
+    if (!next || !host || !owner || host.changing || next === handled) return;
     const settle = (status: DraftStatus) => {
       if (status === "pending") return;
-      handled.current = next;
+      setHandled(next);
       if (status === "empty") {
         if (local && next !== "grida") local.select(next);
         else host.open(next, null, local?.id);
       }
     };
+    // Docking suppresses the preference already handled in the other window.
+    // A fresh click can retry it, still subject to the usual draft checks.
     const status =
-      next !== owner && !host.detach && !host.returning ? inspect() : "owned";
+      next !== owner && !host.detach && (!host.returning || handled === "retry")
+        ? inspect()
+        : "owned";
     if (typeof status === "string") return settle(status);
     let current = true;
     void status.then(
@@ -74,7 +77,10 @@ export function usePreferredDraft(
     return () => {
       current = false;
     };
-  }, [host, owner, inspect, local]);
+  }, [host, owner, inspect, local, handled]);
+
+  if (host && owner && !host.changing && !host.newChatBlocked && !host.detach)
+    return () => setHandled("retry");
 }
 
 /** Consume a window request once, and only for the intended chat. */

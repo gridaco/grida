@@ -27,6 +27,11 @@ export function registerAgentPreferences(host: {
     )
       return;
     const role = host.role(owner);
+    const admit = (page: "settings" | "onboarding" | "workspace" | "home") => ({
+      page,
+      role,
+      href: url.href,
+    });
     switch (url.pathname) {
       case "/desktop/settings":
         if (
@@ -34,17 +39,22 @@ export function registerAgentPreferences(host: {
           url.hash === "#agents" &&
           !url.search
         )
-          return "settings";
+          return admit("settings");
         break;
       case "/desktop/onboarding":
-        if (role === "onboarding") return "onboarding";
+        if (role === "onboarding") return admit("onboarding");
         break;
-      case "/desktop/workspace":
-        if (role === "popup" || role === "main") return "chat";
-        break;
+      case "/desktop/workspace": {
+        if (role !== "popup" && role !== "main") return;
+        const ids = url.searchParams.getAll("id");
+        if (ids.length !== 1 || !/^[a-f0-9]{16}$/.test(ids[0])) return;
+        if (role === "popup" && url.searchParams.get("chat-window") !== "1")
+          return;
+        return admit("workspace");
+      }
       case "/desktop":
       case "/desktop/welcome":
-        if (role === "main") return "chat";
+        if (role === "main") return admit("home");
     }
   }
 
@@ -70,11 +80,13 @@ export function registerAgentPreferences(host: {
     return { agent: host.preferences.getDefaultChatAgent(), agents: choices() };
   });
   ipcMain.handle("acp:preferences:set", async (event, agent: ChatAgent) => {
-    const page = source(event);
-    if (page !== "settings" && page !== "onboarding")
+    const initial = source(event);
+    if (!initial || initial.page === "home")
       throw new Error("Inactive settings");
     await host.preferences.setDefaultChatAgent(agent, () => {
-      if (source(event) !== page) throw new Error("Inactive settings");
+      const current = source(event);
+      if (current?.href !== initial.href || current.role !== initial.role)
+        throw new Error("Inactive settings");
       if (!choices().some((entry) => entry.agent === agent && entry.available))
         throw new Error("Agent unavailable");
     });
@@ -82,7 +94,9 @@ export function registerAgentPreferences(host: {
       if (surface(owner)) owner.webContents.send("acp:preferences:changed");
   });
   ipcMain.handle("acp:preferences:open", (event) => {
-    if (source(event) !== "chat") throw new Error("Inactive chat");
+    const page = source(event)?.page;
+    if (page !== "home" && page !== "workspace")
+      throw new Error("Inactive chat");
     return host.open();
   });
 }

@@ -1121,11 +1121,14 @@ actions.
   can supply editor context. A detached local chat gets a narrow preload.
 - Both unpackaged development entries use the same [agent preference
   handlers](desktop/scripts/acp-agent-preferences.ts) and [preload](desktop/scripts/acp-bridge-preload.ts).
-  Main verifies the live main frame, bundled URL and native role. Only
-  onboarding and the Agents section of Settings can save a choice. Main
-  checks the active page and installation again before the serialized write.
-  Chat windows can read the choice and open the fixed Settings page. A
-  change signals a fresh read. The [renderer](editor/scaffolds/desktop/shared/agent-preference.ts)
+  Main verifies the live main frame, bundled URL and native role. Onboarding,
+  the Agents section of Settings and admitted workspace or pop-out chats can
+  save the default for new chats. Home can read it and open Agent settings.
+  Home and a workspace may share one document, so the preload checks the
+  current path on each write. Main independently checks the frame, exact URL,
+  role and agent availability again inside the serialized write. Saving a
+  choice cannot send a prompt or change a saved chat. A change signals a
+  fresh read. The [renderer](editor/scaffolds/desktop/shared/agent-preference.ts)
   receives names and availability without paths, sign-in data or a general
   preferences bridge. [IPC tests](desktop/scripts/acp-agent-preferences.test.ts)
   cover stale frames, changed installations and the packaging guard.
@@ -2954,8 +2957,8 @@ interrupted. Account cookies remain in the default session.
   the [Home entry](desktop/scripts/home/desktop-agents.ts) checks the
   canonical onboarding role before admitting an agent preference request.
   The [tests](desktop/scripts/acp-agent-preferences.test.ts) also cover
-  role changes before a queued write. Choosing an agent neither completes
-  onboarding nor changes the account session.
+  workspace navigation and role changes before a queued write. Choosing an
+  agent neither completes onboarding nor changes the account session.
 - [desktop/src/main/desktop-preferences.ts](desktop/src/main/desktop-preferences.ts) — non-secret, versioned native onboarding authority; owns the durable one-time renderer-migration marker, writes are serialized and atomic, future schemas are read-only, and no generic renderer preferences capability exists (pinned by `desktop-preferences.test.ts`).
 - [desktop/src/main/desktop-entry-window.ts](desktop/src/main/desktop-entry-window.ts) — exact entry-window ownership, serialized role transitions, one-time fixed-surface onboarding migration, callback re-probe, role-aware blocked-navigation recovery, auxiliary-window admission, and close-before-sign-out ordering (pinned by `desktop-entry-window.test.ts`).
 - [desktop/src/main/ipc-handlers.ts](desktop/src/main/ipc-handlers.ts) + [desktop/src/main/ipc-admission.ts](desktop/src/main/ipc-admission.ts) — exact sender/role/path/channel validation for the one native account-sign-out transition and narrow sign-in/onboarding IPC capability sets (pinned by `ipc-admission.test.ts`).

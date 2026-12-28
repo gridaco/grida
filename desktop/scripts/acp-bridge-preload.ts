@@ -18,26 +18,31 @@ function listen<T>(channel: string, callback: (value: T) => void) {
   };
 }
 
-/** Settings and onboarding can choose a default. Chat windows can only
- * read it and ask Main to open the fixed Agents settings page. */
+/** Home and workspace can share a document. Check the live path on each
+ * choice, including when a workspace has navigated back to Home. */
 export function exposeAgentPreferences() {
   const url = new URL(location.href);
   if (!process.isMainFrame || !isBundledRendererUrl(url)) return;
-  const writable =
-    url.pathname === "/desktop/settings" ||
-    url.pathname === "/desktop/onboarding";
+  const chat = ["/desktop", "/desktop/welcome", "/desktop/workspace"].includes(
+    url.pathname
+  );
   if (
-    !writable &&
-    !["/desktop", "/desktop/welcome", "/desktop/workspace"].includes(
-      url.pathname
-    )
+    !chat &&
+    url.pathname !== "/desktop/settings" &&
+    url.pathname !== "/desktop/onboarding"
   )
     return;
   const api: AgentPreferencesBridge = {
     get: () => ipcRenderer.invoke("acp:preferences:get"),
-    ...(writable && {
-      set: (agent) => ipcRenderer.invoke("acp:preferences:set", agent),
-    }),
+    set: async (agent) => {
+      const current = new URL(location.href);
+      if (
+        !isBundledRendererUrl(current) ||
+        current.pathname !== (chat ? "/desktop/workspace" : url.pathname)
+      )
+        throw new Error("Inactive settings");
+      return ipcRenderer.invoke("acp:preferences:set", agent);
+    },
     onChange: (listener) => listen("acp:preferences:changed", listener),
     open: () => ipcRenderer.invoke("acp:preferences:open"),
   };

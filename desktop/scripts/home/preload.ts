@@ -1,4 +1,4 @@
-// GRIDA-SEC-004 — a native popup can navigate and read the default agent.
+// GRIDA-SEC-004 — a native chat popup can navigate and choose the default agent.
 import "../../src/preload";
 import { contextBridge, ipcRenderer } from "electron";
 import type { AcpHomeBridge } from "../../src/acp-contract";

@@ -7,7 +7,7 @@ import {
   exposeChat,
   exposeNativeNavigation,
 } from "./acp-bridge-preload";
-import type { AcpBridge } from "../src/acp-contract";
+import type { AcpBridge, AgentPreferencesBridge } from "../src/acp-contract";
 
 type Wire = (
   channel: string,
@@ -36,7 +36,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it("limits writing the agent preference to Settings and onboarding", () => {
+it("exposes preference changes in Settings, onboarding and project chats", async () => {
   for (const href of [
     "https://desktop/desktop/settings#agents",
     "grida-app://desktop/desktop/file",
@@ -51,18 +51,34 @@ it("limits writing the agent preference to Settings and onboarding", () => {
   for (const href of [
     base + id,
     windowUrl,
-    "grida-app://desktop/desktop/welcome",
+    "grida-app://desktop/desktop/settings#agents",
+    "grida-app://desktop/desktop/onboarding",
   ]) {
     route(href);
     exposeAgentPreferences();
     expect(expose.mock.calls.at(-1)?.[0]).toBe("gridaAgentPreferences");
-    expect(expose.mock.calls.at(-1)?.[1]).not.toHaveProperty("set");
+    const api = expose.mock.calls.at(
+      -1
+    )?.[1] as unknown as AgentPreferencesBridge;
+    await api.set!("claude");
+    expect(invoke).toHaveBeenLastCalledWith("acp:preferences:set", "claude");
   }
-  for (const page of ["settings", "settings#agents", "onboarding"]) {
-    route("grida-app://desktop/desktop/" + page);
-    exposeAgentPreferences();
-    expect(expose.mock.calls.at(-1)?.[1]).toHaveProperty("set");
-  }
+});
+
+it("allows a choice only while the Home document is showing a workspace", async () => {
+  const home = "grida-app://desktop/desktop/welcome";
+  route(home);
+  exposeAgentPreferences();
+  const api = expose.mock.calls[0][1] as unknown as AgentPreferencesBridge;
+  await expect(api.set!("claude")).rejects.toThrow("Inactive settings");
+  route(base + id);
+  await api.set!("claude");
+  route(home);
+  await expect(api.set!("codex")).rejects.toThrow("Inactive settings");
+  expect(invoke).toHaveBeenCalledExactlyOnceWith(
+    "acp:preferences:set",
+    "claude"
+  );
 });
 
 it("exposes only chat controls to the exact dedicated main frame", () => {
