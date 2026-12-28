@@ -34,7 +34,6 @@ export namespace TranscriptActivity {
         id: string;
         status: "in_progress" | "completed" | "cancelled" | "failed";
       }
-    | { kind: "thinking"; id: string }
     | { kind: "interaction"; id: string; label: string; outcome: string }
     | {
         kind: "image";
@@ -45,7 +44,11 @@ export namespace TranscriptActivity {
         mime?: "image/png" | "image/jpeg";
         path?: string;
       };
-  export type Step = { at: number; item: Item };
+  export type Step = {
+    at: number;
+    /** Older transcripts can contain empty thought markers. */
+    item: Item | { kind: "thinking"; id: string };
+  };
   export type Usage = {
     total: number;
     input?: number;
@@ -101,7 +104,7 @@ export namespace TranscriptActivity {
     const names = allowed.split(" ");
     return Object.keys(object).every((key) => names.includes(key));
   }
-  function validItem(e: Item) {
+  function validItem(e: Step["item"]) {
     if (!e || !short(e.id, 80) || !e.id) return false;
     switch (e.kind) {
       case "steering":
@@ -258,6 +261,8 @@ export namespace TranscriptActivity {
       start = end;
     }
     for (const { at, item } of order) {
+      // Ignore old markers before splitting prose or grouping adjacent tools.
+      if (item.kind === "thinking") continue;
       const tool = item.kind === "tool" ? byId.get(item.id) : undefined;
       if (item.kind === "tool" && !tool) continue;
       flush(Math.min(text.length, Math.max(start, at)));

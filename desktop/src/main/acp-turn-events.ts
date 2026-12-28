@@ -19,18 +19,16 @@ function tasks(entries: PlanEntry[]) {
     .map(({ content, status }) => ({ text: content.slice(0, 512), status }));
 }
 
-/** One live turn only. Remote IDs do not become persisted IDs. Protocol
- * details and private thought / compaction contents stop here. */
+/** One live turn only. Remote IDs, protocol details and compaction
+ * contents stay out of the display history. */
 export class AcpTurnEvents {
   private ids = new Map<string, string>();
   private pictures = new Map<string, Picture>();
   private usage: Activity.Usage = { total: 0 };
-  private thinking = false;
   reset() {
     this.ids.clear();
     this.pictures.clear();
     this.usage = { total: 0 };
-    this.thinking = false;
   }
   private id(key: string) {
     const prior = this.ids.get(key);
@@ -41,14 +39,8 @@ export class AcpTurnEvents {
   }
   consume(u: SessionUpdate, cwd: string, send: (event: TurnEvent) => void) {
     const emit = (item: Activity.Item) => send({ type: "activity", item });
-    if (u.sessionUpdate === "agent_thought_chunk") {
-      if (!this.thinking) emit({ id: randomUUID(), kind: "thinking" });
-      this.thinking = true;
-      return true;
-    }
     switch (u.sessionUpdate) {
       case "agent_message_chunk": {
-        this.thinking = false;
         if (u.content.type !== "image") return false;
         send({
           type: "picture",
@@ -130,7 +122,6 @@ export class AcpTurnEvents {
       }
       case "tool_call":
       case "tool_call_update": {
-        this.thinking = false;
         const key = u.toolCallId;
         const old = this.pictures.get(key);
         const generation =

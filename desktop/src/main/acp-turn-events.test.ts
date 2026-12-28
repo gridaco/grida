@@ -70,6 +70,7 @@ describe("display facts for a single live turn", () => {
     const secret = { type: "text", text: "private text" } as const;
     for (let i = 0; i < 9; i++)
       receive({ sessionUpdate: "agent_thought_chunk", content: secret });
+    expect(events).toEqual([]);
     const compactionId = "private compact";
     receive({
       sessionUpdate: "compaction_update",
@@ -83,7 +84,6 @@ describe("display facts for a single live turn", () => {
       summary: [secret],
     });
     expect(reply.timeline).toMatchObject([
-      { item: { kind: "thinking" } },
       { item: { kind: "compaction", status: "completed" } },
     ]);
     expect(JSON.stringify(events)).not.toContain("private");

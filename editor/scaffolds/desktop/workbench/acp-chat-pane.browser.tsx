@@ -1720,7 +1720,19 @@ const response: AcpView["messages"][number] = {
 };
 
 it("orders interleaved work and copies just the settled Markdown answer", async () => {
-  const { container, dispatch } = setup({ messages: [request, response] });
+  const { container, dispatch } = setup({
+    messages: [
+      request,
+      {
+        ...response,
+        timeline: [
+          { at: 0, item: { kind: "thinking", id: "before" } },
+          { at: sentence.length, item: { kind: "tool", id: "read" } },
+          { at: sentence.length, item: { kind: "thinking", id: "after" } },
+        ],
+      },
+    ],
+  });
   const work = button("Worked for 12s");
   await expect.element(work).toHaveAttribute("aria-expanded", "false");
   await expect.element(page.getByText("Read README")).not.toBeInTheDocument();
@@ -1737,6 +1749,7 @@ it("orders interleaved work and copies just the settled Markdown answer", async 
   await expect.element(page.getByText("Read README")).toBeVisible();
   const text = container.innerText;
   expect(text).toContain(sentence.trim());
+  expect(text).not.toMatch(/Reasoned|Thinking/);
   expect(text.indexOf(sentence.trim())).toBeLessThan(
     text.indexOf("Read README")
   );

@@ -119,6 +119,9 @@ project's chats. A fresh composer has no saved conversation selected.
 2. Open a new Codex chat and start another long reply. Switch to Grida and
    check that both chats show activity. Reopen either one and check that
    messages and tools from the other chat never appear there.
+   Expand a completed turn that used a command. Check that the command and
+   any public progress updates appear in order, with no **Reasoned** rows.
+   Reload and check the same turn again.
 3. Pop out a running chat. Reload the workspace, reload the pop-out and
    close the pop-out. Check that the same chat continues in the workspace.
 4. Close the workspace while a reply is streaming. Keep Grida running.

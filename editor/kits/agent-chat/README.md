@@ -68,9 +68,9 @@ messages.map((m, i) => (
   completed Library request. The card links to the catalog item and shows a
   verified thumbnail when supplied, or an icon for its type. A hosted preview
   handle uses the Desktop Library preview bridge when its card comes into view.
-- **Reasoning** parts → not rendered. Chain-of-thought tokens are internal
-  transport/session data, not transcript content. While reasoning is the only
-  streamed content, the existing compact `Thinking` indicator remains visible.
+- **Progress** → show public updates and tool summaries. Private reasoning
+  stays hidden. The compact `Thinking` indicator is temporary and leaves no
+  activity row in live or reopened chats.
 - **Tool** parts → a compact `Task` row each; a run of consecutive tool calls
   collapses into one summary `Task` (label from `toolDisplay.summarize`). Known
   Grida tools expand to dedicated bodies (files, grep results, todos, commands,

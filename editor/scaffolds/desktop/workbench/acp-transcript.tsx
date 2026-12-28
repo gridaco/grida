@@ -475,10 +475,7 @@ function TranscriptMessage({
             <TranscriptActivityView
               key={row.item.id}
               item={row.item}
-              active={
-                active &&
-                (row.item.kind !== "thinking" || index === rows.length - 1)
-              }
+              active={active}
               readImage={readImage}
             />
           );

@@ -1,7 +1,6 @@
 "use client";
 import { useCallback } from "react";
 import {
-  BrainIcon,
   CheckCheckIcon,
   CircleCheckIcon,
   CircleDashedIcon,
@@ -37,14 +36,6 @@ export function TranscriptActivityView({
       return <ChildActivityView child={item.child} active={active} />;
     case "image":
       return <Picture item={item} active={active} readImage={readImage} />;
-    case "thinking":
-      return (
-        <ActivityGroupView
-          icon={BrainIcon}
-          title={active ? "Thinking" : "Reasoned"}
-          shimmer={active}
-        />
-      );
     case "interaction":
       return (
         <ActivityGroupView

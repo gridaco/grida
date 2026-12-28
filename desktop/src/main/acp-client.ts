@@ -1398,7 +1398,10 @@ export class AcpClient {
       this.models(update.configOptions);
       return;
     }
-    if (!this.activePrompt) return;
+    // Thought chunks can anchor a cursor, but don't distinguish summaries
+    // from private reasoning. Only public messages belong in the transcript.
+    if (!this.activePrompt || update.sessionUpdate === "agent_thought_chunk")
+      return;
     if (this.turnEvents.consume(update, this.workspaceRoot!, this.onEvent)) {
       if (update.sessionUpdate !== "token_usage") this.toolSinceText = true;
       return;

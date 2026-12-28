@@ -739,8 +739,9 @@ describe("AcpClient", () => {
     await expect(p.client.prompt("concurrent")).rejects.toThrow("busy");
     await expect(p.client.setChoice("model", "b")).rejects.toThrow("busy");
     p.update(text("foreign"), "other");
+    p.update(text("Checking "));
     p.update({ ...text("private"), sessionUpdate: "agent_thought_chunk" });
-    p.update(text("one"));
+    p.update(text("the docs."));
     p.update({
       sessionUpdate: "tool_call",
       toolCallId: "tool",
@@ -755,8 +756,8 @@ describe("AcpClient", () => {
     p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
     expect(await first).toBe("completed");
     expect(p.events.slice(1)).toEqual([
-      { type: "activity", item: { kind: "thinking", id: expect.any(String) } },
-      { type: "text", text: "one" },
+      { type: "text", text: "Checking " },
+      { type: "text", text: "the docs." },
       {
         type: "tool",
         tool: {

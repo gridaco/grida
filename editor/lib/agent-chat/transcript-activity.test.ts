@@ -30,6 +30,9 @@ it("preserves order through revisions, grouping and JSON replay", () => {
     tasks: [],
   });
   const replay = JSON.parse(JSON.stringify(reply));
+  // Saved thought markers must not split a tool group or the final answer.
+  replay.timeline.splice(1, 0, { at: 5, item: { kind: "thinking", id: "t1" } });
+  replay.timeline.push({ at: 10, item: { kind: "thinking", id: "t2" } });
   expect(Activity.valid(replay)).toBe(true);
   expect(Activity.project(replay)).toMatchObject([
     {
