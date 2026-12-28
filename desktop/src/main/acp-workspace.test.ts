@@ -25,7 +25,11 @@ import { AcpProcess } from "./acp-process";
 import type { AcpSelectionHost } from "./acp-selection-host";
 import type { AcpExtensions } from "./acp-extensions";
 import type { DesktopBrowserToolLease } from "./desktop-browser-tools";
-import { AcpWorkspace, type HomeChat } from "./acp-workspace";
+import {
+  AcpWorkspace,
+  type AcpAttention,
+  type HomeChat,
+} from "./acp-workspace";
 
 vi.mock("./acp-process", () => ({
   AcpProcess: {
@@ -124,6 +128,7 @@ function fixture() {
     file: join(dir, "history.json"),
     check: vi.fn<() => Promise<void>>(async () => {}),
     publish: vi.fn<(view: AcpView) => void>(),
+    notify: vi.fn<(event: AcpAttention, current: () => boolean) => void>(),
   };
   const owners: AcpWorkspace[] = [];
   const starting = vi.fn<() => boolean>(() => false);
@@ -153,6 +158,13 @@ async function send(w: AcpWorkspace, text: string) {
   await w.dispatch({ type: "send", chatId: w.view().chatId, text });
   // Owner dispatch acknowledges admission separately from agent completion.
   await setImmediate();
+}
+
+function displayed(w: AcpWorkspace) {
+  const { chatId, readState } = w.view();
+  if (!readState?.unread) throw new Error("Expected unread reply");
+  const { replyId, revision } = readState;
+  return { type: "acknowledge" as const, chatId, replyId, revision };
 }
 
 async function enqueue(
@@ -368,11 +380,125 @@ describe("workspace chat ownership", () => {
     expect(restored.view().messages.at(-1)?.text).toBe("A13");
     await restored.dispatch({ type: "open", id: other });
     expect(restored.view().messages.at(-1)?.text).toBe("B2");
+    await restored.dispatch(displayed(restored));
     expect(restored.view().chats.find((c) => c.id === other)?.unread).toBe(
       false
     );
     expect(launch).toHaveBeenCalledTimes(2);
   });
+
+  it("reports each live wait and only the final reply for the original chat", async () => {
+    const { w, host, open } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    await w.dispatch({ type: "select", agent: "claude" });
+    const chatId = w.view().chatId;
+    await send(w, "Choose a clip");
+    await w.dispatch({ type: "new", agent: "codex" });
+    expect(w.hasChat(chatId, "claude")).toBe(true);
+    expect(w.hasChat(chatId, "codex")).toBe(false);
+    peer.emit({ type: "text", text: "Looking at files" });
+    peer.emit({
+      type: "tool",
+      tool: { id: "t", title: "Private tool output", status: "completed" },
+    });
+    const question = {
+      id: "q",
+      questions: [{ question: "Which clip?" }, { question: "Which frame?" }],
+    };
+    for (let i = 0; i < 2; i++) {
+      peer.emit({ type: "question", question });
+      peer.emit({ type: "permission", permission: review });
+    }
+    expect(host.notify).toHaveBeenCalledTimes(2);
+    expect(host.notify.mock.calls.every(([, current]) => current())).toBe(true);
+    peer.emit({
+      type: "questionClosed",
+      id: question.id,
+      answers: [["Private"]],
+    });
+    peer.emit({ type: "permissionClosed", id: review.id });
+    expect(host.notify.mock.calls.some(([, current]) => current())).toBe(false);
+    await w.dispatch({ type: "rename", id: chatId, title: "Selected clip" });
+    peer.emit({ type: "text", text: "\n\nFinal **answer**" });
+    turn.resolve("completed");
+    await setImmediate();
+    peer.emit({ type: "permission", permission: review });
+    const owner = { chatId, agent: "claude" };
+    expect(host.notify.mock.calls.map(([event]) => event)).toEqual([
+      {
+        ...owner,
+        kind: "question_asked",
+        title: "Choose a clip",
+        question: "Which clip?",
+      },
+      { ...owner, kind: "approval_required", title: null },
+      {
+        ...owner,
+        kind: "settled",
+        title: "Selected clip",
+        status: "succeeded",
+        text: "Final **answer**",
+      },
+    ]);
+    await w.close();
+    expect(w.hasChat(chatId, "claude")).toBe(false);
+    const reopened = open();
+    expect(reopened.hasChat(chatId, "claude")).toBe(true);
+    await reopened.dispatch({ type: "archive", id: chatId });
+    expect(reopened.hasChat(chatId, "claude")).toBe(false);
+    await reopened.dispatch({ type: "delete", id: chatId });
+    expect(reopened.hasChat(chatId, "claude")).toBe(false);
+    expect(host.notify).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps startup, Stop and cancelled responses silent, including late peer events", async () => {
+    const { w, host } = fixture();
+    const peer = agent();
+    const cancelled = peer.pending();
+    const chatId = w.view().chatId;
+    await w.dispatch({ type: "prepare", chatId });
+    await setImmediate();
+    peer.emit({ type: "permission", permission: review });
+    await send(w, "First");
+    cancelled.resolve("cancelled");
+    await setImmediate();
+    const next = agent();
+    const stopped = next.pending();
+    await send(w, "Second");
+    await w.dispatch({ type: "stop", chatId });
+    next.emit({ type: "permission", permission: review });
+    stopped.reject(new Error("Connection lost while stopping"));
+    await setImmediate();
+    expect(w.view().status).toBe("uncertain");
+    expect(host.notify).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [new LoginRequired(signIn), "failed"],
+    [new Error("private path"), "uncertain"],
+  ] as const)(
+    "keeps %s out of unsuccessful notification previews",
+    async (failure, status) => {
+      const { w, host } = fixture();
+      const peer = agent();
+      const turn = peer.pending();
+      await send(w, "private prompt");
+      if (status === "uncertain")
+        peer.emit({ type: "text", text: "Partial text" });
+      turn.reject(failure);
+      await setImmediate();
+      expect(host.notify).toHaveBeenCalledOnce();
+      expect(host.notify.mock.calls[0][0]).toEqual({
+        kind: "settled",
+        status,
+        agent: "codex",
+        chatId: w.view().chatId,
+        title: null,
+        text: null,
+      });
+    }
+  );
 
   it("keeps the accepted prompt and queue live across refresh, Home, and a detached completion", async () => {
     const { w, host, launch } = fixture();
@@ -428,10 +554,24 @@ describe("workspace chat ownership", () => {
     expect(w.index().chats[0].unread).toBe(true);
     expect(host.publish.mock.calls.at(-1)?.[0].status).toBe("idle");
     w.attachView();
-    expect(w.present().chats[0].unread).toBe(false);
+    expect(w.present().chats[0].unread).toBe(true);
     expect(w.present().messages.at(-1)?.text).toBe("second reply");
     expect(launch).toHaveBeenCalledOnce();
     expect(peer.prompt).toHaveBeenCalledTimes(2);
+    const owner = { chatId: id, agent: "codex" };
+    const result = {
+      ...owner,
+      title: "Start",
+      kind: "settled",
+      status: "succeeded",
+    };
+    expect(host.notify.mock.calls.map(([event]) => event)).toEqual([
+      { ...owner, kind: "approval_required", title: null },
+      // The first reply ended on an approval receipt. Earlier progress
+      // text is not the answer, so the notification uses fallback copy.
+      { ...result, text: null },
+      { ...result, text: "second reply" },
+    ]);
   });
 
   it("rejects a late decision after a switch and returns to a running chat during startup", async () => {
@@ -957,6 +1097,7 @@ describe("AcpWorkspace", () => {
     const peer = agent();
     await send(w, "keep this");
     expect(peer.prompt).not.toHaveBeenCalled();
+    expect(host.notify).not.toHaveBeenCalled();
     expect(w.view()).toMatchObject({
       status: "idle",
       messages: [],
@@ -1398,6 +1539,44 @@ describe("AcpWorkspace local chat list", () => {
     expect(launch).not.toHaveBeenCalled();
   });
 
+  it("acknowledges only the displayed revision and preserves later replies and manual marks", async () => {
+    const { w, open } = fixture();
+    const peer = agent();
+    const first = peer.pending();
+    await send(w, "One");
+    peer.emit({ type: "text", text: "First reply" });
+    first.resolve("completed");
+    await setImmediate();
+    const old = displayed(w);
+    expect(old.replyId).toBe(w.view().messages.at(-1)?.id);
+    const second = peer.pending();
+    await send(w, "Two");
+    expect(displayed(w)).toEqual(old);
+    peer.emit({ type: "text", text: "Second reply" });
+    second.resolve("completed");
+    await setImmediate();
+    const latest = displayed(w);
+    expect(latest.replyId).not.toBe(old.replyId);
+    await w.dispatch(old);
+    await w.dispatch({ ...latest, replyId: old.replyId });
+    await w.dispatch({ ...latest, chatId: "elsewhere" });
+    expect(displayed(w)).toEqual(latest);
+    await w.dispatch({ type: "unread", id: old.chatId });
+    const manual = displayed(w);
+    expect(manual.revision).toBeGreaterThan(latest.revision);
+    await w.dispatch(latest);
+    expect(displayed(w)).toEqual(manual);
+    await w.handoff({ type: "grida", chatId: old.chatId });
+    await w.handoff({ type: "open", id: old.chatId });
+    expect(w.present().readState?.unread).toBe(true);
+    await w.close();
+    const restored = open();
+    expect(displayed(restored)).toEqual(manual);
+    await restored.dispatch(manual);
+    expect(restored.view().readState?.unread).toBe(false);
+    expect(restored.view().chats[0].unread).toBe(false);
+  });
+
   it("persists title, archive and unread locally without disconnecting or moving the selected chat", async () => {
     const { w, open } = fixture();
     const id = w.view().chatId;
@@ -1424,6 +1603,7 @@ describe("AcpWorkspace local chat list", () => {
     const restored = open();
     expect(restored.view().chats).toEqual(w.view().chats);
     await restored.dispatch({ type: "open", id });
+    await restored.dispatch(displayed(restored));
     expect(restored.view().chats[0]).toMatchObject({
       unread: false,
       archived: true,
@@ -1487,6 +1667,7 @@ describe("AcpWorkspace local chat list", () => {
     await w.dispatch({ type: "unread", id: first });
     await w.dispatch({ type: "open", id: first });
     expect(w.view().chatId).toBe(first);
+    await w.dispatch(displayed(w));
     expect(w.view().chats.map((c) => [c.id, c.updatedAtMs])).toEqual([
       [second, 3000],
       [first, 1000],
@@ -2732,6 +2913,16 @@ describe("Workspace-owned desktop tools", () => {
     turn.resolve("cancelled");
     await setImmediate();
     expect(lease.close).toHaveBeenCalledOnce();
+    const wait = {
+      kind: "approval_required",
+      agent: "codex",
+      chatId: workspace.view().chatId,
+      title: null,
+    };
+    expect(host.notify.mock.calls.map(([event]) => event)).toEqual([
+      wait,
+      wait,
+    ]);
   });
 
   it("does not launch a process with a late command grant after stop", async () => {
@@ -2928,7 +3119,7 @@ describe("Project chat tab groups", () => {
     expect(w.view()).toMatchObject({ chatId: id, status: "idle" });
     expect(w.view().messages[1].text).toBe("Completed while waiting");
     expect(w.index().chats.find((c) => c.id === id)).toMatchObject({
-      unread: false,
+      unread: true,
     });
     expect(
       JSON.parse(readFileSync(host.file, "utf8")).chats[0].outstanding

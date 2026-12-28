@@ -32,6 +32,7 @@ function endpoint(url: string) {
     isDestroyed: () => destroyed,
     loadURL: vi.fn<BrowserWindow["loadURL"]>(async () => {}),
     isMinimized: () => false,
+    isFocused: vi.fn<() => boolean>(() => false),
     show: vi.fn<() => void>(),
     focus: vi.fn<() => void>(),
     destroy: vi.fn<() => void>(() => {
@@ -127,6 +128,25 @@ function setup(
     present,
   };
 }
+
+it("checks the actual pop-out for focus and routes attention without moving a local chat into another window", async () => {
+  const { windows, main, detach, dispatch } = setup();
+  main.stub.isFocused.mockReturnValue(true);
+  expect(windows.viewing("active")).toBe(true);
+  expect(windows.viewing("elsewhere")).toBe(false);
+  const child = await detach();
+  expect(windows.viewing("active")).toBe(false);
+  child.stub.isFocused.mockReturnValue(true);
+  expect(windows.viewing("active")).toBe(true);
+  windows.gridaActivity();
+  expect(child.contents.send).toHaveBeenCalledWith("acp:index-changed");
+  windows.attend({ agent: "claude", id: "elsewhere" }, () => true);
+  expect(dispatch).toHaveBeenCalledWith({ type: "open", id: "elsewhere" });
+  expect(child.stub.destroy).not.toHaveBeenCalled();
+  windows.attend({ agent: "grida", id: "native" }, () => true);
+  expect(child.stub.destroy).toHaveBeenCalledOnce();
+  expect(main.contents.send).toHaveBeenCalledWith("acp:index-changed");
+});
 
 afterEach(() => vi.useRealTimers());
 it("limits media to the active chat frame before and after transfer", async () => {

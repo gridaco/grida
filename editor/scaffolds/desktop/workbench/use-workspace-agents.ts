@@ -326,6 +326,31 @@ export function useWorkspaceAgents(
     [placement, chatId, showMainChat, surfaceHost, navigate]
   );
   useEffect(() => placement?.onChoose?.(setRequest), [placement]);
+  const handledFocus = useRef<string | undefined>(undefined);
+  const focus = route?.index.focus;
+  useEffect(() => {
+    if (
+      !focus ||
+      !showMainChat ||
+      !route ||
+      changing ||
+      !bridge ||
+      focus.token === handledFocus.current
+    )
+      return;
+    handledFocus.current = focus.token;
+    // Local-to-local selection goes through the same workbench confirmation
+    // as the sidebar. Only a change of owner needs the pane handoff.
+    if (!route.index.grida && focus.agent !== "grida" && focus.id) {
+      const id = focus.id;
+      void navigate(async () => {
+        await bridge.dispatch({ type: "open", id });
+        if (placement?.index) return { index: await placement.index() };
+      });
+    } else if (route.index.grida !== (focus.agent === "grida")) {
+      open(focus.agent, focus.id, undefined, { detached: focus.detached });
+    }
+  }, [focus, showMainChat, route, changing, bridge, placement, navigate, open]);
   useEffect(() => {
     if (!request || !showMainChat || !chatId || changing) return;
     setRequest(undefined);
@@ -366,6 +391,7 @@ export function useWorkspaceAgents(
   }, [showMainChat, request, detach, preferred, detachedAgent]);
   const returning =
     !showMainChat ||
+    !!focus ||
     !!request ||
     (!!detachedAgent && detachedAgent === preferred);
   useEffect(() => {

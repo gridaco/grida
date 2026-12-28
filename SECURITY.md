@@ -1126,6 +1126,10 @@ actions.
   invalidates the chat list without broadcasting transcripts. The
   [lifetime tests](desktop/scripts/home/desktop-agents.test.ts) cover stale
   answers, navigation during admission and reconnecting without replay.
+  The [catalog observer](desktop/scripts/acp-catalog-activity.ts) signals a
+  metadata change to the current project only. Its
+  [tests](desktop/scripts/acp-catalog-activity.test.ts) cover detachment
+  during subscription and coalescing invalidations.
 - Both unpackaged development entries use the same [agent preference
   handlers](desktop/scripts/acp-agent-preferences.ts) and [preload](desktop/scripts/acp-bridge-preload.ts).
   Main verifies the live main frame, bundled URL and native role. Onboarding,
@@ -1881,6 +1885,17 @@ actions.
   the saved model selector in its local URL fragment. Selecting any target
   still requires ordinary workspace and saved-connection admission. Attention
   events are transient and grant no execution, transcript, or filesystem access.
+  Development [local chat owners](desktop/src/main/acp-workspace.ts) publish
+  the same notification facts directly to Main. The [project binding](desktop/scripts/acp-project.ts)
+  checks the directory grant and open wait before showing a preview. A click
+  rechecks the signed-in account, registration, directory identity and chat.
+  [Reopening](desktop/scripts/home/notification-window.ts) a Videos project
+  requires a fresh window grant for the matching scope. The
+  [tests](desktop/scripts/home/notification-window.test.ts) cover replacement,
+  account changes and admission failure. No local chat ID, prompt or response
+  is added to the URL. The existing workspace index can carry a pending
+  destination. A read receipt applies only to the selected local chat and
+  matching reply revision. It grants no additional access.
 - **Saved-chat metadata.** [Native session listing](crates/grida-agent/src/host/catalog.rs)
   and the [dedicated ACP catalog](crates/grida-agent/src/acp/catalog_service.rs)
   expose public workspace chats. The dedicated host reads workspace and store

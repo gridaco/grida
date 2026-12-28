@@ -288,8 +288,18 @@ With system notifications turned on, Desktop tells you when a workspace chat
 finishes, fails or ends with an uncertain result while you’re away from that
 chat. This includes viewing another chat in the same project. When a turn
 succeeds, the notification shows the chat title and a short
-excerpt from the final reply. If the chat has no title, it shows **Grida
-Agent**. If the reply has no preview text, it shows **Turn completed**.
+excerpt from the final reply. If the chat has no title, the agent's name
+appears instead. If the reply has no preview text, it shows **Turn completed**.
+
+In the Desktop development preview this works with Grida, Claude and Codex.
+Click a notification to return to its conversation, even if another agent
+is open. You can also reopen a closed project this way while Grida is still
+running. Approval requests can notify you when the project is out of focus.
+They show a generic message. Open the chat to review the request.
+
+The chat list updates while you work in another conversation. A reply
+stays unread while the window is in the background or the reply is off
+screen. View it in the focused chat to clear the indicator.
 
 Automatic compaction stays silent in system notifications. The following
 reply can still notify you. When you run `/compact` yourself, Desktop can

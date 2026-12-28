@@ -84,7 +84,7 @@ import {
 import { NativeChatFind } from "./native-chat-find";
 import { DeferredTranscript } from "./deferred-transcript";
 import { bindChatFindShortcut } from "./native-chat-find-shortcuts";
-import { NativeDisplayedReply } from "./native-displayed-reply";
+import { DisplayedReply, useDisplayedReplyTarget } from "./displayed-reply";
 import { NativeTurnActivity } from "./native-turn-activity";
 import { ChatReference, NativeMessageSender } from "./native-chat-reference";
 import { NativeCreatedChatCard } from "./native-created-chat-card";
@@ -1261,19 +1261,7 @@ function NativeChatPane({
     : undefined;
   const replyId = readState?.replyId;
   const sessionId = state.selected;
-  const [drawnReply, setDrawnReply] = useState<{
-    node: HTMLDivElement;
-    replyId: string;
-    sessionId: string;
-  } | null>(null);
-  const bindReply = useCallback(
-    (node: HTMLDivElement | null) => {
-      setDrawnReply(
-        node && replyId && sessionId ? { node, replyId, sessionId } : null
-      );
-    },
-    [replyId, sessionId]
-  );
+  const replyTarget = useDisplayedReplyTarget(sessionId, replyId);
   const renderMessage = (
     message: NativeChatMessage,
     completedAnswer = false,
@@ -1302,7 +1290,7 @@ function NativeChatPane({
           )
         }
         revealText={finding?.reveal === message.messageId}
-        ref={replyId === message.messageId ? bindReply : undefined}
+        ref={replyId === message.messageId ? replyTarget.bind : undefined}
         loadAttachmentPreview={loadAttachmentPreview}
         loadToolImage={loadToolImage}
         loadGeneratedMedia={loadGeneratedMedia}
@@ -1589,17 +1577,12 @@ function NativeChatPane({
               }
             >
               {sessionId && readState && (
-                <NativeDisplayedReply
+                <DisplayedReply
                   controller={controller}
                   sessionId={sessionId}
                   readState={readState}
                   pane={conversationPane}
-                  message={
-                    drawnReply?.sessionId === sessionId &&
-                    drawnReply.replyId === replyId
-                      ? drawnReply.node
-                      : null
-                  }
+                  message={replyTarget.message}
                   historyLoaded={controller.hasOpenedHistory}
                   presented={
                     panelPresented && !activityOpen && !state.connectionRecovery

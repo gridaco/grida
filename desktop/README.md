@@ -731,6 +731,12 @@ access. Work already sent to the agent can continue. Quitting Grida, signing
 out or forgetting the workspace ends that work. Reopening an interrupted
 chat never resends its prompt automatically.
 
+With system notifications enabled, replies and questions from other chats
+can notify you while you work. Approval requests can notify you when the
+project is in the background. Click to return to the original conversation,
+including in a pop-out. A reply stays unread until you view it in a focused
+chat. You can also choose **Mark unread** to come back to it later.
+
 Model and effort choices load automatically for the active chat.
 A read-only options request can
 start the selected CLI without opening a conversation or sending a prompt.

@@ -1033,6 +1033,8 @@ app.on("ready", async () => {
   let chatIpc: NativeChatIpc | undefined;
   const chatNavigation = {
     ...windowAdmission,
+    focusGrida: (window: BrowserWindow, id: string, valid: () => boolean) =>
+      localAgents?.focusGrida(window, id, valid),
     chatPresentation: (
       ...args: Parameters<NativeChatIpc["chatPresentation"]>
     ) => chatIpc?.chatPresentation(...args),
@@ -1427,6 +1429,8 @@ app.on("ready", async () => {
   if (agentsFactory && native && ordinaryNativeChat) {
     localAgents = agentsFactory({
       profile,
+      navigation: windowAdmission,
+      projects: desktopProjects,
       preferences: desktopPreferences,
       onboarding: (window) => entryWindow?.ipcRoleFor(window) === "onboarding",
       openAgentSettings: () =>

@@ -1,9 +1,42 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import type { NativeChatReadState } from "@grida/desktop-bridge";
-import type { NativeChatController } from "@/lib/agent-chat/native-chat-controller";
+
+/** A renderer handoff can replace both the chat and its DOM in one commit. */
+export function useDisplayedReplyTarget(
+  sessionId: string | null,
+  replyId: string | null | undefined
+) {
+  const [drawn, setDrawn] = useState<{
+    node: HTMLDivElement;
+    replyId: string;
+    sessionId: string;
+  } | null>(null);
+  const bind = useCallback(
+    (node: HTMLDivElement | null) => {
+      setDrawn(
+        node && replyId && sessionId ? { node, replyId, sessionId } : null
+      );
+    },
+    [replyId, sessionId]
+  );
+  return {
+    bind,
+    message:
+      drawn?.sessionId === sessionId && drawn.replyId === replyId
+        ? drawn.node
+        : null,
+  };
+}
 
 /** A catalog read receipt is tied to the reply actually drawn in this pane. */
-export function NativeDisplayedReply({
+export function DisplayedReply({
   controller,
   sessionId,
   readState,
@@ -12,12 +45,18 @@ export function NativeDisplayedReply({
   message,
   historyLoaded,
 }: {
-  controller: NativeChatController;
+  controller: {
+    acknowledgeReply(
+      sessionId: string,
+      replyId: string | null,
+      revision: number
+    ): Promise<void>;
+  };
   sessionId: string;
   readState: NativeChatReadState;
   pane: RefObject<HTMLDivElement | null>;
   presented: boolean;
-  message: HTMLDivElement | null;
+  message: HTMLDivElement | null | "pane";
   historyLoaded: boolean;
 }) {
   const displayed = useRef(readState);
@@ -26,10 +65,12 @@ export function NativeDisplayedReply({
   }, [readState]);
   useEffect(() => {
     if (!presented || !pane.current) return;
-    // Mark unread before a tracked reply exists refers to the whole chat.
-    // Wait until the history read finishes, including for an empty chat.
+    // A turn with no text bubble and a manual mark on an empty chat use
+    // the pane itself. Wait until its history is on screen.
     const target =
-      readState.replyId === null && historyLoaded ? pane.current : message;
+      message === "pane" || readState.replyId === null
+        ? historyLoaded && pane.current
+        : message;
     if (!target) return;
     const observedReply = readState.replyId;
     return observeDisplayedReply(target, pane.current, () => {

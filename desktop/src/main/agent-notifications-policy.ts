@@ -1,5 +1,5 @@
 /**
- * Notification policy for native chat lifecycle facts — the PURE half of
+ * Notification policy for chat lifecycle facts — the PURE half of
  * `agent-notifications.ts` (RFC `docs/wg/ai/agent/events.md` §the first
  * consumer). Which facts become a notification and the copy. No electron
  * imports — this module is the contract, unit-tested headless in
@@ -44,6 +44,18 @@ function plainText(node: MarkdownNode): string {
 }
 
 export namespace agent_notifications {
+  // Execution identifiers and click handling stay with the originating host.
+  type Settled = Extract<NativeChatLifecycle, { kind: "settled" }>;
+  export type Fact =
+    | Pick<Settled, "kind" | "status">
+    | { kind: "automatic_compaction_settled" }
+    | { kind: "approval_required" }
+    | {
+        kind: "question_asked";
+        question: string;
+        title: string | null;
+        side?: boolean;
+      };
   export type Decision = {
     title: string;
     body: string;
@@ -59,14 +71,14 @@ export namespace agent_notifications {
    * notify-or-silent for it. At runtime an unknown value (version skew)
    * falls through to SILENT — never to a wrong notification.
    */
-  export function decideNative(
-    event: NativeChatLifecycle,
-    preview?: NativeChatCompletionPreview
+  export function decide(
+    event: NativeChatLifecycle | Fact,
+    preview?: NativeChatCompletionPreview,
+    title = FALLBACK_TITLE
   ): Decision | null {
-    const title = FALLBACK_TITLE;
     if (event.kind === "question_asked")
       return {
-        title: event.title ?? (event.side ? "Side chat" : title),
+        title: event.title?.trim() || (event.side ? "Side chat" : title),
         body:
           plainText(fromMarkdown(event.question)).trim() ||
           "Waiting for your answer",
@@ -75,7 +87,8 @@ export namespace agent_notifications {
       return { title, body: "Waiting for your approval" };
     if (event.kind === "automatic_compaction_settled") return null;
     if (event.kind !== "settled") return silentOnUnknown(event);
-    switch (event.status) {
+    const { status } = event;
+    switch (status) {
       case "succeeded":
         return {
           title: preview?.title?.trim() || title,
@@ -88,7 +101,7 @@ export namespace agent_notifications {
       case "cancelled":
         return null;
       default:
-        return silentOnUnknown(event.status);
+        return silentOnUnknown(status);
     }
   }
 

@@ -44,6 +44,28 @@ export class AcpChatController {
 
   readonly read = () => this.snapshot;
 
+  /** Passive receipt. Never lock the composer or displace a user action. */
+  async acknowledgeReply(
+    chatId: string,
+    replyId: string | null,
+    revision: number
+  ) {
+    const view = this.snapshot.view;
+    if (
+      !this.lifetime ||
+      view?.chatId !== chatId ||
+      !view.readState?.unread ||
+      view.readState.replyId !== replyId ||
+      view.readState.revision !== revision
+    )
+      return;
+    await this.bridge
+      .dispatch({ type: "acknowledge", chatId, replyId, revision })
+      .catch(() => {
+        // A handoff can revoke this frame before the receipt reaches Main.
+      });
+  }
+
   readonly connect = () => {
     const lifetime = (this.lifetime = {});
     const unsubscribe = this.bridge.subscribe((view) => {

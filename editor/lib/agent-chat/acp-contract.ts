@@ -1,6 +1,7 @@
 import type {
   DesktopVoice,
   NativeChatMessageContext,
+  NativeChatReadState,
   NativeChatWindowState,
 } from "@grida/desktop-bridge";
 import type { TranscriptActivity } from "./transcript-activity";
@@ -57,6 +58,7 @@ export type AcpQueueChange =
   | { type: "steer"; id: string; turnId: string };
 
 export type AcpView = {
+  readState?: NativeChatReadState;
   /** The observed prompt is the only eligible target for a correction. */
   turnId?: string;
   canSteer?: boolean;
@@ -128,6 +130,12 @@ export type AcpAction =
   | { type: "new" | "select"; agent: AcpAgent }
   | { type: "open"; id: string }
   | {
+      type: "acknowledge";
+      chatId: string;
+      replyId: string | null;
+      revision: number;
+    }
+  | {
       type: "fork";
       chatId: string;
       messageId?: string;
@@ -160,7 +168,12 @@ export type AcpAction =
 export type AcpIndex = Pick<
   AcpView,
   "chatId" | "agent" | "agents" | "chats"
-> & { grida: boolean; gridaStarting?: boolean };
+> & {
+  grida: boolean;
+  gridaStarting?: boolean;
+  /** One Main-resolved notification click. No prompts or connection details. */
+  focus?: ChatDestination & { token: string; detached: boolean };
+};
 /** GRIDA-SEC-004 — classify only known IDs for the agent that advertised them. */
 export namespace AcpAccessMode {
   const standard: Record<AcpAgent, readonly string[]> = {

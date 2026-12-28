@@ -77,12 +77,14 @@ type Fork = (messageId: string, text?: string) => void;
 
 export function AcpTranscript({
   ref,
+  bindReply,
   pane,
   controller,
   state,
   view,
 }: {
   ref: Ref<AcpTranscriptHandle>;
+  bindReply: Ref<HTMLDivElement>;
   pane: RefObject<HTMLDivElement | null>;
   controller: AcpChatController;
   state: AcpChatController.Snapshot;
@@ -214,6 +216,9 @@ export function AcpTranscript({
           return (
             <TranscriptMessage
               key={message.id}
+              bindReply={
+                view.readState?.replyId === message.id ? bindReply : undefined
+              }
               message={message}
               readImage={readImage}
               priorModel={messages[index - 2]?.model}
@@ -314,6 +319,7 @@ function Navigator({
 // Keep live activity, restored history and the detached view aligned
 // (see test/desktop-agent-chat-local-transcript.md).
 function TranscriptMessage({
+  bindReply,
   priorModel,
   readImage,
   message,
@@ -329,6 +335,7 @@ function TranscriptMessage({
   disabled,
   fork,
 }: {
+  bindReply?: Ref<HTMLDivElement>;
   message: AcpMessage;
   rows: Row[];
   priorModel?: string;
@@ -499,6 +506,7 @@ function TranscriptMessage({
         return (
           <Bubble
             key={messageId}
+            ref={final ? bindReply : undefined}
             id={messageId}
             sourceId={id}
             role={role}
@@ -536,6 +544,7 @@ function TranscriptMessage({
 // Snapshots arrive as cloned objects. Keep completed Markdown out of the
 // render path while another reply streams or the composer draft changes.
 const Bubble = memo(function Bubble({
+  ref,
   id,
   sourceId,
   role,
@@ -552,6 +561,7 @@ const Bubble = memo(function Bubble({
   disabled,
   fork,
 }: {
+  ref?: Ref<HTMLDivElement>;
   id: string;
   sourceId: string;
   role: AcpMessage["role"];
@@ -577,6 +587,7 @@ const Bubble = memo(function Bubble({
     edit !== undefined && /^\/fork(?:\s|$)/i.test(edit.trimStart());
   return (
     <ChatMessageView
+      ref={ref}
       message={{ id, role, parts: [{ type: "text", text }] }}
       isStreaming={streaming}
       responseFooter={

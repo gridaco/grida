@@ -10,7 +10,14 @@ import { ClientError } from "../src/main/acp-client";
 import type { DesktopBrowserTools } from "../src/main/desktop-browser-tools";
 import type { WorkspaceFileWorkers } from "../src/main/workspace-file-worker";
 import type { WorkspaceMediaGrant } from "../src/main/workspace-media-registry";
-import { nativeChatOrigin } from "../src/main/agent-notifications";
+import {
+  nativeChatOrigin,
+  notifyChat,
+  returnNativePopup,
+  hasNativeChatWindowHandoff,
+} from "../src/main/agent-notifications";
+import type { AcpAgent } from "../src/acp-contract";
+import { observeGridaActivity } from "./acp-catalog-activity";
 import { AcpChatWindows } from "./acp-chat-windows";
 import type { ChatProject } from "./acp-project-ipc";
 
@@ -31,6 +38,8 @@ type Binding = {
   resolveGrant: () => Promise<WorkspaceMediaGrant>;
 };
 type Scope = {
+  catalog?: Parameters<typeof observeGridaActivity>[0];
+  attend?(target: LocalTarget): void;
   displayName: string;
   file: string;
   bundle: string;
@@ -41,6 +50,23 @@ type Scope = {
   browserTools: () => DesktopBrowserTools | undefined;
   authorized(): boolean;
 };
+
+export type LocalTarget = { id: string; agent: AcpAgent };
+
+export function attendLocalChat(
+  project: ChatProject,
+  target: LocalTarget,
+  current: () => boolean
+) {
+  const valid = () =>
+    current() && project.chat.hasChat(target.id, target.agent);
+  if (!valid()) return;
+  const detached =
+    project.chat.gridaSelected && hasNativeChatWindowHandoff(project.window);
+  const attend = () => project.windows.attend(target, valid, detached);
+  if (detached) returnNativePopup(project.window, attend);
+  else attend();
+}
 
 /** The account and directory own the session. A renderer only leases its
  * presentation and editor tools. Never retain a closed window as a grant. */
@@ -54,6 +80,7 @@ export function createChatSession(scope: Scope, initial: Binding) {
         project: ChatProject;
         current: () => boolean;
         selection?: AcpSelectionHost;
+        stopActivity: () => void;
       }
     | undefined;
   let suspended: ChatProject | undefined;
@@ -112,6 +139,46 @@ export function createChatSession(scope: Scope, initial: Binding) {
     bundle,
     file: scope.file,
     check,
+    notify(event, current) {
+      const { chatId: id, agent } = event;
+      const viewing = () => {
+        if (!binding?.current()) return false;
+        const { windows, window } = binding.project;
+        if (event.kind !== "approval_required") return windows.viewing(id);
+        // Grida suppresses approval alerts across a focused project.
+        if (chat.gridaSelected && hasNativeChatWindowHandoff(window))
+          return BrowserWindow.getAllWindows().some(
+            (popup) => nativeChatOrigin(popup) === window && popup.isFocused()
+          );
+        return windows.viewing();
+      };
+      if (viewing()) return;
+      void check()
+        .then(() => {
+          if (!current() || !chat.hasChat(id, agent) || viewing()) return;
+          const target = { id, agent };
+          const attend =
+            scope.attend ??
+            ((target: LocalTarget) => {
+              const owner = binding;
+              if (!owner?.current()) return;
+              void check()
+                .then(() =>
+                  attendLocalChat(owner.project, target, owner.current)
+                )
+                .catch(() => {});
+            });
+          notifyChat(
+            event,
+            () => attend(target),
+            event.kind === "settled" ? event : undefined,
+            agent === "claude" ? "Claude" : "Codex"
+          );
+        })
+        .catch(() => {
+          // A withdrawn project cannot publish a preview.
+        });
+    },
     publish(view) {
       if (binding?.current()) binding.project.windows.publish(view);
     },
@@ -213,12 +280,16 @@ export function createChatSession(scope: Scope, initial: Binding) {
       : new AcpSelectionHost(window.webContents, url, current, () =>
           chat.selectionChanged()
         );
-    binding = { project, current, selection };
+    const stopActivity = observeGridaActivity(scope.catalog, id, () => {
+      if (current()) windows.gridaActivity();
+    });
+    binding = { project, current, selection, stopActivity };
     try {
       if (!first && !reloading && next.home) chat.openHome(next.home);
       chat.attachView();
       return project;
     } catch (error) {
+      stopActivity();
       binding = undefined;
       windows.dispose();
       throw error;
@@ -231,6 +302,7 @@ export function createChatSession(scope: Scope, initial: Binding) {
     attach: (next: Binding) => attach(next),
     detach(owner: ChatProject, reloading: boolean) {
       if (binding?.project !== owner) return;
+      binding.stopActivity();
       chat.detachView();
       binding = undefined;
       if (reloading) {
@@ -245,6 +317,7 @@ export function createChatSession(scope: Scope, initial: Binding) {
     },
     close() {
       closed = true;
+      binding?.stopActivity();
       suspended?.windows.dispose();
       suspended = undefined;
       binding?.project.windows.dispose();

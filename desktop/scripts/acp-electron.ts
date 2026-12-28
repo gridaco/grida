@@ -365,6 +365,7 @@ async function start() {
           workers,
           authorized: () => !stopping && !window.isDestroyed(),
           availability,
+          catalog: grida?.ipc.chat_catalog,
           followUp: () =>
             personalization.personalizationSnapshot.followUpBehavior ?? "queue",
           browserTools: () => browserTools,

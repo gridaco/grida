@@ -26,10 +26,10 @@ const settled = (
   status,
 });
 
-describe("agent_notifications.decideNative — when to notify (RFC events §when-to-notify)", () => {
+describe("agent_notifications.decide — when to notify (RFC events §when-to-notify)", () => {
   it("notifies an access approval wait", () => {
     expect(
-      agent_notifications.decideNative({
+      agent_notifications.decide({
         kind: "approval_required",
         sessionId: "chat",
         turnId: "turn",
@@ -43,21 +43,21 @@ describe("agent_notifications.decideNative — when to notify (RFC events §when
     ["failed", "Run failed"],
     ["uncertain", "Turn outcome needs review"],
   ] as const)("notifies a %s turn", (status, body) => {
-    expect(agent_notifications.decideNative(settled(status))).toEqual({
+    expect(agent_notifications.decide(settled(status))).toEqual({
       title: FALLBACK_TITLE,
       body,
     });
   });
 
   it("is silent on a cancelled turn — the user did it themselves", () => {
-    expect(agent_notifications.decideNative(settled("cancelled"))).toBeNull();
+    expect(agent_notifications.decide(settled("cancelled"))).toBeNull();
   });
 
   it.each(["succeeded", "failed", "uncertain", "cancelled"] as const)(
     "is silent when automatic compaction settles as %s",
     (status) => {
       expect(
-        agent_notifications.decideNative({
+        agent_notifications.decide({
           ...settled(status),
           kind: "automatic_compaction_settled",
           status,
@@ -67,7 +67,7 @@ describe("agent_notifications.decideNative — when to notify (RFC events §when
   );
 
   it("shows a completion excerpt with Markdown formatting removed", () => {
-    const decision = agent_notifications.decideNative(settled("succeeded"), {
+    const decision = agent_notifications.decide(settled("succeeded"), {
       title: "Draft",
       text: "## Ready\n\n- **Bold** and _italic_\n- [View draft](https://example.test) or open `a*b.md`",
     });
@@ -78,7 +78,7 @@ describe("agent_notifications.decideNative — when to notify (RFC events §when
   });
 
   it("shows questions in plain text", () => {
-    const decision = agent_notifications.decideNative({
+    const decision = agent_notifications.decide({
       kind: "question_asked",
       session: { id: "chat" },
       sessionId: "chat",
@@ -93,7 +93,7 @@ describe("agent_notifications.decideNative — when to notify (RFC events §when
 
   it("bounds the plain-text excerpt without splitting a Unicode character", () => {
     const text = `**${"🌱".repeat(181)}**`;
-    const decision = agent_notifications.decideNative(settled("succeeded"), {
+    const decision = agent_notifications.decide(settled("succeeded"), {
       title: "Garden",
       text,
     });
@@ -105,7 +105,7 @@ describe("agent_notifications.decideNative — when to notify (RFC events §when
 
   it("is silent on a status this build does not know (skew fail-quiet)", () => {
     expect(
-      agent_notifications.decideNative(settled("timed_out" as never))
+      agent_notifications.decide(settled("timed_out" as never))
     ).toBeNull();
   });
 });

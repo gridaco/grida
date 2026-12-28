@@ -98,6 +98,80 @@ const input = page.getByRole("textbox", { name: "Message", exact: true });
 const sidebar = page.getByRole("dialog", { name: "Chat list" });
 const chatList = sidebar.getByRole("listbox", { name: "Chats" });
 
+it("waits for an unread reply to be visible and focused, then preserves Mark unread until revisited", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  try {
+    const reply = {
+      role: "assistant" as const,
+      id: "r",
+      text: "Done",
+      tools: [],
+    };
+    const initial = { replyId: "r", unread: true, revision: 1 };
+    const { dispatch, update } = setup({
+      messages: [reply],
+      chats: [{ id: "current", title: "Test chat", agent: "codex" }],
+      readState: initial,
+    });
+    await expect.element(page.getByText("Done")).toBeVisible();
+    await input.click();
+    await new Promise(requestAnimationFrame);
+    expect(dispatch).not.toHaveBeenCalled();
+    focus.mockReturnValue(true);
+    window.dispatchEvent(new Event("focus"));
+    const receipt = {
+      type: "acknowledge",
+      chatId: "current",
+      replyId: "r",
+      revision: 1,
+    };
+    await expect.poll(() => dispatch.mock.calls).toEqual([[receipt]]);
+    update({ readState: { ...initial, unread: false, revision: 2 } });
+    await button("Chat options").click();
+    await menu("Mark as unread").click();
+    await expect
+      .poll(() => dispatch.mock.lastCall)
+      .toEqual([{ type: "unread", id: "current" }]);
+    const manual = { ...initial, revision: 3 };
+    update({ readState: manual });
+    await input.click();
+    await new Promise(requestAnimationFrame);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    update({ chatId: "other", messages: [], readState: undefined });
+    await expect.element(page.getByText("Done")).not.toBeInTheDocument();
+    update({ readState: manual });
+    await expect.element(page.getByText("Done")).toBeVisible();
+    await input.click();
+    await expect
+      .poll(() => dispatch.mock.lastCall)
+      .toEqual([{ ...receipt, revision: 3 }]);
+  } finally {
+    focus.mockRestore();
+  }
+});
+
+it("acknowledges consecutive unread turns without a text bubble in a focused pop-out", async () => {
+  const { dispatch, update } = setup(
+    { readState: { unread: false, replyId: null, revision: 0 } },
+    { role: "chat", returnToMainWindow: async () => {} }
+  );
+  await input.click();
+  for (const [revision, id] of [
+    [1, "a"],
+    [2, "b"],
+  ] as const) {
+    update({
+      messages: [{ id, role: "assistant", text: "", tools: [] }],
+      readState: { replyId: id, revision, unread: true },
+    });
+    await expect
+      .poll(() => dispatch.mock.lastCall)
+      .toEqual([
+        { type: "acknowledge", chatId: "current", replyId: id, revision },
+      ]);
+  }
+});
+
 it("accepts a suggested follow-up as editable text without submitting it", async () => {
   const { dispatch } = setup({
     messages: [{ role: "assistant", id: "r", text: "Done", tools: [] }],
@@ -954,6 +1028,8 @@ it("switches from a running chat through search and shows later activity in the 
     chats: [{ ...first, running: true, inputNeeded: true }, old],
   });
   await expect.element(input).toHaveTextContent("Earlier draft");
+  // The search dialog hands focus to the new composer as its drawer exits.
+  await expect.element(input).toHaveFocus();
   await button("Open chat list").click();
   const background = chatList.getByRole("option", { name: "Current" });
   await expect

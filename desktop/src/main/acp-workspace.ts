@@ -52,7 +52,13 @@ type Chat = {
   updatedAtMs?: number;
   archived?: boolean;
   unread?: boolean;
+  readRevision?: number;
+  readReplyId?: string;
 };
+function markUnread(chat: Chat) {
+  chat.unread = true;
+  chat.readRevision = (chat.readRevision ?? 0) + 1;
+}
 type Choice = {
   type: "model" | "mode" | "effort" | "speed" | "plan" | "ultracode";
   selected: AcpModels["options"][number];
@@ -60,6 +66,19 @@ type Choice = {
 export type HomeChat =
   | "grida"
   | { agent: AcpAgent; text: string; choices: Choice[] };
+type AttentionFact =
+  | {
+      kind: "settled";
+      status: "succeeded" | "failed" | "uncertain";
+      text: string | null;
+    }
+  | { kind: "question_asked"; question: string }
+  | { kind: "approval_required" };
+export type AcpAttention = AttentionFact & {
+  chatId: string;
+  agent: AcpAgent;
+  title: string | null;
+};
 type Host = {
   home?: HomeChat;
   attached?: () => boolean;
@@ -75,6 +94,7 @@ type Host = {
   followUp?: () => "queue" | "steer";
   check: () => Promise<void>;
   publish: (value: AcpView) => void;
+  notify?(event: AcpAttention, current: () => boolean): void;
 };
 
 const limit = 16 * 1024 * 1024;
@@ -208,6 +228,9 @@ function load(file: string): { chats: Chat[]; grida?: boolean } {
             c.forkBefore.every((id) => typeof id === "string"))) &&
         (c.archived === undefined || typeof c.archived === "boolean") &&
         (c.unread === undefined || typeof c.unread === "boolean") &&
+        (c.readRevision === undefined ||
+          (Number.isSafeInteger(c.readRevision) && c.readRevision >= 0)) &&
+        (c.readReplyId === undefined || typeof c.readReplyId === "string") &&
         (c.outstanding === undefined || typeof c.outstanding === "boolean") &&
         (c.peer === undefined || typeof c.peer === "string") &&
         Array.isArray(c.messages) &&
@@ -277,6 +300,12 @@ export class AcpWorkspace {
   }
   get hasLiveWork() {
     return Array.from(this.sessions.values()).some((s) => s.running);
+  }
+  hasChat(id: string, agent: AcpAgent) {
+    return (
+      !this.closed &&
+      this.chats.some((c) => c.id === id && c.agent === agent && !c.archived)
+    );
   }
   selectionChanged() {
     this.publish(false);
@@ -448,10 +477,7 @@ export class AcpWorkspace {
         next = this.newDraft(target.agent);
       }
       if (!next) throw new ClientError("This chat is unavailable.");
-      const list = [
-        { ...next, unread: false },
-        ...this.chats.filter((c) => c.id !== next.id),
-      ];
+      const list = [next, ...this.chats.filter((c) => c.id !== next.id)];
       if (!this.save(list, false)) throw new ClientError(saveFailure);
       this.applyList(list, false);
     }
@@ -463,10 +489,6 @@ export class AcpWorkspace {
       throw new ClientError("The selected chat changed.");
     if (!this.presented) {
       this.presented = true;
-      if (this.chat.unread) {
-        this.chat.unread = false;
-        this.save();
-      }
       const home = this.opening;
       this.opening = undefined;
       this.session.present(home);
@@ -525,11 +547,7 @@ export class AcpWorkspace {
     }
   }
 
-  private async commitList(
-    next: Chat[],
-    clearUnread = false,
-    current?: () => boolean
-  ) {
+  private async commitList(next: Chat[], current?: () => boolean) {
     const previous = this.chat;
     const workbench = previous.id === next[0].id ? undefined : this.workbench;
     const placement = this.placement;
@@ -546,9 +564,8 @@ export class AcpWorkspace {
         )
           throw new ClientError("Kept the current chat and its tabs.");
       }
-      // Take a fresh snapshot after unsaved-tab confirmation. A background
+      // Keep the live rows through unsaved-tab confirmation. A background
       // turn may have received text or completed while that dialog was open.
-      if (clearUnread) next[0] = { ...next[0], unread: false };
       if (!this.save(next)) throw new ClientError(saveFailure);
       this.applyList(next, false);
       if (workbench && !(await workbench.activate(this.chat.id)))
@@ -606,7 +623,6 @@ export class AcpWorkspace {
   private activate(chat: Chat, chats = this.chats, current?: () => boolean) {
     return this.commitList(
       [chat, ...chats.filter((c) => c.id !== chat.id)],
-      true,
       current
     );
   }
@@ -624,6 +640,24 @@ export class AcpWorkspace {
       throw new Error("Switching chat tabs");
     const chat = this.chat;
     switch (action.type) {
+      case "acknowledge": {
+        // Opening the window does not establish that the reply was visible.
+        // A delayed receipt cannot clear a newer reply or a manual mark.
+        if (
+          !chat.unread ||
+          action.chatId !== chat.id ||
+          action.replyId !== (chat.readReplyId ?? null) ||
+          action.revision !== (chat.readRevision ?? 0)
+        )
+          return;
+        const read = {
+          ...chat,
+          unread: false,
+          readRevision: action.revision + 1,
+        };
+        await this.commitList([read, ...this.chats.slice(1)]);
+        return;
+      }
       case "select":
         if (!this.session.canSwitch || this.session.running)
           throw new Error("Agent busy");
@@ -647,7 +681,7 @@ export class AcpWorkspace {
         const row = this.chats.find((c) => c.id === action.id);
         if (!row) throw new Error("Unknown chat");
         if (action.type === "open") {
-          if (row !== chat || row.unread) await this.activate(row);
+          if (row !== chat) await this.activate(row);
           return;
         }
         if (
@@ -683,7 +717,7 @@ export class AcpWorkspace {
             Array.from(action.title.trim().slice(0, 512))
               .slice(0, 256)
               .join("") || undefined;
-        } else if (action.type === "unread") updated.unread = true;
+        } else if (action.type === "unread") markUnread(updated);
         else updated.archived = action.type === "archive";
         await this.commitList(this.chats.map((c) => (c === row ? updated : c)));
         return;
@@ -810,6 +844,28 @@ class ChatSession {
   private save() {
     return this.control.save();
   }
+  // Emit from the owning turn only. Reading or reattaching a saved view
+  // must never repeat a decision request or completion.
+  private notify(fact: AttentionFact, current = () => !this.closed) {
+    if (!this.host.notify || this.closed) return;
+    const preview =
+      fact.kind === "question_asked" ||
+      (fact.kind === "settled" && fact.status === "succeeded");
+    try {
+      this.host.notify(
+        {
+          ...fact,
+          chatId: this.chat.id,
+          agent: this.chat.agent,
+          title: preview ? chatTitle(this.chat) || null : null,
+        },
+        current
+      );
+    } catch {
+      // Delivery cannot fail a turn or block a pending approval.
+      console.warn("[agent-notifications] Could not deliver notification");
+    }
+  }
   present(home?: Exclude<HomeChat, "grida">) {
     this.presented = true;
     if (home && (home.text.trim() || home.choices.length)) {
@@ -872,6 +928,7 @@ class ChatSession {
       });
       signal.addEventListener("abort", cancel, { once: true });
       this.publish();
+      this.notify({ kind: "approval_required" }, () => this.reviews.has(id));
     });
   }
 
@@ -1071,6 +1128,11 @@ class ChatSession {
       queue: this.chat.queue,
       queueNotice: this.queueNotice,
       chatId,
+      readState: {
+        unread: !!this.chat.unread,
+        revision: this.chat.readRevision ?? 0,
+        replyId: this.chat.readReplyId ?? null,
+      },
       agent,
       draft,
       messages,
@@ -1236,7 +1298,19 @@ class ChatSession {
         if (this.toolRestriction) this.desktop?.restrict(this.toolRestriction);
         break;
       case "question":
+        if (
+          !this.turnId ||
+          this.questions.some((q) => q.id === event.question.id)
+        )
+          return;
         this.questions = [...this.questions, event.question];
+        this.notify(
+          {
+            kind: "question_asked",
+            question: event.question.questions[0]?.question ?? "",
+          },
+          () => this.questions.includes(event.question)
+        );
         break;
       case "questionClosed":
         this.questions = this.questions.filter((q) => q.id !== event.id);
@@ -1251,7 +1325,15 @@ class ChatSession {
           });
         break;
       case "permission":
+        if (
+          !this.turnId ||
+          this.permissions.some((p) => p.id === event.permission.id)
+        )
+          return;
         this.permissions.push(event.permission);
+        this.notify({ kind: "approval_required" }, () =>
+          this.permissions.includes(event.permission)
+        );
         break;
       case "permissionClosed":
         this.permissions = this.permissions.filter((p) => p.id !== event.id);
@@ -1949,6 +2031,8 @@ class ChatSession {
     homeChoices?: Choice[]
   ) {
     let completed = false;
+    let outcome: "completed" | "cancelled" | undefined;
+    let replyId: string | undefined;
     if (text !== undefined) this.completedTurn = undefined;
     const current = () => !this.closed && revision === this.generation;
     const lifetime = new AbortController();
@@ -2014,9 +2098,8 @@ class ChatSession {
       // be inspected after restart. Never repeat it as part of recovery.
       this.suggestions = [];
       chat.outstanding = true;
-      const { updatedAtMs, unread } = chat;
+      const { updatedAtMs } = chat;
       chat.updatedAtMs = Date.now();
-      if (this.visible) chat.unread = false;
       const waiting = chat.queue;
       if (queuedId && waiting) {
         chat.queue = AcpFollowUps.take(waiting, queuedId);
@@ -2032,6 +2115,7 @@ class ChatSession {
         (m) =>
           m.id === (this.models?.resolvedDefaultId ?? this.models?.selected)
       )?.name;
+      replyId = randomUUID();
       chat.messages.push(
         {
           id: userId,
@@ -2046,7 +2130,7 @@ class ChatSession {
           ...(comment?.frame && { frameDigest: frameDigest(comment.frame) }),
         },
         {
-          id: randomUUID(),
+          id: replyId,
           role: "assistant",
           text: "",
           tools: [],
@@ -2057,7 +2141,6 @@ class ChatSession {
         chat.messages.splice(-2);
         chat.peer = previousSession;
         chat.updatedAtMs = updatedAtMs;
-        chat.unread = unread;
         chat.queue = waiting;
         if (!comment && !queuedId) chat.draft = text;
         chat.outstanding = false;
@@ -2072,7 +2155,7 @@ class ChatSession {
         ? this.connection.client.prompt(prompt, userId, comment.frame)
         : this.connection.client.prompt(prompt, userId);
       comment?.receipt.resolve();
-      const outcome = await result;
+      outcome = await result;
       if (this.steering) await this.steering;
       if (!current()) return;
       completed =
@@ -2123,10 +2206,33 @@ class ChatSession {
         this.permissions = [];
         this.questions = [];
         this.preparing = false;
+        // Startup, configuration and cancelled turns stay silent. The
+        // status becomes running only after saving a prompt for dispatch.
+        const settled = this.status === "running" && outcome !== "cancelled";
         this.status = chat.outstanding ? "uncertain" : "idle";
-        if (text !== undefined && !this.visible) chat.unread = true;
+        if (settled && replyId && chat.messages.at(-1)?.id === replyId) {
+          chat.readReplyId = replyId;
+          markUnread(chat);
+        }
         if (text !== undefined && !completed) this.holdQueue();
         if (!this.save()) this.holdQueue();
+        if (settled && this.host.notify) {
+          const tail = completed
+            ? TranscriptActivity.project(chat.messages.at(-1)!).at(-1)
+            : undefined;
+          this.notify({
+            kind: "settled",
+            status: completed
+              ? "succeeded"
+              : chat.outstanding
+                ? "uncertain"
+                : "failed",
+            text:
+              tail?.kind === "message" && tail.message.role === "assistant"
+                ? tail.message.text.trim() || null
+                : null,
+          });
+        }
         if (completed && AcpFollowUps.next(chat.queue)) this.drainQueue();
         else this.publish();
         // A settings change can hold the queue instead of launching another

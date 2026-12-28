@@ -15,6 +15,7 @@ import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from "electron";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AcpIndex, AcpView } from "../../src/acp-contract";
 import type { AcpClient, AcpClientEvent } from "../../src/main/acp-client";
+import type { notifyChat } from "../../src/main/agent-notifications";
 import { AcpProcess } from "../../src/main/acp-process";
 import { BUNDLED_RENDERER_BASE_URL as base } from "../../src/main/bundled-renderer-origin";
 import { startDesktopAgents } from "./desktop-agents";
@@ -22,13 +23,15 @@ import { startDesktopAgents } from "./desktop-agents";
 type Handler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
 type Host = Parameters<typeof startDesktopAgents>[0];
 const ipc = vi.hoisted(() => ({
+  notify: vi.fn<typeof notifyChat>(),
+  focus: vi.fn<() => void>(),
   handlers: new Map<string, Handler>(),
   windows: new Map<WebContents, BrowserWindow>(),
   find: vi.fn<(id: string) => Promise<Workspace | undefined>>(),
   list: vi.fn<() => Promise<Workspace[]>>(),
 }));
 vi.mock("electron", () => ({
-  app: { isPackaged: false, getAppPath: () => process.cwd() },
+  app: { isPackaged: false, getAppPath: () => process.cwd(), focus: ipc.focus },
   ipcMain: {
     handle: (channel: string, handler: Handler) =>
       ipc.handlers.set(channel, handler),
@@ -52,6 +55,7 @@ vi.mock("../../src/main/workspace-file-worker", () => ({
   },
 }));
 vi.mock("../../src/main/agent-notifications", () => ({
+  notifyChat: ipc.notify,
   nativeChatOrigin: () => undefined,
   hasNativeChatWindowHandoff: () => false,
 }));
@@ -107,6 +111,10 @@ function browser(url: string) {
   const win = Object.assign(new EventEmitter(), {
     webContents: sender,
     isDestroyed: () => closed,
+    isFocused: vi.fn<() => boolean>(() => true),
+    isMinimized: () => false,
+    show: vi.fn<() => void>(),
+    focus: vi.fn<() => void>(),
   }) as unknown as BrowserWindow;
   ipc.windows.set(win.webContents, win);
   function endpoint() {
@@ -124,6 +132,7 @@ function browser(url: string) {
   }
   return {
     ...endpoint(),
+    win,
     sent: sender.send,
     navigate(next: string) {
       sender.mainFrame.url = next;
@@ -149,6 +158,8 @@ function browser(url: string) {
 }
 
 function setup() {
+  ipc.notify.mockClear();
+  ipc.focus.mockClear();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   ipc.handlers.clear();
   ipc.windows.clear();
@@ -204,6 +215,69 @@ function setup() {
 describe.skipIf(process.platform === "win32")(
   "Desktop local chat lifetime",
   () => {
+    it("stays silent in view and stages background clicks for the exact local or native owner", async () => {
+      const { host, send } = setup();
+      const first = await send();
+      first.emit({ type: "text", text: "Visible response" });
+      first.finish();
+      await vi.waitFor(async () =>
+        expect((await first.tab.read()).status).toBe("idle")
+      );
+      expect(ipc.notify).not.toHaveBeenCalled();
+      first.tab.close();
+      const second = await send("Another request");
+      host.focusGrida(second.tab.win, "native-chat", () => true);
+      expect((await second.tab.index()).focus).toMatchObject({
+        agent: "grida",
+        id: "native-chat",
+        detached: false,
+      });
+      await second.tab.invoke("handoff", {
+        type: "grida",
+        chatId: second.chatId,
+      });
+      expect((await second.tab.index()).focus).toBeUndefined();
+      second.emit({ type: "text", text: "Background response" });
+      second.finish();
+      await vi.waitFor(() => expect(ipc.notify).toHaveBeenCalledOnce());
+      const [notice, click] = ipc.notify.mock.calls[0];
+      expect(notice).toMatchObject({
+        chatId: second.chatId,
+        kind: "settled",
+        status: "succeeded",
+        text: "Background response",
+      });
+      expect(ipc.focus).not.toHaveBeenCalled();
+      click();
+      await vi.waitFor(async () =>
+        expect((await second.tab.index()).focus).toMatchObject({
+          agent: "codex",
+          id: second.chatId,
+          detached: false,
+        })
+      );
+      await second.tab.invoke("handoff", { type: "open", id: second.chatId });
+      expect((await second.tab.index()).focus).toBeUndefined();
+      expect((await second.tab.read()).messages.at(-1)?.text).toBe(
+        "Background response"
+      );
+      expect(second.prompt).toHaveBeenCalledOnce();
+    });
+
+    it("invalidates notification clicks across sign-out even for a return to the same account", async () => {
+      const { host, send } = setup();
+      const first = await send();
+      first.tab.close();
+      first.emit({ type: "text", text: "While away" });
+      first.finish();
+      await vi.waitFor(() => expect(ipc.notify).toHaveBeenCalledOnce());
+      const click = ipc.notify.mock.calls[0][1];
+      await host.clear();
+      ipc.find.mockClear();
+      click();
+      expect(ipc.find).not.toHaveBeenCalled();
+      expect(ipc.focus).not.toHaveBeenCalled();
+    });
     it("streams to the replacement frame, including work missed while closed, without replay", async () => {
       const { send, open, url } = setup();
       const first = await send();

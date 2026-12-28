@@ -1,5 +1,6 @@
 // GRIDA-SEC-004 — the primary renderer hosts chat in a registered workspace.
 import type { BrowserWindow, WebFrameMain } from "electron";
+import { createHash } from "node:crypto";
 import filmExtension from "../../../extensions/desktop-film/extension.json";
 import {
   VIDEO_HOST_REQUEST,
@@ -10,6 +11,13 @@ import {
 } from "../bridge/video-comment";
 import { BUNDLED_RENDERER_BASE_URL } from "./bundled-renderer-origin";
 type VideoChatScope = Pick<VideoHostState, "workspace" | "error">;
+
+export const PROJECT_TIMELINE = "composition.timeline";
+
+/** Stable across fresh, window-specific viewer grants. */
+export function videoProjectScope(project: string) {
+  return `video/${createHash("sha256").update(project).digest("hex")}`;
+}
 
 export function videoWorkspaceUrl(projectId: string, workspaceId?: string) {
   const url = new URL("/desktop/workspace", BUNDLED_RENDERER_BASE_URL);

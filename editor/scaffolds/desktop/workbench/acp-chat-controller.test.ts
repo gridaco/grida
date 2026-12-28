@@ -29,6 +29,28 @@ function setup() {
   return { controller, chat, dispatch, read, publish, disconnect };
 }
 
+it("sends a passive receipt only for this pane's current unread revision", async () => {
+  const { controller, chat, publish, dispatch, disconnect } = setup();
+  const readState = { unread: true, replyId: "reply", revision: 5 };
+  publish({ ...chat, readState });
+  await controller.acknowledgeReply("second", "reply", 5);
+  await controller.acknowledgeReply("first", "reply", 3);
+  await controller.acknowledgeReply("first", "older", 5);
+  expect(dispatch).not.toHaveBeenCalled();
+  dispatch.mockRejectedValueOnce(new Error("Frame gone"));
+  await controller.acknowledgeReply("first", "reply", 5);
+  expect(controller.read().pending).toBeUndefined();
+  expect(controller.read().error).toBeUndefined();
+  disconnect();
+  await controller.acknowledgeReply("first", "reply", 5);
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "acknowledge",
+    chatId: "first",
+    replyId: "reply",
+    revision: 5,
+  });
+});
+
 it("can start a voice submission but cannot dispatch an empty draft", async () => {
   const { controller, chat, dispatch, publish } = setup();
   publish({ ...chat, draft: "" });

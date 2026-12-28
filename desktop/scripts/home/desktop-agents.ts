@@ -24,10 +24,13 @@ import { WorkspaceMediaRegistry } from "../../src/main/workspace-media-registry"
 import { WorkspaceFileWorkers } from "../../src/main/workspace-file-worker";
 import { projectFileReferences } from "../acp-chat-windows";
 import {
+  attendLocalChat,
   chooseProjectFiles,
   createChatSession,
+  type LocalTarget,
   type ProjectSession,
 } from "../acp-project";
+import { reopenChatWindow } from "./notification-window";
 import { registerProjectChat, type ChatProject } from "../acp-project-ipc";
 import { chatRequest, isHome, localAgent, projectId } from "./chat-request";
 
@@ -43,6 +46,8 @@ type Host = Pick<
   subject: () => string | undefined;
   followUp: () => "queue" | "steer";
   browserTools: () => DesktopBrowserTools | undefined;
+  navigation?: Parameters<typeof reopenChatWindow>[3];
+  projects?: Parameters<typeof reopenChatWindow>[4];
 };
 type Preview = {
   id: string;
@@ -105,6 +110,17 @@ export function startDesktopAgents(host: Host) {
   >();
   const retiring = new Map<string, Promise<boolean>>();
   const removing = new Set<string>();
+  // Clicks survive retirement of an idle chat process. Sign-out and removal
+  // invalidate even a click delivered later for the same account or path.
+  const registrations = new Map<string, object>();
+  const openingChats = new Map<
+    string,
+    {
+      id: string;
+      target: LocalTarget;
+      timer: NodeJS.Timeout;
+    }
+  >();
   let closed = false;
   function retire(file: string) {
     const entry = sessions.get(file);
@@ -215,7 +231,11 @@ export function startDesktopAgents(host: Host) {
     check();
     return { window, view, check };
   }
-  async function folder(id: unknown, view: View, check: () => void) {
+  async function folder(
+    id: unknown,
+    view: Pick<View, "subject">,
+    check: () => void
+  ) {
     if (
       typeof id !== "string" ||
       !/^[a-f0-9]{16}$/.test(id) ||
@@ -237,6 +257,84 @@ export function startDesktopAgents(host: Host) {
       .update(JSON.stringify([view.subject, id, grant.root, grant.identity]))
       .digest("hex");
     return { workspace, grant, resolveGrant, key };
+  }
+
+  function revokeClicks(id?: string) {
+    if (id) registrations.delete(id);
+    else registrations.clear();
+    for (const [file, request] of openingChats) {
+      if (id && request.id !== id) continue;
+      clearTimeout(request.timer);
+      openingChats.delete(file);
+    }
+  }
+
+  function notificationClicks(
+    subject: string,
+    id: string,
+    file: string,
+    key: string,
+    film: Parameters<typeof reopenChatWindow>[1]
+  ) {
+    const registration = registrations.get(id) ?? {};
+    registrations.set(id, registration);
+    const valid = () =>
+      !closed &&
+      host.subject() === subject &&
+      !removing.has(id) &&
+      registrations.get(id) === registration;
+    let latest = 0;
+    async function attend(target: LocalTarget, click: number) {
+      if (!valid()) return;
+      const check = () => {
+        if (!valid() || latest !== click) inactive();
+      };
+      const folderNow = await folder(id, { subject }, check);
+      if (folderNow.key !== key) return;
+      check();
+      const session = sessions.get(file)?.session;
+      if (session && !session.chat.hasChat(target.id, target.agent)) return;
+      app.focus({ steal: true });
+      for (const view of views.values()) {
+        const project = view.project;
+        if (view.file === file && project && current(project)) {
+          attendLocalChat(
+            project,
+            target,
+            () => current(project) && valid() && latest === click
+          );
+          return;
+        }
+      }
+      const pending = openingChats.get(file);
+      if (pending) {
+        pending.target = target;
+        return;
+      }
+      if (!host.navigation) return;
+      const timer = setTimeout(() => openingChats.delete(file), 30_000);
+      const request = { id, target, timer };
+      openingChats.set(file, request);
+      const win = await reopenChatWindow(
+        id,
+        film,
+        valid,
+        host.navigation,
+        host.projects
+      );
+      if (win && valid() && !win.isDestroyed()) {
+        win.show();
+        win.focus();
+      } else if (openingChats.get(file) === request) {
+        clearTimeout(timer);
+        openingChats.delete(file);
+      }
+    }
+    return (target: LocalTarget) => {
+      void attend(target, ++latest).catch(() => {
+        // A notification is never authority to register a missing folder.
+      });
+    };
   }
 
   function ownsPopup(window: BrowserWindow) {
@@ -451,6 +549,18 @@ export function startDesktopAgents(host: Host) {
             authorized: () =>
               !closed && !removing.has(id) && host.subject() === subject,
             availability: { starting: () => false },
+            catalog: host.catalog,
+            attend: notificationClicks(
+              subject,
+              id,
+              file,
+              key,
+              video && {
+                root: grant.root,
+                entry: video.entry,
+                scope: video.scope,
+              }
+            ),
             followUp: host.followUp,
             browserTools: host.browserTools,
           },
@@ -463,6 +573,12 @@ export function startDesktopAgents(host: Host) {
       view.project = project;
       view.file = file;
       project.windows.resume();
+      const click = openingChats.get(file);
+      if (click) {
+        clearTimeout(click.timer);
+        openingChats.delete(file);
+        attendLocalChat(project, click.target, () => current(project));
+      }
       return project;
     };
     view.opening = open().finally(() => {
@@ -511,13 +627,23 @@ export function startDesktopAgents(host: Host) {
     },
   });
   const clear = async () => {
+    revokeClicks();
     for (const window of views.keys()) release(window);
     for (const file of sessions.keys()) retire(file);
     await Promise.all(retiring.values());
   };
   return {
     clear,
+    focusGrida(window: BrowserWindow, id: string, valid: () => boolean) {
+      const project = views.get(window)?.project;
+      if (!project || project.chat.gridaSelected || !current(project)) return;
+      project.windows.attend(
+        { agent: "grida", id },
+        () => current(project) && valid()
+      );
+    },
     async forget(id: string, removal: Promise<void>) {
+      revokeClicks(id);
       removing.add(id);
       try {
         for (const [window, view] of views) {

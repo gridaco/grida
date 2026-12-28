@@ -3,7 +3,7 @@ id: TC-DESKTOP-AGENT-CHAT-041
 title: Keep the owning agent and draft when moving between workspace chats
 module: desktop
 area: agent-chat
-tags: [chat, workspace, history, pop-out, streaming]
+tags: [chat, workspace, history, pop-out, streaming, notifications]
 status: untested
 severity: high
 date: 2026-12-27
@@ -21,6 +21,10 @@ covered_by:
   - desktop/scripts/acp-navigation.test.ts
   - desktop/scripts/home/chat-request.test.ts
   - desktop/scripts/home/desktop-agents.test.ts
+  - desktop/scripts/home/notification-window.test.ts
+  - desktop/scripts/acp-catalog-activity.test.ts
+  - desktop/src/main/agent-notifications.test.ts
+  - desktop/src/main/agent-notifications-policy.test.ts
   - desktop/src/main/acp-desktop-tools.test.ts
   - desktop/src/main/desktop-entry-window.test.ts
   - editor/scaffolds/desktop/workbench/acp-chat-controller.test.ts
@@ -125,3 +129,21 @@ project's chats. A fresh composer has no saved conversation selected.
 6. Repeat with the agents reversed. Quit the app mid-reply and reopen the
    workspace. Check that no prompt is sent automatically. Sign out or forget
    a test workspace and check that its live turns cannot be reattached.
+
+## Background notifications and read state
+
+1. With system notifications enabled, start work in Claude and Codex and
+   switch to Grida. Check the chat list while it stays open. When each reply
+   finishes, expect its own notification with the chat title and final reply.
+   Click one, then the other. Check the conversation, draft and agent each
+   time. Repeat from a pop-out and from a Grida reply while viewing Claude.
+2. Keep a reply off screen or the window blurred. Check the unread indicator
+   until you see the reply in the focused chat. Choose **Mark unread** and
+   dismiss the menu. The marker should stay until you revisit the reply.
+3. Check a question in another chat and an approval while the project is in
+   the background. The question shows its text. The approval shows no tool
+   details. Click to review the request. Stop a turn and check for silence.
+4. Close a project without quitting Grida. Click a notification and check
+   that the original chat opens once. Repeat with a Videos project. Sign out
+   or forget the test project and check that a previous notification cannot
+   restore its chat.

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -25,6 +26,8 @@ import type {
   AcpView,
 } from "@/lib/agent-chat/acp-contract";
 import { AcpChatController } from "./acp-chat-controller";
+import { DisplayedReply, useDisplayedReplyTarget } from "./displayed-reply";
+import { PanelIsPresented } from "./workbench-panel-content";
 import type { AgentComposerDraft } from "../shared/agent-composer-input";
 import { EmptyChatAgent } from "./empty-chat-agent";
 import { AcpComposer } from "./acp-composer";
@@ -198,6 +201,12 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
 
   const transcript = useRef<AcpTranscriptHandle>(null);
   const pane = useRef<HTMLDivElement>(null);
+  const panelPresented = useContext(PanelIsPresented);
+  const replyId = view?.readState?.replyId;
+  const replyTarget = useDisplayedReplyTarget(chatId, replyId);
+  const tracked = replyId
+    ? view?.messages.findLast((message) => message.id === replyId)
+    : undefined;
 
   const empty = !view || (!view.messages.length && status === "idle");
   const retryDefault = usePreferredDraft(
@@ -254,6 +263,19 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
         )
       }
     >
+      {view?.readState && (
+        <DisplayedReply
+          controller={controller}
+          sessionId={chatId}
+          readState={view.readState}
+          pane={pane}
+          message={
+            tracked && !tracked.text.trim() ? "pane" : replyTarget.message
+          }
+          historyLoaded
+          presented={panelPresented}
+        />
+      )}
       {empty ? (
         <EmptyChatAgent
           agent={agent}
@@ -263,6 +285,7 @@ function Chat({ controller, state, current, popOut }: ChatProps) {
         <AcpTranscript
           key={chatId}
           ref={transcript}
+          bindReply={replyTarget.bind}
           pane={pane}
           controller={controller}
           state={state}

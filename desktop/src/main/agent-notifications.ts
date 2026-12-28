@@ -238,6 +238,11 @@ function resolveWorkspaceWindow(
 }
 
 type AgentNotificationNavigation = {
+  focusGrida?: (
+    window: BrowserWindow,
+    sessionId: string,
+    current: () => boolean
+  ) => void;
   can_open: () => boolean;
   admits: (window: BrowserWindow) => boolean;
   register: (window: BrowserWindow) => boolean;
@@ -362,6 +367,21 @@ export function returnNativeChatToMainWindow(
   const url = URL.parse(event.senderFrame?.url ?? "");
   if (!popup || !handoff?.current() || !url || !isNativeChatWindowUrl(url))
     throw new Error("native_chat_window_origin_unavailable");
+  returnPopup(handoff, afterReturn);
+}
+
+/** Use the same draft-preserving return path for a Main-owned click. */
+export function returnNativePopup(
+  origin: BrowserWindow,
+  afterReturn: () => void
+) {
+  const handoff = byOrigin.get(origin);
+  if (!handoff?.current()) return afterReturn();
+  returnPopup(handoff, afterReturn);
+}
+
+function returnPopup(handoff: ChatWindowHandoff, afterReturn?: () => void) {
+  const { popup } = handoff;
   if (handoff.draft?.closing) return;
   handoff.afterReturn = afterReturn;
   if (handoff.draft) {
@@ -738,6 +758,15 @@ export function focusNativeChat(
       () => admitted() && current()
     );
     wakeFocus(target.webContents, workspaceId);
+    if (!intent.side) {
+      const sender = target.webContents;
+      navigation.focusGrida?.(
+        target,
+        intent.sessionId,
+        () =>
+          admitted() && current() && pendingFocus.get(sender)?.intent === intent
+      );
+    }
     return true;
   }
   const window = open_workspace_window({
@@ -748,6 +777,19 @@ export function focusNativeChat(
     ...(intent.profileId && { profile_id: intent.profileId }),
   });
   return navigation.register(window);
+}
+
+/** Both execution paths use the same OS presenter and notification policy.
+ * Only Main can supply an event, resolve the chat and decide visibility. */
+export function notifyChat(
+  event: agent_notifications.Fact,
+  attend: () => void,
+  preview?: NativeChatCompletionPreview,
+  fallbackTitle?: string
+) {
+  if (!Notification.isSupported()) return;
+  const decision = agent_notifications.decide(event, preview, fallbackTitle);
+  if (decision) showNotification(decision, attend);
 }
 
 /** Native attention is already attributed to a verified, current worker. */
@@ -774,12 +816,14 @@ export async function notifyNativeChat(
     preview = await event.readPreview().catch(() => undefined);
     if (!mayNotify()) return;
   }
-  const decision = agent_notifications.decideNative(event, preview);
-  if (decision)
-    showNotification(decision, () => {
+  notifyChat(
+    event,
+    () => {
       if (current())
         attendSession(event, workspaceId, navigation, current, profileId);
-    });
+    },
+    preview
+  );
 }
 
 function shouldNotifyInBackground(

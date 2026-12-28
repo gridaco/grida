@@ -423,6 +423,101 @@ it.each(["reopen", "reselect"])(
   }
 );
 
+it("routes notification clicks once through chat selection, including during initial load", async () => {
+  const { workspace } = projectBridge();
+  preferences("grida");
+  let changed!: () => void;
+  let index: AcpIndex = {
+    grida: true,
+    agent: "codex",
+    chatId: "first",
+    agents: [],
+    chats: [],
+    focus: { token: "initial", agent: "claude", id: "second", detached: false },
+  };
+  const dispatch = vi.fn<AcpBridge["dispatch"]>().mockResolvedValue(undefined);
+  const handoff = vi.fn<(target: AcpHandoff) => Promise<AcpIndex>>(
+    async (target) => {
+      index = {
+        ...index,
+        focus: undefined,
+        grida: target.type === "grida",
+        agent: "claude",
+        chatId: target.type === "open" ? target.id : index.chatId,
+      };
+      return index;
+    }
+  );
+  const bridge: AcpBridge = {
+    window: {
+      role: "workspace",
+      index: async () => index,
+      handoff,
+      onIndexChange(listener) {
+        changed = listener;
+        return () => {};
+      },
+      popOut: async () => {},
+      getWindowState: async () => ({ poppedOut: false, canReturn: false }),
+      onWindowStateChange: () => () => {},
+    },
+    dispatch,
+    pickFiles: async () => [],
+    read: async () => {
+      throw Error("History only");
+    },
+    subscribe: () => () => {},
+  };
+  function Workspace() {
+    const { host, session } = useWorkspaceAgents(
+      {
+        workspace,
+        initialSession: null,
+        sideChatPlacement: { present() {}, withdraw() {} },
+      },
+      bridge
+    );
+    return (
+      host && (
+        <div>
+          {host.index.grida ? "Grida " + session : "Local " + host.index.chatId}
+          {host.detach && " popped out"}
+        </div>
+      )
+    );
+  }
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  root.render(<Workspace />);
+  await expect
+    .element(page.getByText("Local second", { exact: true }))
+    .toBeVisible();
+  expect(handoff).toHaveBeenCalledExactlyOnceWith({
+    type: "open",
+    id: "second",
+  });
+  index = {
+    ...index,
+    focus: { token: "local", agent: "codex", id: "first", detached: false },
+  };
+  changed();
+  await vi.waitFor(() =>
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "open",
+      id: "first",
+    })
+  );
+  changed();
+  index = {
+    ...index,
+    chatId: "first",
+    focus: { token: "native", agent: "grida", id: "saved", detached: true },
+  };
+  changed();
+  await expect.element(page.getByText("Grida saved popped out")).toBeVisible();
+  expect(handoff).toHaveBeenLastCalledWith({ type: "grida", chatId: "first" });
+  expect(dispatch).toHaveBeenCalledOnce();
+});
+
 it("updates local activity in an open Grida pop-out without attaching to the running chat", async () => {
   const { workspace, native } = projectBridge();
   vi.stubGlobal("grida", {

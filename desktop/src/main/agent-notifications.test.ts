@@ -16,6 +16,7 @@ import {
   focusNativeChat,
   nativeChatDraftWindowStatus,
   nativeChatWindowExtension,
+  notifyChat,
   notifyNativeChat,
   openNativeChatWindow,
   readNativeChatWindowState,
@@ -142,6 +143,78 @@ beforeEach(() => {
   vi.clearAllMocks();
   host.windows.mockReturnValue([]);
   host.click = undefined;
+});
+
+it.each(["Claude", "Codex"])(
+  "uses the common preview rules and click action for %s",
+  (title) => {
+    const attend = vi.fn<() => void>();
+    notifyChat(
+      { kind: "settled", status: "succeeded" },
+      attend,
+      { title: "Logo", text: "**Done** [preview](https://example.org)" },
+      title
+    );
+    expect(host.shown).toHaveBeenCalledWith({
+      title: "Logo",
+      body: "Done preview",
+    });
+    expect(attend).not.toHaveBeenCalled();
+    host.click!();
+    expect(attend).toHaveBeenCalledOnce();
+    notifyChat(
+      { title: "Logo", kind: "question_asked", question: "**Which** shape?" },
+      attend,
+      undefined,
+      title
+    );
+    expect(host.shown).toHaveBeenLastCalledWith({
+      title: "Logo",
+      body: "Which shape?",
+    });
+    notifyChat({ kind: "approval_required" }, attend, undefined, title);
+    expect(host.shown).toHaveBeenLastCalledWith({
+      title,
+      body: "Waiting for your approval",
+    });
+    notifyChat(
+      { kind: "settled", status: "failed" },
+      attend,
+      { title: "Private chat", text: "Private error" },
+      title
+    );
+    expect(host.shown).toHaveBeenLastCalledWith({ title, body: "Run failed" });
+    notifyChat(
+      { kind: "settled", status: "uncertain" },
+      attend,
+      undefined,
+      title
+    );
+    expect(host.shown).toHaveBeenLastCalledWith({
+      title,
+      body: "Turn outcome needs review",
+    });
+  }
+);
+
+it("keeps the native model and latest session staged while a local pane returns", () => {
+  const target = workspaceWindow();
+  host.windows.mockReturnValue([target.window]);
+  const focusGrida =
+    vi.fn<NonNullable<Parameters<typeof focusNativeChat>[2]["focusGrida"]>>();
+  const nav = { ...navigation(), focusGrida };
+  const intent = { sessionId: "saved-chat", profileId: "1".repeat(64) };
+  focusNativeChat(workspaceId, { sessionId: "older" }, nav);
+  const older = focusGrida.mock.calls[0][2];
+  expect(older()).toBe(true);
+  focusNativeChat(workspaceId, intent, nav);
+  expect(older()).toBe(false);
+  const [window, id, current] = focusGrida.mock.calls[1];
+  expect(window).toBe(target.window);
+  expect(id).toBe(intent.sessionId);
+  expect(current()).toBe(true);
+  expect(target.take()).toEqual(intent);
+  expect(current()).toBe(false);
 });
 
 it("notifies for replies and manual compaction in another chat of the focused workspace", async () => {

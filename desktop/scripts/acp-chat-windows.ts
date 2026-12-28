@@ -1,10 +1,12 @@
 // GRIDA-SEC-004 — Only the active chat frame can request project file references.
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
+import { randomUUID } from "node:crypto";
 import type {
   AcpAction,
   AcpView,
   AcpIndex,
   AcpHandoff,
+  ChatDestination,
 } from "../src/acp-contract";
 import {
   NATIVE_CHAT_MAX_ATTACHMENTS,
@@ -65,6 +67,10 @@ export class AcpChatWindows {
   private switching = false;
   private suspended = false;
   private history?: string;
+  private pendingFocus?: {
+    target: NonNullable<AcpIndex["focus"]>;
+    current(): boolean;
+  };
   private picker?: Pick<AcpView, "chatId" | "agent">;
 
   constructor(
@@ -141,7 +147,69 @@ export class AcpChatWindows {
     if (!this.chat.index) throw new Error("Chat index unavailable");
     const index = this.chat.index(true);
     if (index.grida) this.history = JSON.stringify(index.chats);
-    return index;
+    const pending = this.pendingFocus;
+    return pending?.current() ? { ...index, focus: pending.target } : index;
+  }
+
+  /** The workspace and its pop-out never both present a local transcript. */
+  viewing(chatId?: string) {
+    if (this.disposed || this.suspended || !available(this.workspace))
+      return false;
+    const owner =
+      this.popup && !this.popup.opening ? this.popup : this.workspace;
+    return (
+      available(owner) &&
+      owner.window.isFocused() &&
+      (!chatId ||
+        (!this.chat.gridaSelected && this.chat.view().chatId === chatId))
+    );
+  }
+
+  gridaActivity() {
+    if (
+      this.disposed ||
+      this.suspended ||
+      this.chat.gridaSelected ||
+      !available(this.workspace)
+    )
+      return;
+    this.workspace.window.webContents.send("acp:index-changed");
+    if (this.popup && available(this.popup))
+      this.popup.window.webContents.send("acp:index-changed");
+  }
+
+  /** Keep the request over initial load and index refresh races. Crossing
+   * agents goes through the renderer's normal unsaved-work handoff. */
+  attend(
+    destination: ChatDestination,
+    current: () => boolean,
+    detached = false
+  ) {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !available(this.workspace) ||
+      !current()
+    )
+      return;
+    if (this.popup && destination.agent !== "grida" && destination.id) {
+      this.focus();
+      if (this.chat.view().chatId !== destination.id)
+        void this.chat
+          .dispatch({ type: "open", id: destination.id })
+          .catch(() => {});
+      return;
+    }
+    if (this.popup) {
+      detached = !this.popup.opening;
+      this.release(this.popup);
+    }
+    this.pendingFocus = {
+      target: { ...destination, token: randomUUID(), detached },
+      current,
+    };
+    this.focus();
+    this.workspace.window.webContents.send("acp:index-changed");
   }
   async handoff(
     event: IpcMainInvokeEvent,
@@ -159,7 +227,10 @@ export class AcpChatWindows {
     this.switching = true;
     this.lookup?.abort();
     try {
-      return await this.chat.handoff(target, admit);
+      const pending = this.pendingFocus;
+      const result = await this.chat.handoff(target, admit);
+      if (this.pendingFocus === pending) this.pendingFocus = undefined;
+      return result;
     } finally {
       this.switching = false;
     }
@@ -201,6 +272,8 @@ export class AcpChatWindows {
     this.requireLocal();
     if (this.popup?.opening) throw new Error("Chat is moving");
     this.check(event, this.popup ?? this.workspace);
+    if (action?.type === "open" || action?.type === "new")
+      this.pendingFocus = undefined;
     return this.chat.dispatch(action);
   }
 
@@ -374,6 +447,7 @@ export class AcpChatWindows {
   /** Keep an already opened popup in place during a same-project reload.
    * In-flight IPC and picker results still belong to the departing frame. */
   suspend() {
+    this.pendingFocus = undefined;
     this.suspended = true;
     this.lookup?.abort();
     this.picker = undefined;
