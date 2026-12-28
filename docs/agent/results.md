@@ -77,12 +77,19 @@ show **Image unavailable**. Restore it at the same path and reopen the chat.
 When an agent links to a project clip or track in a reply, look for a player
 below the link. A project file you mention or attach can also have a player
 beside your message. Select **Play** to start. Drag the timeline to seek, or
-use the speed and volume controls. For video, select **Fullscreen** to expand
-the clip and press Escape to return to chat.
+use the speed and volume controls.
 
-To find the original, right-click the video or the audio track's title and
-choose **Reveal in Finder** on macOS or **Show in File Manager** on Linux.
-These actions work in a popped-out chat too.
+Video controls fade when you stop moving the pointer, even on a paused
+frame. Move the pointer or press Tab to show them. Select **Fullscreen**
+to expand the clip and press Escape to return to chat.
+
+Short audio clips can show a waveform on the seek bar. You can start
+playing or seeking before it appears. Longer tracks and files without a
+preview keep the regular seek bar.
+
+To find the original, right-click anywhere on the player and choose
+**Reveal in Finder** on macOS or **Show in File Manager** on Linux.
+This works in a popped-out chat too.
 
 The player reads the current project file. If a file moves, restore it at
 the original path and reopen the chat. Playback depends on support for the

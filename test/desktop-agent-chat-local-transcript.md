@@ -55,8 +55,13 @@ turn's details are collapsed. Reopening never runs the commands a second time.
 6. In Videos, ask for relative links to a project MP4 and MP3. Keep the
    activity collapsed. Check that neither plays until you press Play. Seek,
    change speed, pause and resume each file. Enter and leave fullscreen for
-   the video. Right-click the video and the track title and reveal each
-   original in the file manager. Repeat after reload, pop-out and return.
+   the video. Leave the pointer over Play or Pause. Check that controls
+   fade on playing and paused frames and return on movement or keyboard
+   focus. A visible MP3 under 60 seconds and 2 MiB should show a waveform
+   when idle. Verify that a longer track stays seekable with its slider.
+   Right-click the player background, a button and the seek bar. Reveal
+   each original in the file manager without changing the playback position.
+   Repeat after reload, pop-out and return.
    Moving a file away and reopening the chat should leave the reply readable
    and show a playback fallback. Web and outside paths must not auto-load.
 

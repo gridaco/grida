@@ -81,7 +81,11 @@ export default function AudioPlayerGallery() {
         </div>
       </div>
       <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-muted-foreground">
-        <span>Drag to seek</span>
+        <span>
+          {view === "compact"
+            ? "Short clips show a waveform when ready"
+            : "Drag to seek"}
+        </span>
         <span>← → · Adjust the selected slider</span>
         <span>Home / End · Jump to either end</span>
       </div>

@@ -968,8 +968,9 @@ it still matches a current workspace registration and admits one read-only
 worker under Seatbelt. The worker validates the directory identity, protected
 roots and descriptor containment. Missing or changed admission ends the
 request before any compatibility proxy. The renderer builds the URL as a pure
-string (no credential crosses into it), and CSP scopes the scheme to
-`img-src`/`media-src` only — it is **not** registered `bypassCSP`. A constant
+string without credentials. The bundled CSP lists the workspace host in
+`img-src`, `media-src` and `connect-src`. The protocol does not enable
+`bypassCSP` or cross-origin page fetches. A constant
 host (`workspace`) carries no data so standard-URL host canonicalization can't
 corrupt the id; both ids live in the path.
 
@@ -2749,7 +2750,8 @@ Today:
 - [Library byte locations](editor/lib/library/storage.ts) and [their tests](editor/lib/library/storage.test.ts) — explicit provider selection and validated first-party image origin used by the CSP's Library `img-src` carve-out. They add no connection or provider authority.
 - [editor/lib/desktop/bridge.ts](editor/lib/desktop/bridge.ts) — typed client of `window.grida` + SSR-safe presence detector (`useDesktopBridge`).
 - [desktop/src/main/host-apps.ts](desktop/src/main/host-apps.ts) — private desktop UX registry for “Open in…” app detection/opening.
-- [Workspace media menu](desktop/src/main/window-context-menu.ts) — Main copies the displayed image at the click position. Revealing an image, video or audio file requires a canonical media URL for the active workspace, optionally with the viewer’s numeric revision. The custom audio player’s track link must also have a supported audio extension. Main rechecks the file through the window’s media protocol before calling the file manager. No renderer-supplied absolute path or new bridge capability.
+- [Workspace media menu](desktop/src/main/window-context-menu.ts) — Main copies the displayed image at the click position. The [isolated player listener](desktop/src/bridge/media-player-menu.ts) handles trusted context clicks on custom controls and card backgrounds in the [workspace](desktop/src/preload.ts) and [chat pop-out](desktop/scripts/acp-chat-preload.ts). It passes the player kind and display URL to its own window, with no page bridge method. Main checks the active workspace frame, supported audio or video extension and canonical media URL, optionally with the viewer’s numeric revision. Revealing a file rechecks it through the window’s media protocol before calling the file manager.
+- [Workspace audio previews](desktop/src/main/window-media.ts) — The [isolated preload](desktop/src/bridge/workspace-audio-preview.ts) accepts the display URL of a mounted audio player with a known duration up to 60 seconds. Main accepts one [preview request](desktop/src/bridge/workspace-media.ts) at a time per window from the current workspace frame. It checks the canonical audio URL and registered media scope, bounds the read to a complete file up to 2 MiB and discards stale results. Decoding stays in the preload. The page receives only 72 normalized peaks or an empty result.
 - [desktop/src/main/workspace-files.ts](desktop/src/main/workspace-files.ts) — move-to-trash for a workspace entry (file or folder); re-validates that `relPath` resolves inside the workspace root, and isn't the root itself, before `shell.trashItem`.
 - [desktop/src/main/terminal-host.ts](desktop/src/main/terminal-host.ts) — human-terminal PTY host: workspace-id-resolved cwd, per-WebContents terminal ownership, per-window PTY cap, kill-on-close; the unsandboxed-by-design surface described under "Human terminal" above.
 - [editor/scaffolds/desktop/workbench/terminal-pane.tsx](editor/scaffolds/desktop/workbench/terminal-pane.tsx) — xterm.js view over the `terminal` bridge namespace; renderer side of the human terminal.

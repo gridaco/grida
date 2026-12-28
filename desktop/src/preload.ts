@@ -17,6 +17,8 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { exposeViewer } from "@nothing-sdk/editor/electron-preload";
 import { composerVoiceBridge } from "./bridge/composer-voice";
 import { workspaceMediaUrl } from "./bridge/workspace-media";
+import { exposeWorkspaceAudioPreview } from "./bridge/workspace-audio-preview";
+import { MediaPlayerMenu } from "./bridge/media-player-menu";
 import { FileReferenceRequest } from "./bridge/file-reference-request";
 import { SelectedImageRequest } from "./bridge/selected-image-request";
 import { AttachmentBatchRequest } from "./bridge/attachment-batch-request";
@@ -2046,6 +2048,8 @@ if (
 ) {
   installDesktopNavigationGuard();
   contextBridge.exposeInMainWorld("grida", bridge);
+  MediaPlayerMenu.install(ipcRenderer);
+  exposeWorkspaceAudioPreview();
   if (videoEditorAvailable) {
     const request = async (action: string, ...args: (string | number)[]) => {
       if (!isVideoProjectsPage(new URL(location.href)))

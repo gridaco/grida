@@ -12,7 +12,7 @@ import type { AcpBridge, ChatNavigation } from "../src/acp-contract";
 import { AcpVideoInput } from "./acp-video-input";
 import { reply_media } from "@/kits/agent-chat/reply-media";
 import { workspaceMediaUrl } from "../src/bridge/workspace-media";
-import { DesktopReplyImages } from "./reply-images";
+import { DesktopReplyMedia } from "./reply-media";
 
 const bridge = (window as Window & { gridaAcpDev?: AcpBridge }).gridaAcpDev;
 const navigation =
@@ -43,14 +43,14 @@ export function renderLocalChatWindow() {
           value={voice ? ComposerVoice.fromTransport(voice) : null}
         >
           <DetachedAgents>
-            <DesktopReplyImages>
+            <DesktopReplyMedia>
               <reply_media.Workspace value={resolveMedia}>
                 <AcpChatPane
                   bridge={bridge}
                   bindController={AcpVideoInput.popup(bridge)}
                 />
               </reply_media.Workspace>
-            </DesktopReplyImages>
+            </DesktopReplyMedia>
           </DetachedAgents>
         </ComposerVoiceHostContext>
       </ChatWindowFrame>

@@ -83,7 +83,9 @@ function Player({
 }: VideoPlayerProps) {
   const root = useRef<HTMLSpanElement>(null);
   const media = useRef<HTMLVideoElement>(null);
-  const idle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined
+  );
   const lastVolume = useRef(1);
   const [duration, setDuration] = useState(0);
   const [time, setTime] = useState(0);
@@ -92,7 +94,7 @@ function Player({
   const [rate, setRate] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
   const [pictureInPicture, setPictureInPicture] = useState(false);
-  const [hide, setHide] = useState(false);
+  const [idle, setIdle] = useState(false);
   const [error, setError] = useState<string>();
 
   useEffect(() => {
@@ -101,7 +103,7 @@ function Player({
     const changed = () => setFullscreen(document.fullscreenElement === player);
     player.addEventListener("fullscreenchange", changed);
     return () => {
-      clearTimeout(idle.current);
+      clearTimeout(idleTimer.current);
       player.removeEventListener("fullscreenchange", changed);
       video.pause();
     };
@@ -111,9 +113,9 @@ function Player({
   }, [active]);
 
   function wake() {
-    setHide(false);
-    clearTimeout(idle.current);
-    idle.current = setTimeout(() => setHide(true), 2200);
+    setIdle(false);
+    clearTimeout(idleTimer.current);
+    idleTimer.current = setTimeout(() => setIdle(true), 2200);
   }
 
   function toggle() {
@@ -220,11 +222,19 @@ function Player({
         "relative isolate block w-full overflow-hidden rounded-lg bg-black text-white",
         className
       )}
-      data-idle={(playing && hide) || undefined}
+      data-media-player="video"
+      data-idle={idle || undefined}
+      data-playing={playing || undefined}
+      onFocus={wake}
       onKeyDown={onKeyDown}
+      onPointerEnter={wake}
       onPointerMove={wake}
       onPointerDown={wake}
-      onPointerLeave={() => setHide(true)}
+      onPointerUp={wake}
+      onPointerLeave={() => {
+        clearTimeout(idleTimer.current);
+        setIdle(true);
+      }}
     >
       <video
         ref={media}
@@ -239,11 +249,12 @@ function Player({
         onDurationChange={({ currentTarget: v }) =>
           setDuration(Number.isFinite(v.duration) ? v.duration : 0)
         }
-        onLoadedMetadata={({ currentTarget: v }) =>
+        onLoadedMetadata={({ currentTarget: v }) => {
           setPictureInPicture(
             !!document.pictureInPictureEnabled && !!v.requestPictureInPicture
-          )
-        }
+          );
+          wake();
+        }}
         onTimeUpdate={({ currentTarget: v }) => setTime(v.currentTime)}
         onRateChange={({ currentTarget: v }) => setRate(v.playbackRate)}
         onVolumeChange={({ currentTarget: v }) => {
@@ -270,7 +281,7 @@ function Player({
           {error}
         </span>
       )}
-      <span className={styles.controls} onPointerEnter={() => setHide(false)}>
+      <span className={styles.controls}>
         <input
           type="range"
           aria-label="Seek"

@@ -45,7 +45,9 @@ messages.map((m, i) => (
   Unavailable files retain their alt text. Each image is a live reference to the
   workspace, so reopening a chat loads the current file.
   Project audio and video links keep their file action and add a player below
-  the paragraph. Explicit media embeds render in place. The same players
+  the paragraph. Explicit media embeds render in place. Desktop provides
+  waveform peaks for eligible project tracks and a native context menu
+  across each project player. Video controls fade on idle. The same players
   handle project file mentions and verified attachment paths. Remote links,
   shell output and ordinary user text don't cause media loads. Retained tool
   videos use the video kit with their existing preview handle and URL lifetime.

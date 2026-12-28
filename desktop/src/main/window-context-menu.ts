@@ -7,10 +7,10 @@ import {
   type BrowserWindow,
   type Session,
 } from "electron";
+import { MediaPlayerMenu } from "../bridge/media-player-menu";
 import { workspaceMediaUrl } from "../bridge/workspace-media";
-import { isBundledRendererUrl } from "./bundled-renderer-origin";
 import { servicesSidecarClient } from "./services-sidecar-client";
-import { parseWorkspaceMediaUrl } from "./workspace-media-protocol";
+import { WindowMedia } from "./window-media";
 
 const revealLabel =
   process.platform === "darwin"
@@ -36,6 +36,26 @@ async function mediaPath(session: Session, id: string, relative: string) {
 
 export function installWindowContextMenu(window: BrowserWindow) {
   const contents = window.webContents;
+  WindowMedia.installAudioPreview(window);
+  // Chromium reports custom controls, artwork and padding as ordinary DOM
+  // elements. The isolated preload locates their player for this click.
+  contents.ipc.on(
+    MediaPlayerMenu.channel,
+    (event, kind: unknown, url: unknown) => {
+      const frame = event.senderFrame;
+      if (
+        event.sender !== contents ||
+        !frame ||
+        frame !== contents.mainFrame ||
+        (kind !== "audio" && kind !== "video") ||
+        typeof url !== "string" ||
+        url.length > 16384
+      )
+        return;
+      const items = mediaItems(window, kind, url);
+      if (items) Menu.buildFromTemplate(items).popup({ window, frame });
+    }
+  );
   contents.on("context-menu", (_event, params) => {
     const { frame, mediaType, srcURL, linkURL } = params;
     if (!frame || frame !== contents.mainFrame || params.isEditable) return;
@@ -46,11 +66,11 @@ export function installWindowContextMenu(window: BrowserWindow) {
       mediaType === "video" ||
       mediaType === "audio"
     ) {
-      items = mediaItems(window, params, mediaType, srcURL);
+      items = mediaItems(window, mediaType, srcURL, params);
     } else if (mediaType === "none") {
       if (!srcURL && linkURL?.startsWith("grida-workspace:")) {
         // On macOS a secondary click can select the track title automatically.
-        items = mediaItems(window, params, "audio", linkURL);
+        items = mediaItems(window, "audio", linkURL);
       }
       if (!items && params.selectionText && params.editFlags.canCopy)
         items = selectionItems(contents);
@@ -79,56 +99,20 @@ function selectionItems(contents: Electron.WebContents) {
 
 function mediaItems(
   window: BrowserWindow,
-  { x, y }: Electron.ContextMenuParams,
   mediaType: "image" | "video" | "audio",
-  srcURL: string
+  srcURL: string,
+  point?: Pick<Electron.ContextMenuParams, "x" | "y">
 ) {
+  const resolved = WindowMedia.resolve(window, mediaType, srcURL);
+  if (!resolved) return;
+  const { current, target } = resolved;
   const contents = window.webContents;
-  const frame = contents.mainFrame;
-  const href = frame.url;
-  const page = URL.parse(href);
-  if (page?.pathname !== "/desktop/workspace" || !isBundledRendererUrl(page))
-    return;
-  const [id, duplicate] = page.searchParams.getAll("id");
-  if (!id || duplicate !== undefined || !/^[a-f0-9]{16}$/.test(id)) return;
-
-  const target = srcURL.startsWith("grida-workspace:")
-    ? parseWorkspaceMediaUrl(srcURL)
-    : null;
-  if (target) {
-    // WorkspaceFileRevision.url adds this cache key when a file changes.
-    // Revalidate the canonical file URL independently of that display revision.
-    const source = srcURL.replace(/\?revision=(?:0|[1-9]\d*)$/, "");
-    if (
-      target.workspaceId !== id ||
-      (mediaType === "audio" &&
-        !/\.(?:mp3|wav|flac|ogg|oga|opus|m4a|aac|aiff?|webm)$/i.test(
-          target.relPath
-        )) ||
-      target.relPath.includes("\\") ||
-      target.relPath
-        .split("/")
-        .some((part) => !part || part === "." || part === "..") ||
-      workspaceMediaUrl(id, target.relPath) !== source
-    )
-      return;
-  } else if (
-    mediaType !== "image" ||
-    !/^(?:https?:|blob:|data:image\/)/i.test(srcURL)
-  )
-    return;
-
-  const current = () =>
-    !window.isDestroyed() &&
-    !contents.isDestroyed() &&
-    contents.mainFrame === frame &&
-    contents.getURL() === href;
   const items: Electron.MenuItemConstructorOptions[] = [];
-  if (mediaType === "image") {
+  if (mediaType === "image" && point) {
     items.push({
       label: "Copy Image",
       click: () => {
-        if (current()) contents.copyImageAt(x, y);
+        if (current()) contents.copyImageAt(point.x, point.y);
       },
     });
   }
@@ -138,7 +122,11 @@ function mediaItems(
       click: async () => {
         if (!current()) return;
         try {
-          const file = await mediaPath(contents.session, id, target.relPath);
+          const file = await mediaPath(
+            contents.session,
+            target.workspaceId,
+            target.relPath
+          );
           if (current()) shell.showItemInFolder(file);
         } catch {
           if (current())

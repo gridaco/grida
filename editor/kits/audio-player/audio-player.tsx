@@ -1,7 +1,10 @@
 "use client";
 
 import {
+  createContext,
+  useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -15,6 +18,11 @@ import { cn } from "@app/ui/lib/utils";
 import { PlaybackSpeed } from "@/components/playback-speed";
 import { AudioPlayback } from "./playback";
 import { AudioWaveform } from "./waveform";
+
+/** A host may resolve custom media URLs to peaks in its own trusted context. */
+export const AudioWaveformLoader = createContext<
+  AudioWaveform.Loader | undefined
+>(undefined);
 
 export type AudioPlayerArtwork = {
   src: string;
@@ -64,6 +72,10 @@ export type AudioPlayerVisualization = NonNullable<
 type WaveformState =
   | { kind: "idle" | "loading" | "failed" }
   | { kind: "ready"; peaks: number[] };
+
+function ignoreContextClick(event: ReactPointerEvent<HTMLSpanElement>) {
+  if (event.button !== 0 || event.ctrlKey) event.preventDefault();
+}
 
 /** Opinionated single-track audio playback for URL and Blob sources. */
 export function AudioPlayer(props: AudioPlayerProps) {
@@ -130,9 +142,21 @@ export function AudioPlayer(props: AudioPlayerProps) {
     };
   }, [source, compact]);
 
+  const previewDuration =
+    compact && active && metadataReady && !error ? duration : 0;
+  const loadWaveform = useContext(AudioWaveformLoader);
   useEffect(() => {
     if (visualization !== "waveform") {
       setWaveform({ kind: "idle" });
+      const card = audioRef.current?.parentElement;
+      if (card && previewDuration)
+        return AudioWaveform.preview(
+          card,
+          source,
+          previewDuration,
+          (peaks) => setWaveform({ kind: "ready", peaks }),
+          loadWaveform
+        );
       return;
     }
 
@@ -152,7 +176,7 @@ export function AudioPlayer(props: AudioPlayerProps) {
         if (!controller.signal.aborted) setWaveform({ kind: "failed" });
       });
     return () => controller.abort();
-  }, [source, visualization]);
+  }, [source, visualization, previewDuration, loadWaveform]);
 
   useEffect(() => {
     if (!active) {
@@ -276,6 +300,7 @@ export function AudioPlayer(props: AudioPlayerProps) {
       )}
     </Button>
   );
+  const preview = compact && waveform.kind === "ready" ? waveform.peaks : null;
   const position = (
     <Slider
       min={0}
@@ -284,10 +309,14 @@ export function AudioPlayer(props: AudioPlayerProps) {
       value={[Math.min(time, duration || 0)]}
       disabled={!metadataReady || Boolean(error)}
       onValueChange={seek}
+      onPointerDown={ignoreContextClick}
       aria-label="Track position"
+      data-waveform={preview ? true : undefined}
       className={cn(
-        "[&_[data-slot=slider-thumb]]:size-3",
-        compact && "h-4 min-w-0"
+        preview
+          ? "[&_[data-slot=slider-track]]:invisible [&_[data-slot=slider-thumb]]:h-5 [&_[data-slot=slider-thumb]]:w-0.5 [&_[data-slot=slider-thumb]]:bg-primary"
+          : "[&_[data-slot=slider-thumb]]:size-3",
+        compact && "h-6 min-w-0 cursor-pointer"
       )}
     />
   );
@@ -329,6 +358,7 @@ export function AudioPlayer(props: AudioPlayerProps) {
         value={[muted ? 0 : volume]}
         disabled={!metadataReady || Boolean(error)}
         onValueChange={changeVolume}
+        onPointerDown={ignoreContextClick}
         aria-label="Volume"
         className={cn(
           "[&_[data-slot=slider-thumb]]:size-3",
@@ -359,6 +389,7 @@ export function AudioPlayer(props: AudioPlayerProps) {
     return (
       <span
         data-testid="kit-audio-player"
+        data-media-player="audio"
         role="group"
         aria-label={title}
         className={cn(
@@ -408,7 +439,17 @@ export function AudioPlayer(props: AudioPlayerProps) {
               className="flex items-center gap-3"
               aria-busy={!metadataReady}
             >
-              {position}
+              <span className="relative min-w-0 flex-1">
+                {preview && (
+                  <WaveformBars
+                    peaks={preview}
+                    currentTime={time}
+                    duration={duration}
+                    compact
+                  />
+                )}
+                {position}
+              </span>
               {timing}
             </span>
           )}
@@ -421,6 +462,7 @@ export function AudioPlayer(props: AudioPlayerProps) {
   return (
     <div
       data-testid="kit-audio-player"
+      data-media-player="audio"
       className={cn(
         "@container/audio w-full rounded-2xl border bg-card p-5 shadow-sm sm:p-6",
         className
@@ -531,16 +573,6 @@ function WaveformScrubber({
   loading: boolean;
   onSeek: (time: number) => void;
 }) {
-  const values =
-    peaks.length > 0
-      ? peaks
-      : Array<number>(AudioWaveform.DEFAULT_BAR_COUNT).fill(0);
-  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
-  const step = 4;
-  const barWidth = 2.5;
-  const width = values.length * step - (step - barWidth);
-  const height = 80;
-
   const seekFromPointer = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (disabled) return;
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -552,7 +584,7 @@ function WaveformScrubber({
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (disabled) return;
+    if (disabled || event.button !== 0 || event.ctrlKey) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     seekFromPointer(event);
   };
@@ -615,43 +647,78 @@ function WaveformScrubber({
       onPointerMove={onPointerMove}
       onKeyDown={onKeyDown}
     >
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        preserveAspectRatio="none"
-        className="size-full"
-        aria-hidden
-      >
-        {values.map((value, index) => {
-          const barHeight = Math.max(5, Math.sqrt(value) * 64);
-          const played =
-            progress > 0 && (index + 0.5) / values.length <= progress;
-          return (
-            <rect
-              key={index}
-              x={index * step}
-              y={(height - barHeight) / 2}
-              width={barWidth}
-              height={barHeight}
-              rx={barWidth / 2}
-              fill="currentColor"
-              opacity={played ? 0.95 : loading ? 0.12 : 0.24}
-            />
-          );
-        })}
-        {progress > 0 && (
-          <line
-            x1={progress * width}
-            x2={progress * width}
-            y1={4}
-            y2={height - 4}
-            stroke="currentColor"
-            strokeWidth={1.5}
-            vectorEffect="non-scaling-stroke"
-            opacity={0.85}
-          />
-        )}
-      </svg>
+      <WaveformBars
+        peaks={peaks}
+        currentTime={currentTime}
+        duration={duration}
+        loading={loading}
+      />
     </div>
+  );
+}
+
+function WaveformBars({
+  peaks,
+  currentTime,
+  duration,
+  loading,
+  compact,
+}: {
+  peaks: readonly number[];
+  currentTime: number;
+  duration: number;
+  loading?: boolean;
+  compact?: boolean;
+}) {
+  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+  const step = 4;
+  const barWidth = 2.5;
+  const count = peaks.length || AudioWaveform.DEFAULT_BAR_COUNT;
+  const width = count * step - (step - barWidth);
+  const height = 80;
+  // Keep a long thread of clips cheap to lay out. Only the played portion
+  // of this path changes as the position advances.
+  const bars = useMemo(
+    () =>
+      Array.from({ length: count }, (_, index) => {
+        const bar = Math.max(5, Math.sqrt(peaks[index] ?? 0) * 64) - barWidth;
+        return `M${index * step + barWidth / 2} ${((height - bar) / 2).toFixed(1)}v${bar.toFixed(1)}`;
+      }).join(""),
+    [count, peaks]
+  );
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="none"
+      className={cn(
+        "pointer-events-none size-full",
+        compact && "absolute inset-0"
+      )}
+      aria-hidden
+      stroke="currentColor"
+      strokeWidth={barWidth}
+      strokeLinecap="round"
+    >
+      <path d={bars} opacity={loading ? 0.12 : 0.28} />
+      {progress > 0 && (
+        <path
+          d={bars}
+          style={{ clipPath: `inset(0 ${(1 - progress) * 100}% 0 0)` }}
+        />
+      )}
+      {!compact && progress > 0 && (
+        <line
+          x1={progress * width}
+          x2={progress * width}
+          y1={4}
+          y2={height - 4}
+          stroke="currentColor"
+          strokeWidth={1.5}
+          vectorEffect="non-scaling-stroke"
+          opacity={0.85}
+        />
+      )}
+    </svg>
   );
 }
 

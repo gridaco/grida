@@ -2,7 +2,12 @@ import type { BrowserWindow } from "electron";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
-import { workspaceMediaUrl } from "../bridge/workspace-media";
+import { MediaPlayerMenu } from "../bridge/media-player-menu";
+import {
+  AUDIO_PREVIEW_CHANNEL,
+  workspaceMediaUrl,
+} from "../bridge/workspace-media";
+import { AudioWaveform } from "../../../editor/kits/audio-player/waveform";
 import { BUNDLED_RENDERER_BASE_URL } from "./bundled-renderer-origin";
 import { installWindowContextMenu } from "./window-context-menu";
 
@@ -32,11 +37,17 @@ const srcURL = workspaceMediaUrl(id, relative);
 
 function preview() {
   const mainFrame = { url: page };
+  type Request = (
+    event: unknown,
+    ...args: unknown[]
+  ) => Promise<ArrayBuffer | null>;
+  const handle = vi.fn<(channel: string, request: Request) => void>();
   const copyImageAt = vi.fn<(x: number, y: number) => void>();
   const fetch = vi.fn<typeof globalThis.fetch>(
     async () => new Response("G", { status: 206 })
   );
   const webContents = Object.assign(new EventEmitter(), {
+    ipc: Object.assign(new EventEmitter(), { handle }),
     mainFrame,
     copyImageAt,
     session: { fetch },
@@ -63,7 +74,25 @@ function preview() {
     );
     return native.popup.mock.lastCall?.[0] ?? [];
   }
-  return { open, mainFrame, copyImageAt, fetch };
+  function openPlayer(kind: unknown, url: unknown, overrides = {}) {
+    webContents.ipc.emit(
+      MediaPlayerMenu.channel,
+      { sender: webContents, senderFrame: mainFrame, ...overrides },
+      kind,
+      url
+    );
+  }
+  function audio(url: unknown, overrides = {}, ...extra: unknown[]) {
+    const request = handle.mock.calls.find(
+      ([name]) => name === AUDIO_PREVIEW_CHANNEL
+    )![1];
+    return request(
+      { sender: webContents, senderFrame: mainFrame, ...overrides },
+      url,
+      ...extra
+    );
+  }
+  return { open, openPlayer, audio, mainFrame, copyImageAt, fetch };
 }
 
 beforeEach(() => {
@@ -99,6 +128,123 @@ it("offers only copy for non-file previews", () => {
   ]) {
     expect(open({ srcURL }).map((item) => item.label)).toEqual(["Copy Image"]);
   }
+});
+
+it("reads one complete, bounded track for the current player preload", async () => {
+  const { audio, fetch, mainFrame } = preview();
+  const track = workspaceMediaUrl(id, "Track #1.wav");
+  const response = () =>
+    new Response("wav", {
+      status: 206,
+      headers: { "content-length": "3", "content-range": "bytes 0-2/3" },
+    });
+  fetch.mockImplementation(async () => response());
+  await expect(audio(track + "?revision=3")).resolves.toEqual(
+    new TextEncoder().encode("wav").buffer
+  );
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    track,
+    expect.objectContaining({
+      headers: { Range: "bytes=0-" + AudioWaveform.PREVIEW_BYTES },
+      cache: "no-store",
+      redirect: "error",
+      credentials: "omit",
+    })
+  );
+
+  mainFrame.url += "&chat-window=1";
+  const waiting = Promise.withResolvers<Response>();
+  fetch.mockReturnValueOnce(waiting.promise);
+  const pending = audio(track);
+  await expect(audio(track)).resolves.toBeNull();
+  mainFrame.url = page;
+  waiting.resolve(response());
+  await expect(pending).resolves.toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  fetch.mockResolvedValueOnce(
+    new Response("wav", { headers: { "content-length": "3" } })
+  );
+  await expect(audio(track)).resolves.toBeInstanceOf(ArrayBuffer);
+});
+
+it("rejects foreign or malformed preview requests before reading", async () => {
+  const { audio, fetch, mainFrame } = preview();
+  const track = workspaceMediaUrl(id, "track.wav");
+  for (const url of [
+    "https://example.org/audio.wav",
+    "file:///outside.wav",
+    workspaceMediaUrl("aaaaaaaaaaaaaaaa", "track.wav"),
+    workspaceMediaUrl(id, "notes.txt"),
+    workspaceMediaUrl(id, "../track.wav"),
+    track + "?other=1",
+    {},
+  ])
+    await expect(audio(url)).resolves.toBeNull();
+  await expect(
+    audio(track, { senderFrame: { url: page } })
+  ).resolves.toBeNull();
+  await expect(audio(track, {}, 100)).resolves.toBeNull();
+  mainFrame.url = page.replace("/desktop/workspace", "/desktop/welcome");
+  await expect(audio(track)).resolves.toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("discards incomplete, oversized and inconsistent audio responses", async () => {
+  const { audio, fetch } = preview();
+  for (const [status, length, range] of [
+    [206, "3", "bytes 0-2/4"],
+    [206, "3", null],
+    [200, null, null],
+    [200, "2", null],
+    [200, "4", null],
+    [200, String(AudioWaveform.PREVIEW_BYTES + 1), null],
+    [404, "3", null],
+  ] as const) {
+    fetch.mockResolvedValueOnce(
+      new Response("wav", {
+        status,
+        headers: {
+          ...(length && { "content-length": length }),
+          ...(range && { "content-range": range }),
+        },
+      })
+    );
+    await expect(audio(workspaceMediaUrl(id, "track.wav"))).resolves.toBeNull();
+  }
+});
+
+it("rechecks media behind player controls in the workspace and detached chat", async () => {
+  const { openPlayer, mainFrame, fetch } = preview();
+  const song = "exports/Track #1.wav";
+  const clip = "exports/Clip.webm";
+  const audio = workspaceMediaUrl(id, song);
+  const video = workspaceMediaUrl(id, clip);
+  openPlayer("audio", audio, { senderFrame: { url: page } });
+  openPlayer("audio", audio, { sender: {} });
+  openPlayer("audio", workspaceMediaUrl("aaaaaaaaaaaaaaaa", song));
+  openPlayer("audio", workspaceMediaUrl(id, "notes.txt"));
+  openPlayer("video", audio);
+  openPlayer("image", srcURL);
+  openPlayer("video", video + "?other=1");
+  openPlayer("video", "file:///outside.mp4");
+  openPlayer("video", {});
+  mainFrame.url = page.replace("/desktop/workspace", "/desktop/welcome");
+  openPlayer("audio", audio);
+  expect(native.popup).not.toHaveBeenCalled();
+
+  mainFrame.url = page;
+  openPlayer("audio", audio + "?revision=1");
+  expect(native.popup.mock.lastCall?.[0]).toHaveLength(1);
+  expect(fetch).not.toHaveBeenCalled();
+  await native.popup.mock.lastCall![0][0].click();
+  expect(native.reveal).toHaveBeenCalledExactlyOnceWith(
+    path.join("/project", song)
+  );
+  mainFrame.url += "&chat-window=1";
+  openPlayer("video", video);
+  expect(native.popup).toHaveBeenCalledTimes(2);
+  await native.popup.mock.lastCall![0][0].click();
+  expect(native.reveal).toHaveBeenLastCalledWith(path.join("/project", clip));
 });
 
 it("reveals only the current workspace video from a detached chat", async () => {

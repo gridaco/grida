@@ -46,6 +46,7 @@ vi.mock("electron", () => ({
   BrowserWindow: class {
     webContents = {
       mainFrame: {},
+      ipc: { on: vi.fn<() => void>(), handle: vi.fn<() => void>() },
       handlers: new Map<string, (...args: unknown[]) => void>(),
       on: vi.fn<(event: string, handler: (...args: unknown[]) => void) => void>(
         (event, handler) => {

@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { AudioWaveformLoader } from "@/kits/audio-player";
+import type { AudioWaveform } from "@/kits/audio-player/waveform";
 import { ReplyImageSourceProvider } from "@/kits/agent-chat/reply-media";
 import { DesktopImagePolicy } from "@/lib/desktop/image-policy";
 
@@ -10,10 +12,15 @@ const sources = DesktopImagePolicy.sources([
     : []),
 ]);
 
-export function DesktopReplyImages({ children }: { children: ReactNode }) {
+export function DesktopReplyMedia({ children }: { children: ReactNode }) {
+  const { gridaAudioWaveform } = window as Window & {
+    gridaAudioWaveform?: AudioWaveform.Loader;
+  };
   return (
     <ReplyImageSourceProvider sources={sources}>
-      {children}
+      <AudioWaveformLoader value={gridaAudioWaveform}>
+        {children}
+      </AudioWaveformLoader>
     </ReplyImageSourceProvider>
   );
 }

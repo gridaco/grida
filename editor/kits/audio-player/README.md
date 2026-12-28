@@ -7,10 +7,18 @@ layouts share the same controls. It has no model, storage, route, or desktop
 dependency.
 
 Use `visualization="compact"` in paragraphs, narrow panes and chat replies.
-It uses a seek slider, requests media metadata and skips waveform decoding.
+The seek slider works as soon as the browser reads the metadata. Visible
+clips up to 60 seconds and 2 MiB can show a waveform on the same slider.
+The player schedules one preview at a time during idle periods, samples
+at 8 kHz and keeps only the peak envelope. Larger files, unknown sizes and
+decode failures keep the ordinary seek bar. Browser previews support same-origin
+HTTP, blob and data URLs with a known content length. For a custom media
+scheme, wrap the player or its container in
+`<AudioWaveformLoader value={loadWaveform}>`. The host validates the URL,
+checks file access and size, and returns normalized peaks only.
+
 The controls and title are siblings, so the player can sit next to a link.
-When a host needs the title to carry a file URL for a native context menu,
-pass a trusted `titleHref` and optionally `onTitleClick` to open the file.
+Pass a trusted `titleHref` and optionally `onTitleClick` to open the file.
 The player suppresses browser navigation and dragging on that title.
 Try the three layouts at viewer and sidebar widths in
 [the gallery](/ui/components/audio-player).

@@ -13,7 +13,7 @@ import {
 import { FilmChatContext } from "@/lib/desktop/film-chat-context";
 import { VideoCommentChat } from "./video-comment-chat";
 import { VideoCommentWindow } from "./video-comment-window";
-import { DesktopReplyImages } from "./reply-images";
+import { DesktopReplyMedia } from "./reply-media";
 
 const appliedLaunchKey = "grida.nativeChatWindow.appliedLaunch";
 
@@ -65,7 +65,7 @@ export default function NativeChatWindow({
   }, [workspace.name]);
 
   return (
-    <DesktopReplyImages>
+    <DesktopReplyMedia>
       <ChatWindowFrame testId="native-chat-window">
         <NativeChatWindowTitle workspace={workspace.name} />
         <AgentPane
@@ -87,6 +87,6 @@ export default function NativeChatWindow({
           className="h-[40%] shrink-0 border-t"
         />
       </ChatWindowFrame>
-    </DesktopReplyImages>
+    </DesktopReplyMedia>
   );
 }

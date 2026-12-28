@@ -38,10 +38,16 @@
 .controls > * {
   pointer-events: auto;
 }
-.player[data-idle]:not(:has(:focus-visible)) .controls:not(:hover) {
+/* Resting the pointer on Play must not pin the overlay. Keep the controls
+   reachable by keyboard, with the mouse held down, or in the speed menu. */
+.player[data-idle]
+  .controls:not(:has(:is(:focus-visible, :active, select:open))) {
   opacity: 0;
+  & > * {
+    pointer-events: none;
+  }
 }
-.player[data-idle] .frame {
+.player[data-idle][data-playing] .frame {
   cursor: none;
 }
 .action {

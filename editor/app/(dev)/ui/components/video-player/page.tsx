@@ -77,6 +77,7 @@ export default function VideoPlayerGallery() {
       </div>
       <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-muted-foreground">
         {[
+          "Move the pointer to show controls",
           "Space · Play or pause",
           "← → · Seek 5s",
           "↑ ↓ · Volume",
