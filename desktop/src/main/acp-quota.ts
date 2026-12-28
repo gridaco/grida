@@ -1,4 +1,4 @@
-import type { QuotaStatusResponse } from "@agentclientprotocol/sdk/unstable";
+import type { QuotaStatusResponse } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { AccountQuota } from "../acp-contract";
 
 /** The renderer only needs labels and measurements. Account metadata,

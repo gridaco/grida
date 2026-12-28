@@ -18,6 +18,7 @@ import type { AcpAction, AcpView } from "../acp-contract";
 import {
   ClientError,
   LoginRequired,
+  RewindUnconfirmed,
   type AcpClient,
   type AcpClientEvent,
 } from "./acp-client";
@@ -78,6 +79,7 @@ function agent(pendingQuota?: Promise<void>, supportsImages = true) {
     }),
     canFork: true,
     fork: vi.fn<AcpClient["fork"]>().mockResolvedValue("branch"),
+    rewind: vi.fn<AcpClient["rewind"]>().mockResolvedValue(undefined),
     start: vi.fn<AcpClient["start"]>(async (_cwd, resume) => {
       models(resume ? "b" : "a");
       return resume ?? "session";
@@ -2642,7 +2644,17 @@ describe("local chat branches and transcript", () => {
       type: "forkPoints",
       points: [{ before: messageId, cursorId: "opaque" }],
     });
-    return { ...f, peer, chatId, messages, messageId };
+    peer.emit({
+      type: "rewindPoints",
+      points: [{ before: messageId, cursorId: "revise-second" }],
+    });
+    const edit = {
+      type: "revise",
+      chatId,
+      messageId,
+      text: "replacement",
+    } as const;
+    return { ...f, peer, chatId, messages, messageId, edit };
   }
 
   it("restores a full fork separately from its original and consumes only the slash command", async () => {
@@ -2695,64 +2707,78 @@ describe("local chat branches and transcript", () => {
     expect(w.view()).toMatchObject({ draft: "my original draft", messages });
   });
 
-  it("sends an edited first prompt to a fresh session without replaying history", async () => {
-    const { w, peer, chatId, messages, host } = await source();
-    const child = agent();
-    child.start.mockResolvedValueOnce("new-session");
-    await w.dispatch({
-      type: "fork",
-      chatId,
-      messageId: messages[0].id,
-      text: "new start",
+  it("never substitutes a new session for a missing first-message cursor", async () => {
+    const { w, peer, chatId, messages, edit, launch } = await source();
+    const first = { ...edit, messageId: messages[0].id };
+    await expect(w.dispatch(first)).rejects.toThrow("Cannot edit");
+    expect(peer.rewind).not.toHaveBeenCalled();
+    peer.emit({
+      type: "rewindPoints",
+      points: [{ before: first.messageId, cursorId: "first" }],
     });
+    await w.dispatch(first);
     await setImmediate();
+    expect(peer.rewind).toHaveBeenCalledExactlyOnceWith("first");
     expect(peer.fork).not.toHaveBeenCalled();
-    expect(child.start).toHaveBeenCalledExactlyOnceWith(
-      host.root,
-      undefined,
-      []
-    );
-    expect(child.prompt).toHaveBeenCalledExactlyOnceWith(
-      "new start",
-      expect.any(String)
-    );
-    expect(w.view().parentChatId).toBe(chatId);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(w.view().chatId).toBe(chatId);
+    expect(w.view().messages.map((m) => m.text)).toEqual(["replacement", ""]);
   });
 
-  it("submits an inline revision only to its new agent session and keeps the original draft", async () => {
-    const { w, peer, chatId, messages, messageId, host } = await source();
-    const child = agent();
+  it("replaces an earlier turn and its suffix on the same peer, retaining the prefix and composer draft", async () => {
+    const { w, peer, chatId, messages, host, edit, open } = await source();
+    await send(w, "third");
+    const stale = displayed(w);
+    const previous = host.onLifecycle.mock.calls.at(-1)![1];
     await draft(w, "draft");
-    await w.dispatch({ type: "fork", chatId, messageId, text: "replacement" });
-    await setImmediate();
-    expect(peer.fork).toHaveBeenCalledExactlyOnceWith("opaque");
-    expect(child.start).toHaveBeenCalledExactlyOnceWith(host.root, "branch", [
-      { id: messages[0].id, text: "first" },
-    ]);
-    expect(child.prompt).toHaveBeenCalledExactlyOnceWith(
+    const response = peer.pending();
+    await w.dispatch(edit);
+    expect(previous()).toBe(false);
+    expect(peer.rewind).toHaveBeenCalledExactlyOnceWith("revise-second");
+    expect(peer.start).toHaveBeenCalledOnce();
+    expect(peer.fork).not.toHaveBeenCalled();
+    expect(peer.prompt).toHaveBeenCalledTimes(4);
+    expect(peer.prompt).toHaveBeenLastCalledWith(
       "replacement",
-      expect.any(String)
+      w.view().turnId
     );
-    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    expect(w.view()).toMatchObject({
+      chatId,
+      draft: "draft",
+      status: "running",
+      readState: { unread: false, replyId: null },
+    });
+    expect(w.view().messages.slice(0, 2)).toEqual(messages.slice(0, 2));
+    expect(w.view().messages[2].id).not.toBe(edit.messageId);
+    peer.emit({ type: "text", text: "updated" });
+    response.resolve("completed");
+    await setImmediate();
+    await w.dispatch(stale);
+    expect(w.view().readState?.unread).toBe(true);
+    expect(w.view().chats).toHaveLength(1);
     expect(w.view().messages.map((m) => m.text)).toEqual([
       "first",
       "",
       "replacement",
-      "",
+      "updated",
     ]);
-    await w.dispatch({ type: "open", id: chatId });
-    expect(w.view()).toMatchObject({ draft: "draft", messages });
+    await expect(w.dispatch(edit)).rejects.toThrow("Cannot edit");
+    await w.close();
+    expect(open().view()).toMatchObject({
+      chatId,
+      draft: "draft",
+      messages: w.view().messages,
+    });
   });
 
   it("leaves the original active if a window reload beats branch confirmation", async () => {
-    const { w, peer, chatId, messages, messageId, launch } = await source();
+    const { w, peer, chatId, messages, launch } = await source();
     const result = Promise.withResolvers<string>();
     peer.fork.mockReturnValueOnce(result.promise);
     const pending = w.dispatch({
       type: "fork",
       chatId,
-      messageId,
-      text: "replacement",
+      messageId: messages[1].id,
     });
     await setImmediate();
     expect(peer.fork).toHaveBeenCalledOnce();
@@ -2767,7 +2793,7 @@ describe("local chat branches and transcript", () => {
   });
 
   it("never substitutes a full fork for a lost point after reopening", async () => {
-    const { w, open, chatId, messageId } = await source();
+    const { w, open, chatId, messageId, messages } = await source();
     await w.close();
     const restored = open();
     const resumed = agent();
@@ -2775,8 +2801,7 @@ describe("local chat branches and transcript", () => {
     await restored.dispatch({
       type: "fork",
       chatId,
-      messageId,
-      text: "replacement",
+      messageId: messages[1].id,
     });
     expect(resumed.fork).not.toHaveBeenCalled();
     expect(resumed.prompt).not.toHaveBeenCalled();
@@ -2788,8 +2813,161 @@ describe("local chat branches and transcript", () => {
     });
   });
 
+  it("rechecks cached edit points on resume and never treats a fork cursor as editable", async () => {
+    const { w, open, edit, messages, messageId } = await source();
+    await w.close();
+    const restored = open();
+    const resumed = agent();
+    resumed.start.mockImplementationOnce(async () => {
+      resumed.emit({
+        type: "forkPoints",
+        points: [{ before: messageId, cursorId: "new-fork" }],
+      });
+      return "session";
+    });
+    expect(restored.view().reviseBefore).toEqual([messageId]);
+    await restored.dispatch(edit);
+    expect(resumed.rewind).not.toHaveBeenCalled();
+    expect(resumed.fork).not.toHaveBeenCalled();
+    expect(resumed.prompt).not.toHaveBeenCalled();
+    expect(restored.view()).toMatchObject({
+      messages,
+      reviseBefore: [],
+      status: "idle",
+      error: expect.stringMatching(/no longer/),
+    });
+  });
+
+  it.each(["present", "prepare", "send"])(
+    "learns fresh edit points on %s for a chat saved without them",
+    async (action) => {
+      const { w, open, edit, messageId, host } = await source();
+      await w.close();
+      const saved = JSON.parse(readFileSync(host.file, "utf8"));
+      delete saved.chats[0].reviseBefore;
+      writeFileSync(host.file, JSON.stringify(saved));
+      const restored = open();
+      const resumed = agent();
+      resumed.start.mockImplementationOnce(async () => {
+        resumed.emit({
+          type: "rewindPoints",
+          points: [{ before: messageId, cursorId: "live-only" }],
+        });
+        return "session";
+      });
+      expect(restored.view().reviseBefore).toBeUndefined();
+      if (action === "present") restored.present();
+      else if (action === "prepare")
+        await restored.dispatch({ type: "prepare", chatId: edit.chatId });
+      else await send(restored, "another turn");
+      await setImmediate();
+      expect(restored.view().reviseBefore).toEqual([messageId]);
+      await restored.dispatch(edit);
+      expect(resumed.rewind).toHaveBeenCalledExactlyOnceWith("live-only");
+      expect(resumed.prompt).toHaveBeenLastCalledWith(
+        edit.text,
+        expect.any(String)
+      );
+      expect(resumed.fork).not.toHaveBeenCalled();
+    }
+  );
+
+  it("can retry a refused edit, and the original session owns the replacement through a reload", async () => {
+    const { w, peer, chatId, messages, edit } = await source();
+    peer.rewind.mockRejectedValueOnce(new ClientError("This point is busy."));
+    await w.dispatch(edit);
+    expect(w.view()).toMatchObject({
+      messages,
+      status: "idle",
+      error: "This point is busy.",
+    });
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    const cut = Promise.withResolvers<void>();
+    peer.rewind.mockReturnValueOnce(cut.promise);
+    const pending = w.dispatch(edit);
+    await setImmediate();
+    await expect(w.dispatch(edit)).rejects.toThrow("Agent busy");
+    await expect(w.dispatch({ type: "stop", chatId })).rejects.toThrow(
+      "Wait for the edit"
+    );
+    w.detachView();
+    w.attachView();
+    expect(w.present().messages).toEqual(messages);
+    cut.resolve();
+    await pending;
+    expect(peer.prompt).toHaveBeenCalledTimes(3);
+    expect(w.view().chatId).toBe(chatId);
+    expect(w.view().messages[2].text).toBe(edit.text);
+    expect(peer.fork).not.toHaveBeenCalled();
+  });
+
+  it("retains both texts without retrying a cut whose outcome was lost, including on restart", async () => {
+    const { w, peer, open, chatId, messages, edit, host } = await source();
+    await draft(w, "unsent");
+    const cut = Promise.withResolvers<void>();
+    peer.rewind.mockReturnValueOnce(cut.promise);
+    const pending = w.dispatch(edit);
+    await setImmediate();
+    const interrupted = host.file + ".interrupted";
+    copyFileSync(host.file, interrupted);
+    cut.reject(new RewindUnconfirmed("Connection lost."));
+    await pending;
+    for (const owner of [w, open(interrupted), open()]) {
+      expect(owner.view()).toMatchObject({
+        chatId,
+        status: "uncertain",
+        draft: "unsent",
+        messages,
+        outgoing: [{ text: edit.text, status: "failed" }],
+        error: expect.stringMatching(/replacement wasn’t sent/),
+      });
+      await expect(owner.dispatch(edit)).rejects.toThrow("Cannot edit");
+    }
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    expect(peer.rewind).toHaveBeenCalledOnce();
+  });
+
+  it("holds a disconnected edit before the request rejects and ignores the late refusal", async () => {
+    const { w, peer, edit, messages, open } = await source();
+    const cut = Promise.withResolvers<void>();
+    peer.rewind.mockReturnValueOnce(cut.promise);
+    const pending = w.dispatch(edit);
+    await setImmediate();
+    peer.emit({ type: "disconnected", message: "Timed out." });
+    expect(w.view().status).toBe("uncertain");
+    cut.reject(new ClientError("Timed out."));
+    await pending;
+    expect(w.hasLiveWork).toBe(false);
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    expect(peer.close).toHaveBeenCalledOnce();
+    await w.close();
+    expect(open().view()).toMatchObject({
+      status: "uncertain",
+      messages,
+      outgoing: [{ text: edit.text, status: "failed" }],
+    });
+  });
+
+  it("keeps a confirmed cut and the unsent replacement when storage fails between steps", async () => {
+    const { w, peer, host, messages, edit } = await source();
+    await draft(w, "unsent");
+    peer.rewind.mockImplementationOnce(async () => {
+      renameSync(host.file, host.file + ".backup");
+      mkdirSync(host.file);
+    });
+    await w.dispatch(edit);
+    expect(peer.prompt).toHaveBeenCalledTimes(2);
+    expect(w.view()).toMatchObject({
+      draft: "unsent",
+      messages: messages.slice(0, 2),
+      status: "idle",
+      error: expect.stringMatching(/save/),
+      outgoing: [{ text: edit.text, status: "failed" }],
+    });
+  });
+
   it("refuses stale, malformed and duplicate branches and leaves an interrupted source intact", async () => {
-    const { w, peer, chatId, messages, messageId } = await source();
+    const { w, peer, chatId, messages, messageId, edit } = await source();
     await expect(w.dispatch({ type: "fork", chatId: "wrong" })).rejects.toThrow(
       "Cannot fork this chat"
     );
@@ -2801,15 +2979,13 @@ describe("local chat branches and transcript", () => {
     ).rejects.toThrow("Invalid branch point");
     await expect(
       w.dispatch({
-        type: "fork",
-        chatId,
+        ...edit,
         messageId: messages[1].id,
-        text: "edit",
       })
-    ).rejects.toThrow("Invalid branch point");
+    ).rejects.toThrow("Cannot edit");
     await expect(
-      w.dispatch({ type: "fork", chatId, messageId, text: "x".repeat(65537) })
-    ).rejects.toThrow("Invalid branch point");
+      w.dispatch({ ...edit, text: "x".repeat(65537) })
+    ).rejects.toThrow("Cannot edit");
     await expect(
       w.dispatch({ type: "fork", chatId, command: true })
     ).rejects.toThrow("Cannot fork this chat");
@@ -2818,8 +2994,7 @@ describe("local chat branches and transcript", () => {
     const pending = w.dispatch({
       type: "fork",
       chatId,
-      messageId,
-      text: "replacement",
+      messageId: messages[1].id,
     });
     await setImmediate();
     await expect(w.dispatch({ type: "fork", chatId })).rejects.toThrow(
@@ -2832,12 +3007,13 @@ describe("local chat branches and transcript", () => {
     expect(w.view().chats).toHaveLength(1);
   });
 
-  it("keeps the original on failed branch save and does not send an edited prompt", async () => {
-    const { w, peer, chatId, host, messageId } = await source();
+  it("checks storage before asking the agent to discard any history", async () => {
+    const { w, peer, chatId, host, edit } = await source();
     await draft(w, "keep me");
     renameSync(host.file, host.file + ".backup");
     mkdirSync(host.file);
-    await w.dispatch({ type: "fork", chatId, messageId, text: "replacement" });
+    await w.dispatch(edit);
+    expect(peer.rewind).not.toHaveBeenCalled();
     expect(w.view()).toMatchObject({
       chatId,
       draft: "keep me",

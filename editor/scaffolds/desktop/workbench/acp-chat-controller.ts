@@ -2,6 +2,7 @@ import { AcpOutgoing } from "@/lib/agent-chat/acp-outgoing";
 import {
   ACP_QUEUE_LIMIT,
   AcpSettings,
+  canReviseAcpMessage,
   type AcpAction,
   type AcpBridge,
   type AcpView,
@@ -245,19 +246,22 @@ export class AcpChatController {
     if (action.type === "fork") {
       if (action.chatId !== view.chatId || !AcpChatController.canFork(view))
         return;
-      const { messageId, text, command } = action;
+      const { messageId, command } = action;
       if (command && (messageId !== undefined || view.draft.trim() !== "/fork"))
         return;
-      const allowed =
-        messageId === undefined
-          ? "fork"
-          : AcpChatController.historyActions(view).get(messageId);
-      if (text === undefined) {
-        if (allowed !== "fork") return;
-      } else if (
-        allowed !== "edit" ||
-        !text.trim() ||
-        AcpChatController.tooLong(text)
+      if (
+        messageId !== undefined &&
+        AcpChatController.historyActions(view).get(messageId) !== "fork"
+      )
+        return;
+    }
+    if (action.type === "revise") {
+      if (
+        action.chatId !== view.chatId ||
+        AcpChatController.historyActions(view).get(action.messageId) !==
+          "edit" ||
+        !action.text.trim() ||
+        AcpChatController.revisionIssue(action.text)
       )
         return;
     }
@@ -543,6 +547,7 @@ export namespace AcpChatController {
       pending === "enqueue" ||
       (pending === "queue" && !!view?.queue?.editing) ||
       pending === "fork" ||
+      pending === "revise" ||
       pending === "open" ||
       pending === "new" ||
       pending === "delete" ||
@@ -558,31 +563,44 @@ export namespace AcpChatController {
     );
   }
 
-  export function canFork(view: AcpView) {
+  function historyReady(view: AcpView) {
     return (
-      !!view.canFork &&
       !view.queue?.items.length &&
       view.status === "idle" &&
       !view.preparing &&
-      view.messages.at(-1)?.role === "assistant" &&
       !tooLong(view.draft)
     );
   }
 
-  /** One action per message at a supported point in the conversation. */
+  export function canFork(view: AcpView) {
+    return (
+      !!view.canFork &&
+      historyReady(view) &&
+      view.messages.at(-1)?.role === "assistant"
+    );
+  }
+
+  export function revisionIssue(text: string) {
+    if (tooLong(text)) return "Shorten this message to 64 KiB or less.";
+    if (/^\/fork(?:\s|$)/i.test(text.trimStart()))
+      return "Use /fork in the composer to fork the full chat.";
+  }
+
+  /** A forkable reply doesn't imply that the next prompt can be replaced. */
   export function historyActions(view: AcpView) {
     const available = new Map<string, "edit" | "fork">();
-    if (!canFork(view)) return available;
-    const before = new Set(view.forkBefore);
+    if (!historyReady(view)) return available;
+    const fork = canFork(view);
+    const forkBefore = new Set(view.forkBefore);
+    const reviseBefore = new Set(archived(view) ? [] : view.reviseBefore);
     view.messages.forEach((message, index) => {
-      if (message.messageContext) return;
-      const end = message.role === "assistant" ? index + 1 : index;
-      if (
-        end === 0 ||
-        end === view.messages.length ||
-        before.has(view.messages[end].id)
-      )
-        available.set(message.id, message.role === "user" ? "edit" : "fork");
+      if (message.role === "user") {
+        if (canReviseAcpMessage(message) && reviseBefore.has(message.id))
+          available.set(message.id, "edit");
+      } else if (fork) {
+        const next = view.messages[index + 1];
+        if (!next || forkBefore.has(next.id)) available.set(message.id, "fork");
+      }
     });
     return available;
   }

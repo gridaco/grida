@@ -3,11 +3,16 @@ import type { ToolReport } from "../../../editor/lib/agent-chat/tool-report";
 import { AcpToolReport } from "./acp-tool-report";
 
 type Update = Parameters<typeof AcpToolReport.read>[1];
-function read(update: Partial<Update>, previous?: ToolReport) {
+function read(
+  update: Partial<Update>,
+  previous?: ToolReport,
+  terminal?: AcpToolReport.Terminal
+) {
   return AcpToolReport.read(
     "/project",
     { ...update, sessionUpdate: "tool_call_update", toolCallId: "private-id" },
-    previous
+    previous,
+    terminal
   );
 }
 
@@ -20,16 +25,10 @@ describe("ACP tool disclosures", () => {
       rawInput: { command: "/bin/zsh -lc 'wc -l beta.md'", cwd: "/project" },
     });
     expect(
-      read(
-        {
-          status: "completed",
-          _meta: {
-            terminal_output: { data: "       1 beta.md" },
-            terminal_exit: { exit_code: 0 },
-          },
-        },
-        command
-      )
+      read({ status: "completed" }, command, {
+        output: "       1 beta.md",
+        exitCode: 0,
+      })
     ).toEqual({
       kind: "command",
       command: "wc -l beta.md",
@@ -139,37 +138,18 @@ describe("ACP tool disclosures", () => {
     });
     expect(start).toEqual({ kind: "command", command: "git status" });
     expect(
-      read({ _meta: { terminal_output: { data: "partial" } } }, start)
-    ).toEqual(start);
-    expect(
       read({
         kind: "execute",
         rawInput: { command: "/bin/bash -c 'cat /Users/work/project/data'" },
       })
     ).toBeUndefined();
     expect(
-      read(
-        {
-          _meta: {
-            terminal_exit: { exit_code: 0 },
-            terminal_output: { data: "partial" },
-          },
-          content: [
-            { type: "content", content: { type: "text", text: "complete" } },
-          ],
-        },
-        start
-      )
+      read({ status: "completed" }, start, { output: "complete", exitCode: 0 })
     ).toEqual({ ...start, output: "complete", exitCode: 0 });
-    const done = read(
-      {
-        _meta: {
-          terminal_output: { data: "ok\n".repeat(1800) },
-          terminal_exit: { exit_code: 0 },
-        },
-      },
-      start
-    );
+    const done = read({ status: "completed" }, start, {
+      output: "ok\n".repeat(1800),
+      exitCode: 0,
+    });
     expect(done).toEqual({
       ...start,
       output: "ok\n".repeat(1800).slice(0, 4096),
@@ -177,15 +157,10 @@ describe("ACP tool disclosures", () => {
       truncated: true,
     });
     expect(
-      read(
-        {
-          _meta: {
-            terminal_output: { data: "ok\n".repeat(1800) + "secret" },
-            terminal_exit: { exit_code: 1 },
-          },
-        },
-        start
-      )
+      read({ status: "failed" }, start, {
+        output: "ok\n".repeat(1800) + "secret",
+        exitCode: 1,
+      })
     ).toEqual({ ...start, exitCode: 1 });
     expect(
       read({
@@ -216,24 +191,45 @@ describe("ACP tool disclosures", () => {
   it("retains workspace-relative whole changes, clears empty snapshots and skips mixed or sensitive blocks", () => {
     const diff = {
       type: "diff" as const,
-      path: "/project/src/a.ts",
-      oldText: "one",
-      newText: "two",
+      changes: [{ operation: "modify" as const, path: "/project/src/a.ts" }],
+      patch: {
+        format: "git_patch",
+        text: "--- /project/src/a.ts\n+++ /project/src/a.ts\n@@ -1 +1 @@\n-one\n+two\n",
+      },
     };
     const report = read({
       content: [
         diff,
-        { ...diff, path: "/project/.env" },
-        { ...diff, newText: "password" },
+        { ...diff, changes: [{ operation: "add", path: "/project/.env" }] },
+        {
+          ...diff,
+          patch: {
+            ...diff.patch,
+            text: diff.patch.text.replace("two", "password"),
+          },
+        },
       ],
     });
     expect(report).toEqual({
       kind: "edit",
-      files: [{ path: "src/a.ts", before: "one", after: "two" }],
+      files: [{ path: "src/a.ts", before: "one\n", after: "two\n" }],
       truncated: true,
     });
-    expect(read({ content: null }, report)).toEqual(report);
+    expect(read({}, report)).toEqual(report);
+    expect(read({ content: null }, report)).toBeUndefined();
     expect(read({ content: [] }, report)).toBeUndefined();
+    const malformed = {
+      ...diff,
+      patch: { ...diff.patch, text: "@@ -1 +1,2 @@\n-one\n+two\n" },
+    };
+    expect(read({ content: [malformed] })).toBeUndefined();
+    expect(AcpToolReport.diffSummary("/project", [malformed])).toEqual({
+      locations: [{ path: "src/a.ts" }],
+    });
+    expect(AcpToolReport.diffSummary("/project", [diff])).toEqual({
+      locations: [{ path: "src/a.ts" }],
+      detail: "1 → 1 line",
+    });
     expect(
       read({
         content: [

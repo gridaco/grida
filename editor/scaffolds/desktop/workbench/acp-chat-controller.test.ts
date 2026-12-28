@@ -470,6 +470,7 @@ it("only offers verified turn boundaries and keeps the source draft isolated whe
     ...chat,
     canFork: true,
     forkBefore: ["third"],
+    reviseBefore: ["first"],
     messages: ["first", "a", "second", "b", "third", "c"].map((id, index) => ({
       id,
       text: id,
@@ -481,7 +482,6 @@ it("only offers verified turn boundaries and keeps the source draft isolated whe
   expect([...AcpChatController.historyActions(view)]).toEqual([
     ["first", "edit"],
     ["b", "fork"],
-    ["third", "edit"],
     ["c", "fork"],
   ]);
   await controller.dispatch({
@@ -495,10 +495,16 @@ it("only offers verified turn boundaries and keeps the source draft isolated whe
     messageId: "b",
   } as const;
   await controller.dispatch({ ...fork, messageId: "third" });
-  await controller.dispatch({ ...fork, messageId: "second", text: "edit" });
+  await controller.dispatch({
+    ...fork,
+    type: "revise",
+    messageId: "third",
+    text: "edit",
+  });
   await controller.dispatch({ ...fork, chatId: "another" });
   await controller.dispatch({
     ...fork,
+    type: "revise",
     messageId: "c",
     text: "cannot edit assistant",
   });
@@ -517,7 +523,48 @@ it("only offers verified turn boundaries and keeps the source draft isolated whe
   expect(controller.read().view?.draft).toBe("unsent");
 });
 
-it("refuses a slash fork or revision when it no longer belongs to this chat", async () => {
+it("uses only advertised revision points and blocks Stop until a revision settles", async () => {
+  const { chat, controller, publish, dispatch } = setup();
+  const view: AcpView = {
+    ...chat,
+    reviseBefore: ["first"],
+    messages: [
+      { id: "first", role: "user", text: "hi", tools: [] },
+      { id: "second", role: "assistant", text: "hello", tools: [] },
+    ],
+  };
+  const action = {
+    type: "revise",
+    chatId: view.chatId,
+    messageId: "first",
+    text: "Revision",
+  } as const;
+  publish({ ...view, reviseBefore: [] });
+  await controller.dispatch(action);
+  publish({
+    ...view,
+    messages: [
+      { ...view.messages[0], selectionLabel: "SVG logo" },
+      view.messages[1],
+    ],
+  });
+  await controller.dispatch(action);
+  publish(view);
+  await controller.dispatch({ ...action, chatId: "another" });
+  await controller.dispatch({ ...action, text: "/fork" });
+  await controller.dispatch({ ...action, text: " " });
+  const receipt = Promise.withResolvers<void>();
+  dispatch.mockReturnValueOnce(receipt.promise);
+  const pending = controller.dispatch(action);
+  publish({ ...view, status: "connecting" });
+  expect(AcpChatController.locksDraft(controller.read())).toBe(true);
+  await controller.dispatch({ type: "stop", chatId: view.chatId });
+  receipt.resolve();
+  await pending;
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(action);
+});
+
+it("refuses a slash fork when it no longer belongs to this chat", async () => {
   const { chat, controller, publish, dispatch } = setup();
   const view: AcpView = {
     ...chat,

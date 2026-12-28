@@ -12,7 +12,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename } from "node:path";
-import { AcpAccessMode, AcpSettings } from "../acp-contract";
+import {
+  AcpAccessMode,
+  AcpSettings,
+  canReviseAcpMessage,
+} from "../acp-contract";
 import type {
   AcpAction,
   AcpIndex,
@@ -26,6 +30,7 @@ import {
   ClientError,
   frameDigest,
   LoginRequired,
+  RewindUnconfirmed,
   validTool,
   type AcpClientEvent,
 } from "./acp-client";
@@ -51,6 +56,8 @@ type Chat = {
   peer?: string;
   canFork?: boolean;
   forkBefore?: string[];
+  reviseBefore?: string[];
+  pendingEdit?: { id: string; text: string };
   parentChatId?: string;
   outstanding?: boolean;
   title?: string;
@@ -94,6 +101,8 @@ const limit = 16 * 1024 * 1024;
 const agentUnavailable = "The agent is unavailable.";
 const saveFailure =
   "Could not save local history. Check available storage before continuing.";
+const editUnconfirmed =
+  "Couldn’t confirm how much history the agent kept. The replacement wasn’t sent.";
 
 function chatTitle(chat: Chat) {
   if (chat.title) return chat.title;
@@ -229,6 +238,14 @@ function load(file: string): { chats: Chat[]; grida?: boolean } {
         (c.forkBefore === undefined ||
           (Array.isArray(c.forkBefore) &&
             c.forkBefore.every((id) => typeof id === "string"))) &&
+        (c.reviseBefore === undefined ||
+          (Array.isArray(c.reviseBefore) &&
+            c.reviseBefore.every((id) => typeof id === "string"))) &&
+        (c.pendingEdit === undefined ||
+          (typeof c.pendingEdit?.id === "string" &&
+            typeof c.pendingEdit.text === "string" &&
+            !!c.pendingEdit.text.trim() &&
+            Buffer.byteLength(c.pendingEdit.text) <= 65536)) &&
         (c.archived === undefined || typeof c.archived === "boolean") &&
         (c.unread === undefined || typeof c.unread === "boolean") &&
         (c.readRevision === undefined ||
@@ -250,6 +267,8 @@ function load(file: string): { chats: Chat[]; grida?: boolean } {
     throw new Error("Cannot read local chats");
   // Never automatically replay a persisted prompt or an unconfirmed steer.
   for (const chat of data.chats as Chat[]) {
+    // A restart cannot tell whether the peer cut history before disconnect.
+    if (chat.pendingEdit) chat.outstanding = true;
     AcpOutgoing.recover(chat);
     if (chat.queue?.steeringId) finishSteer(chat, "uncertain");
     if (chat.queue) chat.queue.held = true;
@@ -384,7 +403,7 @@ export class AcpWorkspace {
     save: () => this.save(),
     draftChanged: () => this.draftChanged(),
     publish: (immediate) => this.publish(immediate),
-    fork: async (chat, next, current, command, text) => {
+    fork: async (chat, next, current, command) => {
       if (this.chat !== chat || this.grida || !this.attached)
         throw new ClientError("The selected chat changed.");
       await this.activate(
@@ -392,8 +411,6 @@ export class AcpWorkspace {
         command ? [{ ...chat, draft: "" }, ...this.chats.slice(1)] : this.chats,
         current
       );
-      if (text !== undefined)
-        await this.dispatch({ type: "send", chatId: next.id, text });
     },
   };
 
@@ -774,8 +791,7 @@ type SessionControl = {
     chat: Chat,
     next: Chat,
     current: () => boolean,
-    command?: boolean,
-    text?: string
+    command?: boolean
   ): Promise<void>;
 };
 
@@ -802,6 +818,7 @@ class ChatSession {
   private quotaCheckedAt?: number;
   // Only local message IDs cross the bridge. Cursor authority is live and session-scoped.
   private readonly cursors = new Map<string, string>();
+  private readonly rewinds = new Map<string, string>();
   private sessionId?: string;
   error?: string;
   private permissions: AcpView["permissions"] = [];
@@ -823,6 +840,7 @@ class ChatSession {
     private readonly control: SessionControl
   ) {
     if (chat.outstanding) this.status = "uncertain";
+    if (chat.pendingEdit) this.error = editUnconfirmed;
   }
   get running() {
     return (
@@ -910,7 +928,7 @@ class ChatSession {
             },
           }),
       },
-      () => !this.closed
+      () => !this.closed && this.chat.messages.some((m) => m.id === turn.turnId)
     );
   }
   present(home?: Exclude<HomeChat, "grida">) {
@@ -921,11 +939,28 @@ class ChatSession {
         this.chat,
         this.generation,
         home.text.trim() ? home.text : undefined,
-        undefined,
-        undefined,
-        home.choices
+        { homeChoices: home.choices }
       );
+    } else if (
+      this.chat.peer &&
+      this.chat.messages.length > 0 &&
+      this.chat.reviseBefore === undefined &&
+      !this.chat.archived &&
+      !this.chat.outstanding &&
+      this.status === "idle" &&
+      this.control.installations.has(this.chat.agent)
+    ) {
+      // A fork or chat saved before v2 has no verified edit locations yet.
+      // Discover them when presented, even when we already have its models.
+      this.prepare();
     } else if (!this.preview) void this.previewModels();
+  }
+  private prepare() {
+    if (this.connection || this.preparing) return;
+    this.preparing = true;
+    this.error = undefined;
+    this.publish();
+    void this.start(this.chat, this.generation);
   }
   detachView() {
     this.presented = false;
@@ -1213,7 +1248,13 @@ class ChatSession {
       },
       agent,
       draft,
-      outgoing: this.chat.outgoing,
+      outgoing:
+        this.chat.pendingEdit && this.status === "uncertain"
+          ? [
+              ...(this.chat.outgoing ?? []),
+              { ...this.chat.pendingEdit, status: "failed" },
+            ]
+          : this.chat.outgoing,
       restoredDraftId: this.restoredDraftId,
       messages,
       chats: this.control.rows(),
@@ -1243,6 +1284,12 @@ class ChatSession {
         this.chat.canFork !== false &&
         (!!this.connection || this.control.installations.has(agent)),
       forkBefore: this.chat.forkBefore,
+      reviseBefore:
+        this.chat.peer &&
+        !this.chat.outstanding &&
+        (this.connection || this.control.installations.has(agent))
+          ? this.chat.reviseBefore
+          : undefined,
       parentChatId: this.chat.parentChatId,
     };
   }
@@ -1270,6 +1317,7 @@ class ChatSession {
     this.commands = undefined;
     this.suggestions = [];
     this.cursors.clear();
+    this.rewinds.clear();
     this.sessionId = undefined;
     if (previous)
       this.control.retire(
@@ -1338,6 +1386,12 @@ class ChatSession {
           this.cursors.set(before, cursorId);
         this.chat.forkBefore = [...this.cursors.keys()];
         break;
+      case "rewindPoints":
+        this.rewinds.clear();
+        for (const { before, cursorId } of event.points)
+          this.rewinds.set(before, cursorId);
+        this.chat.reviseBefore = [...this.rewinds.keys()];
+        break;
       case "planStarted":
         this.desktop?.restrict("plan");
         return;
@@ -1404,7 +1458,10 @@ class ChatSession {
         this.permissions = this.permissions.filter((p) => p.id !== event.id);
         break;
       case "disconnected":
-        this.error = event.message;
+        // The disconnect can reach us before the rewind promise settles.
+        // Hold the existing view even if a late refusal follows.
+        if (this.chat.pendingEdit) this.holdEdit();
+        else this.error = event.message;
         this.disconnect();
         break;
       case "tool":
@@ -1484,7 +1541,7 @@ class ChatSession {
     this.status = "connecting";
     this.error = undefined;
     this.publish();
-    void this.start(chat, this.generation, row.text, undefined, row.id);
+    void this.start(chat, this.generation, row.text, { queuedId: row.id });
   }
 
   private async followUp(
@@ -1657,8 +1714,7 @@ class ChatSession {
       this.error = undefined;
       this.publish();
       void this.start(chat, this.generation, action.text, {
-        ...comment,
-        receipt,
+        comment: { ...comment, receipt },
       });
       return receipt.promise;
     }
@@ -1738,6 +1794,8 @@ class ChatSession {
     }
     if (action.type === "stop") {
       if (action.chatId !== chat.id) throw new Error("Inactive chat");
+      if (chat.pendingEdit)
+        throw new ClientError("Wait for the edit to finish.");
       if (chat.queue && this.status !== "idle") {
         this.holdQueue();
         this.save();
@@ -1832,14 +1890,40 @@ class ChatSession {
       if (chat.queue) throw new Error("Follow-ups are still queued");
       return this.fork(chat, action);
     }
+    if (action.type === "revise") {
+      const { chatId, messageId, text } = action;
+      const index = chat.messages.findIndex((m) => m.id === messageId);
+      const target = chat.messages[index];
+      if (
+        chat.id !== chatId ||
+        this.status !== "idle" ||
+        !chat.peer ||
+        chat.outstanding ||
+        chat.archived ||
+        chat.queue ||
+        !canReviseAcpMessage(target) ||
+        index % 2 ||
+        chat.messages[index + 1]?.role !== "assistant" ||
+        !chat.reviseBefore?.includes(messageId) ||
+        typeof text !== "string" ||
+        !text.trim() ||
+        /^\/fork(?:\s|$)/i.test(text.trimStart()) ||
+        Buffer.byteLength(text) > 65536
+      )
+        throw new Error("Cannot edit this message");
+      const receipt = Promise.withResolvers<void>();
+      this.status = "connecting";
+      this.error = undefined;
+      this.publish();
+      void this.start(chat, this.generation, text, {
+        edit: { target, receipt },
+      });
+      return receipt.promise;
+    }
     if (action.type === "prepare") {
       if (action.chatId !== chat.id || this.status !== "idle" || chat.archived)
         throw new Error("Inactive chat");
-      if (this.connection) return;
-      this.preparing = true;
-      this.error = undefined;
-      this.publish();
-      void this.start(chat, this.generation);
+      this.prepare();
       return;
     }
     if (action.type === "refresh") {
@@ -1997,6 +2081,7 @@ class ChatSession {
       }
       this.connection = owner;
       chat.forkBefore = [];
+      chat.reviseBefore = [];
       const history = chat.messages.flatMap((message) =>
         message.role === "user"
           ? [
@@ -2030,10 +2115,10 @@ class ChatSession {
     await this.host.check();
   }
 
-  // Edits branch before the prompt and send its replacement. Reply forks
-  // include the answer. Never substitute a full fork for a missing point.
+  // Fork is explicit and always includes a reply. A stale edit action must
+  // never create a separate session.
   private async fork(chat: Chat, action: Extract<AcpAction, { type: "fork" }>) {
-    const { chatId, messageId, text, command } = action;
+    const { chatId, messageId, command } = action;
     if (
       chat.id !== chatId ||
       !chat.peer ||
@@ -2052,25 +2137,11 @@ class ChatSession {
         ? chat.messages.length - 1
         : chat.messages.findIndex((m) => m.id === messageId);
     const message = chat.messages[index];
-    if (
-      !message ||
-      message.messageContext ||
-      (message.role === "user"
-        ? messageId === undefined ||
-          typeof text !== "string" ||
-          !text.trim() ||
-          /^\/fork(?:\s|$)/i.test(text.trimStart()) ||
-          Buffer.byteLength(text) > 65536
-        : text !== undefined)
-    )
+    if (message?.role !== "assistant" || "text" in action)
       throw new Error("Invalid branch point");
-    const end = message.role === "assistant" ? index + 1 : index;
+    const end = index + 1;
     const before = chat.messages[end];
-    if (
-      end % 2 ||
-      (before && before.role !== "user") ||
-      (!end && messageId === undefined)
-    )
+    if (end % 2 || (before && before.role !== "user"))
       throw new Error("Incomplete turn");
     const revision = this.generation;
     const placement = this.control.placement();
@@ -2080,29 +2151,26 @@ class ChatSession {
     this.error = undefined;
     this.publish();
     try {
-      let peer: string | undefined;
-      if (end > 0) {
-        await this.connect(chat, current);
-        if (!current()) return;
-        const owner = this.connection;
-        if (!owner?.client.canFork || this.sessionId !== chat.peer)
-          throw new ClientError("This agent can’t fork this chat.");
-        const cursor = before && this.cursors.get(before.id);
-        if (before && !cursor)
-          throw new ClientError(
-            "This point is no longer available. The original chat is unchanged."
-          );
-        peer = await owner.client.fork(cursor);
-        if (!current()) return;
-        if (
-          owner !== this.connection ||
-          !peer ||
-          this.control.chats().some((c) => c.peer === peer)
-        )
-          throw new ClientError(
-            "Couldn’t verify the new chat. The original is unchanged."
-          );
-      }
+      await this.connect(chat, current);
+      if (!current()) return;
+      const owner = this.connection;
+      if (!owner?.client.canFork || this.sessionId !== chat.peer)
+        throw new ClientError("This agent can’t fork this chat.");
+      const cursor = before && this.cursors.get(before.id);
+      if (before && !cursor)
+        throw new ClientError(
+          "This point is no longer available. The original chat is unchanged."
+        );
+      const peer = await owner.client.fork(cursor);
+      if (!current()) return;
+      if (
+        owner !== this.connection ||
+        !peer ||
+        this.control.chats().some((c) => c.peer === peer)
+      )
+        throw new ClientError(
+          "Couldn’t verify the new chat. The original is unchanged."
+        );
       await this.host.check();
       if (!current()) return;
       if (!this.visible || this.control.placement() !== placement)
@@ -2111,17 +2179,14 @@ class ChatSession {
         ...blank(chat.agent),
         parentChatId: chat.id,
         peer,
-        canFork: peer ? true : undefined,
+        canFork: true,
         messages: chat.messages.slice(0, end),
-        draft: text ?? "",
         title: Array.from("Fork of " + (chatTitle(chat) || "chat"))
           .slice(0, 256)
           .join(""),
         updatedAtMs: Date.now(),
       };
-      // Commit the source and branch atomically. A failed write must not
-      // clear the source draft or permit sending the edit to the source.
-      await this.control.fork(chat, next, current, command, text);
+      await this.control.fork(chat, next, current, command);
     } catch (error) {
       if (current()) {
         this.error =
@@ -2139,6 +2204,78 @@ class ChatSession {
     }
   }
 
+  private holdEdit() {
+    this.chat.outstanding = true;
+    this.status = "uncertain";
+    this.error = editUnconfirmed;
+  }
+
+  /** Only a fresh cursor on the original peer may remove history. Persist
+   * the intent before that irreversible step, then the confirmed prefix and
+   * unsent replacement before entering the ordinary turn handoff. */
+  private async rewind(
+    target: AcpMessage,
+    text: string,
+    current: () => boolean
+  ) {
+    const { chat, connection } = this;
+    const cursor = this.rewinds.get(target.id);
+    const index = chat.messages.indexOf(target);
+    if (!connection || this.sessionId !== chat.peer || !cursor || index < 0) {
+      this.error =
+        "This message can no longer be edited. The chat is unchanged.";
+      return;
+    }
+    const edit = { id: randomUUID(), text };
+    chat.pendingEdit = edit;
+    if (!this.save()) {
+      chat.pendingEdit = undefined;
+      return;
+    }
+    try {
+      await connection.client.rewind(cursor);
+    } catch (error) {
+      if (!current() || this.connection !== connection) return;
+      if (
+        error instanceof ClientError &&
+        !(error instanceof RewindUnconfirmed)
+      ) {
+        chat.pendingEdit = undefined;
+        this.error = error.message;
+      } else {
+        this.holdEdit();
+        this.disconnect();
+      }
+      return;
+    }
+    if (!current() || this.connection !== connection) return;
+    const removed = chat.messages.slice(index);
+    chat.messages = chat.messages.slice(0, index);
+    for (const { id } of removed) {
+      this.rewinds.delete(id);
+      this.cursors.delete(id);
+    }
+    chat.reviseBefore = [...this.rewinds.keys()];
+    chat.forkBefore = [...this.cursors.keys()];
+    chat.pendingEdit = undefined;
+    chat.outgoing = [...(chat.outgoing ?? []), { ...edit, status: "failed" }];
+    if (removed.some((message) => message.id === chat.readReplyId)) {
+      chat.readReplyId = undefined;
+      chat.readRevision = (chat.readRevision ?? 0) + 1;
+      chat.unread = false;
+    }
+    this.suggestions = [];
+    this.usage = undefined;
+    if (!this.save()) return;
+    AcpTranscriptImages.release(
+      this.host.file,
+      { messages: removed },
+      this.control.chats()
+    );
+    await this.host.check();
+    if (current() && this.connection === connection) return edit.id;
+  }
+
   // Explicit configuration and slash commands can open a real session.
   // Only Send binds its ID to saved history. An empty agent session may
   // not be resumable until the provider has accepted its first turn.
@@ -2146,11 +2283,19 @@ class ChatSession {
     chat: Chat,
     revision: number,
     text?: string,
-    comment?: ReturnType<typeof AcpEditorInput.capture> & {
-      receipt: PromiseWithResolvers<void>;
-    },
-    queuedId?: string,
-    homeChoices?: Choice[]
+    {
+      comment,
+      queuedId,
+      homeChoices,
+      edit,
+    }: {
+      comment?: ReturnType<typeof AcpEditorInput.capture> & {
+        receipt: PromiseWithResolvers<void>;
+      };
+      queuedId?: string;
+      homeChoices?: Choice[];
+      edit?: { target: AcpMessage; receipt: PromiseWithResolvers<void> };
+    } = {}
   ) {
     let advanceQueue = false;
     let confirmed: ChatLifecycle.Status = "failed";
@@ -2165,6 +2310,7 @@ class ChatSession {
       const draftSettings =
         !queuedId && text !== undefined ? this.draftSettings() : undefined;
       const withSelection =
+        !edit &&
         !homeChoices &&
         !comment &&
         !queuedId &&
@@ -2172,8 +2318,10 @@ class ChatSession {
         this.view().selectionLabel;
       // Take ownership before the first await. Reconnecting views see the
       // same pending send, while the peer still sees only its prior history.
-      const outgoingId =
-        text !== undefined && !comment && !queuedId ? randomUUID() : undefined;
+      let outgoingId =
+        text !== undefined && !comment && !queuedId && !edit
+          ? randomUUID()
+          : undefined;
       if (outgoingId) {
         const staged = AcpOutgoing.stage(chat, outgoingId);
         chat.draft = staged.draft;
@@ -2256,6 +2404,14 @@ class ChatSession {
         throw new ClientError(
           "This agent cannot receive the captured video frame."
         );
+      if (edit) {
+        if (!attached())
+          throw new ClientError(
+            "The selected chat changed. The edit wasn’t sent."
+          );
+        outgoingId = await this.rewind(edit.target, text, current);
+        if (!current() || !outgoingId || !this.connection) return;
+      }
       if (this.connection.client.hasMcpTools)
         this.desktop?.begin(
           lifetime.signal,
@@ -2290,9 +2446,11 @@ class ChatSession {
       if (outgoingId) AcpOutgoing.remove(chat, outgoingId);
       const userId =
         comment?.requestId ?? queuedId ?? outgoingId ?? randomUUID();
-      const guidance = chat.messages.length
-        ? undefined
-        : AcpEditorInput.guidance(this.host.film);
+      const guidance = edit
+        ? edit.target.guidance
+        : chat.messages.length
+          ? undefined
+          : AcpEditorInput.guidance(this.host.film);
       const createdAtMs = chat.updatedAtMs;
       const { models } = this.settings;
       const model = models?.options.find(
@@ -2344,6 +2502,7 @@ class ChatSession {
         ? this.connection.client.prompt(prompt, userId, comment.frame)
         : this.connection.client.prompt(prompt, userId);
       comment?.receipt.resolve();
+      edit?.receipt.resolve();
       const outcome = await result;
       if (this.steering) await this.steering;
       if (!current()) return;
@@ -2383,7 +2542,7 @@ class ChatSession {
         !reply.tools.length
       ) {
         chat.outstanding = false;
-        if (chat.draft || comment) reply.text = this.error;
+        if (chat.draft || comment || edit) reply.text = this.error;
         else {
           this.restoredDraftId = chat.messages.at(-2)?.id;
           chat.messages.splice(-2);
@@ -2393,6 +2552,7 @@ class ChatSession {
       }
     } finally {
       if (this.steering) await this.steering;
+      edit?.receipt.resolve();
       comment?.receipt.reject(
         new ClientError(
           (current() && this.error) || "The comment was not sent."

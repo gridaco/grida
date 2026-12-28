@@ -52,9 +52,10 @@ options. A cached selection never changes the session or the next message.
 For **Queueing**, **Steering** and **Permissions**, Claude and Codex let you
 change settings during a reply. Each [waiting message](./controls.md#queue-work-for-later)
 keeps its model, access and other choices across edits, moves and reloads.
-Steering uses the active turn’s settings. An unavailable explicit choice
-holds the message for review. A saved message cannot grant elevated access
-on a new connection.
+Steering uses the active turn’s settings when the adapter supports it.
+Codex accepts live corrections. Claude queues follow-ups. An unavailable
+explicit choice holds the message for review. A saved message cannot grant
+elevated access on a new connection.
 
 For **Task input** and **Saved chats**, pressing Send in a Claude or Codex
 workspace chat immediately moves the message into the transcript. You can
@@ -73,10 +74,13 @@ Window-specific editor and browser access expires with the view. Quitting,
 signing out or forgetting the workspace ends the live session.
 
 For **Earlier-message editing** and **Branching** in the Desktop development
-preview, Claude and Codex offer **Edit and resubmit** on eligible sent messages
-and **Fork chat** on replies. Sending an edit creates a separate chat with the
-replacement. Cancelling creates no chat. The original chat and its draft stay
-intact. [Try a different direction](./history.md#try-a-different-direction)
+preview, Claude and Codex use ACP v2. **Edit and resubmit** replaces an
+eligible text turn and its successors in the same chat and agent session,
+preserving earlier turns and the composer draft. The agent must offer and
+confirm the exact rewind point before Desktop sends the replacement.
+An uncertain outcome holds the replacement for recovery. Only **Fork chat**
+or **`/fork`** creates a separate branch.
+[Try a different direction](./history.md#try-a-different-direction)
 
 For **Task input**, the Desktop development preview accepts project files
 and folders dropped on a docked chat with any agent. Claude and Codex use

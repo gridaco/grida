@@ -1,11 +1,14 @@
-import type { SessionUpdate } from "@agentclientprotocol/sdk/unstable";
+import {
+  ContentBlock,
+  DiffChange,
+  ToolCallContent,
+  type Diff,
+  type SessionUpdate,
+} from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { posix } from "node:path";
 import { ToolReport } from "../../../editor/lib/agent-chat/tool-report";
 
-type ToolUpdate = Extract<
-  SessionUpdate,
-  { sessionUpdate: "tool_call" | "tool_call_update" }
->;
+type ToolUpdate = Extract<SessionUpdate, { sessionUpdate: "tool_call_update" }>;
 type Web = Extract<ToolReport, { kind: "web" }>;
 
 function record(value: unknown): Record<string, unknown> {
@@ -34,32 +37,80 @@ function pathLabel(cwd: string, path: unknown) {
   return ToolReport.path(relative) ? relative : undefined;
 }
 
+// ACP v2 sends a Git patch, not two complete file bodies. Preserve distinct
+// hunks, validate both ranges and never derive workspace paths from headers.
+function hunks({ patch }: Diff) {
+  if (patch?.format !== "git_patch" || patch.text.length > 65536) return;
+  const lines = patch.text.split(/\r?\n/);
+  const result: { before: string[]; after: string[] }[] = [];
+  let i = lines.findIndex((line) => line.startsWith("@@ "));
+  if (i < 0) return;
+  if (lines.at(-1) === "") lines.pop();
+  while (i < lines.length) {
+    const ranges = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(lines[i++]);
+    if (!ranges || result.length >= 64) return;
+    const before: string[] = [],
+      after: string[] = [];
+    let side: string | undefined;
+    while (i < lines.length && !lines[i].startsWith("@@ ")) {
+      const line = lines[i++];
+      if (side && line === "\\ No newline at end of file") {
+        if (side !== "+")
+          before[before.length - 1] = before[before.length - 1].slice(0, -1);
+        if (side !== "-")
+          after[after.length - 1] = after[after.length - 1].slice(0, -1);
+        side = undefined;
+        continue;
+      }
+      side = line[0];
+      if (side !== " " && side !== "+" && side !== "-") return;
+      const body = line.slice(1) + "\n";
+      if (side !== "+") before.push(body);
+      if (side !== "-") after.push(body);
+    }
+    if (
+      before.length !== Number(ranges[1] ?? 1) ||
+      after.length !== Number(ranges[2] ?? 1)
+    )
+      return;
+    result.push({ before, after });
+  }
+  return result;
+}
+
+function diffPath(cwd: string, change: DiffChange) {
+  if (DiffChange.isCustom(change)) return;
+  if ("oldPath" in change && !pathLabel(cwd, change.oldPath)) return;
+  return pathLabel(cwd, change.path);
+}
+
 function edits(
   cwd: string,
   content: NonNullable<ToolUpdate["content"]>
 ): ToolReport | undefined {
   const files: Extract<ToolReport, { kind: "edit" }>["files"] = [];
   // Keep whole hunks only. Never present a truncated string as an exact change.
-  if (content.length > 64 || !content.every((block) => block.type === "diff"))
-    return;
+  if (content.length > 64 || !content.every(ToolCallContent.isDiff)) return;
+  let count = 0;
   for (const block of content) {
-    if (files.length === 4) break;
-    const path = pathLabel(cwd, block.path);
-    if (
-      !path ||
-      (block.oldText ?? "").length > 2048 ||
-      typeof block.newText !== "string" ||
-      block.newText.length > 2048
-    )
+    const path = block.changes.length === 1 && diffPath(cwd, block.changes[0]);
+    const changes = path && hunks(block);
+    if (!path || !changes) {
+      count++;
       continue;
-    const file = { path, before: block.oldText ?? "", after: block.newText };
-    if (ToolReport.valid({ kind: "edit", files: [file] })) files.push(file);
+    }
+    count += changes.length;
+    for (const { before, after } of changes) {
+      if (files.length === 4) break;
+      const file = { path, before: before.join(""), after: after.join("") };
+      if (ToolReport.valid({ kind: "edit", files: [file] })) files.push(file);
+    }
   }
   if (files.length)
     return {
       kind: "edit",
       files,
-      ...(files.length < content.length && { truncated: true }),
+      ...(files.length < count && { truncated: true }),
     };
 }
 
@@ -96,12 +147,12 @@ function web(
     hits.push({ title: label(rawTitle) ?? new URL(url).hostname, url });
   }
   for (const block of update.content?.slice(0, 32) ?? []) {
-    if (block.type !== "content") continue;
+    if (!ToolCallContent.isContent(block)) continue;
     const content = block.content;
-    if (content.type === "resource_link") add(content.name, content.uri);
+    if (ContentBlock.isResourceLink(content)) add(content.name, content.uri);
     // Claude reports search results as one "Title (URL)" per line.
     // Never retain or render the surrounding free-form response.
-    if (content.type === "text" && type === "search") {
+    if (ContentBlock.isText(content) && type === "search") {
       for (const line of content.text.slice(0, 16384).split(/\r?\n/, 64)) {
         const match = /^(.{1,256}) \((https:\/\/[^\s()]+)\)$/.exec(line);
         if (match) add(match[1], match[2]);
@@ -132,13 +183,12 @@ function commandLabel(raw: unknown) {
 function command(
   update: ToolUpdate,
   input: Record<string, unknown>,
+  terminal?: AcpToolReport.Terminal,
   prior?: Extract<ToolReport, { kind: "command" }>
 ): ToolReport | undefined {
-  const meta = record(update._meta);
   const command =
     input.command == null ? prior?.command : commandLabel(input.command);
-  const exit =
-    record(meta.terminal_exit).exit_code ?? record(update.rawOutput).exit_code;
+  const exit = terminal?.exitCode ?? record(update.rawOutput).exit_code;
   const exitCode =
     typeof exit === "number" && Number.isSafeInteger(exit)
       ? exit
@@ -146,24 +196,16 @@ function command(
   if (!command && exitCode === undefined) return;
   const block = update.content?.length === 1 ? update.content[0] : undefined;
   const text =
-    block?.type === "content" && block.content.type === "text"
+    block &&
+    ToolCallContent.isContent(block) &&
+    ContentBlock.isText(block.content)
       ? block.content.text
       : undefined;
   const consoleText =
     text && text.length <= 65536
       ? text.match(/^\x60{3}console\r?\n([\s\S]*?)\r?\n\x60{3}\s*$/)?.[1]
       : undefined;
-  // Only complete terminal reports. Individual deltas might split a private value.
-  const complete =
-    !!meta.terminal_exit ||
-    update.status === "completed" ||
-    update.status === "failed";
-  const raw =
-    consoleText ??
-    (complete
-      ? ((meta.terminal_exit ? text : undefined) ??
-        record(meta.terminal_output).data)
-      : undefined);
+  const raw = consoleText ?? terminal?.output;
   const output =
     command && raw !== undefined ? ToolReport.text(raw, 65536) : prior?.output;
   return {
@@ -199,7 +241,8 @@ const agentActions = new Map<
 function project(
   cwd: string,
   update: ToolUpdate,
-  prior?: ToolReport
+  prior?: ToolReport,
+  terminal?: AcpToolReport.Terminal
 ): ToolReport | undefined {
   const input = record(update.rawInput);
   const meta = record(update._meta);
@@ -208,7 +251,7 @@ function project(
     typeof reported === "string" && reported.length <= 256 ? reported : "";
   const title = update.title && update.title.length <= 4096 ? update.title : "";
   if (update.content?.[0]?.type === "diff") return edits(cwd, update.content);
-  if (prior?.kind === "edit" && update.content?.length === 0) return;
+  if (prior?.kind === "edit" && update.content !== undefined) return;
   if (
     input.type === "webSearch" ||
     name === "WebFetch" ||
@@ -287,6 +330,7 @@ function project(
     return command(
       update,
       input,
+      terminal,
       prior?.kind === "command" ? prior : undefined
     );
   }
@@ -344,12 +388,52 @@ function project(
 }
 
 export namespace AcpToolReport {
+  export type Terminal = { exitCode?: number; output?: string };
+
+  export function diffSummary(
+    cwd: string,
+    content: NonNullable<ToolUpdate["content"]>
+  ) {
+    if (content.length > 64) return;
+    const diffs = content.filter(ToolCallContent.isDiff);
+    if (!diffs.length) return;
+    const paths = new Set<string>();
+    let before = 0,
+      after = 0,
+      complete = true;
+    for (const diff of diffs) {
+      for (const change of diff.changes.slice(0, 64)) {
+        const path = diffPath(cwd, change);
+        if (path && paths.size < 8) paths.add(path);
+      }
+      const ranges = hunks(diff);
+      if (!ranges) complete = false;
+      else
+        for (const range of ranges) {
+          before += range.before.length;
+          after += range.after.length;
+        }
+    }
+    const locations = Array.from(paths, (path) => ({ path }));
+    if (!complete) return { locations };
+    return {
+      locations,
+      detail:
+        (diffs.length > 1 ? diffs.length + " diffs · " : "") +
+        before +
+        " → " +
+        after +
+        (after === 1 ? " line" : " lines"),
+    };
+  }
+
   export function read(
     cwd: string,
     update: ToolUpdate,
-    previous?: ToolReport
+    previous?: ToolReport,
+    terminal?: Terminal
   ): ToolReport | undefined {
-    const report = project(cwd, update, previous);
+    const report = project(cwd, update, previous, terminal);
     return report && ToolReport.valid(report) ? report : undefined;
   }
 }

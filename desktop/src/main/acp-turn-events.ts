@@ -1,11 +1,17 @@
 // GRIDA-SEC-004 — Project protocol updates into bounded, display-only facts.
 import { randomUUID } from "node:crypto";
 import { relative } from "node:path";
-import type {
+import {
+  ContentBlock,
+  PlanUpdateContent,
   SessionUpdate,
-  PlanEntry,
-} from "@agentclientprotocol/sdk/unstable";
+  ToolCallContent,
+  type PlanEntry,
+  type ToolCallUpdate,
+} from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { TranscriptActivity as Activity } from "../../../editor/lib/agent-chat/transcript-activity";
+import { ToolReport } from "../../../editor/lib/agent-chat/tool-report";
+import type { AcpToolReport } from "./acp-tool-report";
 
 type Picture = Extract<Activity.Item, { kind: "image" }>;
 export type TurnEvent =
@@ -13,21 +19,35 @@ export type TurnEvent =
   | { type: "tokens"; usage: Activity.Usage }
   | { type: "picture"; item: Picture; data: string; mime: string };
 
-function tasks(entries: PlanEntry[]) {
+function tasks(entries: PlanEntry[]): Activity.Task[] {
   return entries
     .slice(0, 64)
-    .map(({ content, status }) => ({ text: content.slice(0, 512), status }));
+    .flatMap(({ content, status }) =>
+      status === "pending" || status === "in_progress" || status === "completed"
+        ? [{ text: content.slice(0, 512), status }]
+        : []
+    );
 }
+
+type Terminal = {
+  data: Buffer[] | null;
+  bytes: number;
+  result?: AcpToolReport.Terminal;
+};
 
 /** One live turn only. Remote IDs, protocol details and compaction
  * contents stay out of the display history. */
 export class AcpTurnEvents {
   private ids = new Map<string, string>();
   private pictures = new Map<string, Picture>();
+  private terminals = new Map<string, Terminal>();
+  private references = new Map<string, string>();
   private usage: Activity.Usage = { total: 0 };
   reset() {
     this.ids.clear();
     this.pictures.clear();
+    this.terminals.clear();
+    this.references.clear();
     this.usage = { total: 0 };
   }
   private id(key: string) {
@@ -37,29 +57,112 @@ export class AcpTurnEvents {
     if (this.ids.size < 512 && key.length <= 1024) this.ids.set(key, id);
     return id;
   }
+
+  // A terminal has its own ID in v2. Only an explicit content reference
+  // links it to a tool. Both adapters report exit before the final tool status.
+  terminal(update: ToolCallUpdate) {
+    const { content, toolCallId } = update;
+    if (content !== undefined) {
+      const id = content?.find(ToolCallContent.isTerminal)?.terminalId;
+      if (
+        id &&
+        id.length <= 512 &&
+        (this.references.has(toolCallId) || this.references.size < 512)
+      )
+        this.references.set(toolCallId, id);
+      else this.references.delete(toolCallId);
+    }
+    const id = this.references.get(toolCallId);
+    return id ? this.terminals.get(id)?.result : undefined;
+  }
+
+  private collect(
+    update: Extract<
+      SessionUpdate,
+      { sessionUpdate: "terminal_update" | "terminal_output_chunk" }
+    >
+  ) {
+    const { terminalId: id } = update;
+    if (!id || id.length > 512) return;
+    let terminal = this.terminals.get(id);
+    if (!terminal) {
+      if (this.terminals.size >= 128) return;
+      terminal = { data: [], bytes: 0 };
+      this.terminals.set(id, terminal);
+    }
+    // A snapshot replaces all chunks, including a previously oversized stream.
+    const snapshot = update.sessionUpdate === "terminal_update";
+    if (snapshot && update.output !== undefined) {
+      terminal.bytes = 0;
+      terminal.data = [];
+      terminal.result = undefined;
+    }
+    const data = snapshot ? update.output?.data : update.data;
+    if (data && terminal.data) {
+      if (data.length > 87384 || terminal.data.length >= 4096)
+        terminal.data = null;
+      else {
+        const chunk = Buffer.from(data, "base64");
+        terminal.bytes += chunk.length;
+        if (terminal.bytes > 65536 || chunk.toString("base64") !== data)
+          terminal.data = null;
+        else terminal.data.push(chunk);
+      }
+    }
+    // Decode only once the command exits. A byte sequence or a sensitive
+    // value can span chunks. An invalid stream is discarded in full.
+    if (snapshot && update.exitStatus) {
+      terminal.result = {
+        exitCode: update.exitStatus.exitCode ?? undefined,
+        output: terminal.data
+          ? ToolReport.text(
+              Buffer.concat(terminal.data)
+                .toString("utf8")
+                .replaceAll("\r\n", "\n"),
+              65536
+            )
+          : undefined,
+      };
+      terminal.data = null;
+    }
+  }
+
   consume(u: SessionUpdate, cwd: string, send: (event: TurnEvent) => void) {
     const emit = (item: Activity.Item) => send({ type: "activity", item });
+    if (SessionUpdate.isCustom(u)) return false;
     switch (u.sessionUpdate) {
+      case "terminal_update":
+      case "terminal_output_chunk":
+        this.collect(u);
+        return true;
+      case "agent_message":
       case "agent_message_chunk": {
-        if (u.content.type !== "image") return false;
-        send({
-          type: "picture",
-          item: {
-            id: randomUUID(),
-            kind: "image",
-            source: "attached",
-            status: "unavailable",
-          },
-          data: u.content.data,
-          mime: u.content.mimeType,
-        });
-        return true;
+        const chunk = u.sessionUpdate === "agent_message_chunk";
+        const blocks = chunk ? [u.content] : (u.content ?? []);
+        let index = 0;
+        for (const block of blocks) {
+          if (!ContentBlock.isImage(block)) continue;
+          send({
+            type: "picture",
+            item: {
+              id: chunk
+                ? randomUUID()
+                : this.id("attachment:" + index + ":" + u.messageId),
+              kind: "image",
+              source: "attached",
+              status: "unavailable",
+            },
+            data: block.data,
+            mime: block.mimeType,
+          });
+          if (++index === 16) break;
+        }
+        // A complete message can contain both images and text.
+        return chunk && index > 0;
       }
-      case "plan":
-        emit({ kind: "plan", id: this.id("legacy"), tasks: tasks(u.entries) });
-        return true;
       case "plan_update": {
         const p = u.plan;
+        if (PlanUpdateContent.isCustom(p)) return false;
         emit({
           kind: "plan",
           id: this.id("plan:" + p.planId),
@@ -120,19 +223,22 @@ export class AcpTurnEvents {
         send({ type: "tokens", usage: next });
         return true;
       }
-      case "tool_call":
+      case "tool_call_content_chunk":
       case "tool_call_update": {
         const key = u.toolCallId;
         const old = this.pictures.get(key);
+        const chunk = u.sessionUpdate === "tool_call_content_chunk";
         const generation =
-          u.title === "Image generation" || u.name === "image_generation";
-        const image = u.content?.find(
-          (c) => c.type === "content" && c.content.type === "image"
-        );
+          !chunk &&
+          (u.title === "Image generation" || u.name === "image_generation");
+        const content = chunk ? [u.content] : u.content;
+        const image = content
+          ?.filter(ToolCallContent.isContent)
+          .find((c) => ContentBlock.isImage(c.content));
         if (!generation && !old && !image) return false;
         if (key.length > 512 || (!old && this.pictures.size >= 16))
           return !!generation;
-        const output = u.rawOutput;
+        const output = chunk ? undefined : u.rawOutput;
         const raw =
           output && typeof output === "object" && "savedPath" in output
             ? output.savedPath
@@ -148,13 +254,13 @@ export class AcpTurnEvents {
             old?.source ??
             (generation
               ? "generated"
-              : u.kind === "read"
+              : !chunk && u.kind === "read"
                 ? "viewed"
                 : "attached"),
           status:
-            u.status === "failed"
+            !chunk && (u.status === "failed" || u.status === "cancelled")
               ? "failed"
-              : u.status === "completed"
+              : !chunk && u.status === "completed"
                 ? "unavailable"
                 : "running",
           ...(Activity.imagePath(path)
@@ -164,7 +270,7 @@ export class AcpTurnEvents {
               : {}),
         };
         this.pictures.set(key, item);
-        if (image?.type === "content" && image.content.type === "image") {
+        if (image && ContentBlock.isImage(image.content)) {
           send({
             type: "picture",
             item: { ...item, status: "unavailable" },

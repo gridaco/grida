@@ -25,5 +25,6 @@ export type {
 } from "../../editor/lib/agent-chat/acp-contract";
 export {
   AcpAccessMode,
+  canReviseAcpMessage,
   AcpSettings,
 } from "../../editor/lib/agent-chat/acp-contract";

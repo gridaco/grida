@@ -6,7 +6,7 @@ import {
   type McpOperationContext,
   type McpOverAcpProvider,
   type McpServer,
-} from "@agentclientprotocol/sdk/unstable";
+} from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { AcpAgent } from "../acp-contract";
 
 type ToolResult = {
@@ -164,7 +164,7 @@ export class AcpMcp {
     this.source = undefined;
   }
 
-  // The new chat will attach its own source on session/load. A fork may
+  // The new chat will attach its own source on session/resume. A fork may
   // negotiate the catalog but must never obtain its parent's invocation grant.
   fork() {
     return this.register(true);
@@ -182,8 +182,8 @@ export class AcpMcp {
         )
           request.rejectSession("The Grida tool session is unavailable.");
         if (request.method !== "tools/call") return;
-        // The pinned Codex adapter omits attribution. Its unique root-only
-        // registration on this private pipe identifies the session instead.
+        // Codex may omit attribution. Its unique root-only registration
+        // on this private pipe identifies the session in that case.
         // Claude attributes calls and must explicitly name that same root.
         if (this.agent === "claude") request.requireSession();
         const turn = this.turn;

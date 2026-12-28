@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import type { SessionUpdate } from "@agentclientprotocol/sdk/unstable";
+import type { SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { AcpTurnEvents, type TurnEvent } from "./acp-turn-events";
+import { AcpToolReport } from "./acp-tool-report";
 import { TranscriptActivity as Activity } from "../../../editor/lib/agent-chat/transcript-activity";
 
 function harness() {
@@ -17,6 +18,57 @@ function harness() {
 }
 
 describe("display facts for a single live turn", () => {
+  it("links terminal output to its own tool and checks the whole stream only after exit", () => {
+    const { turn, receive, events } = harness();
+    const terminalId = "terminal";
+    const toolCallId = "tool";
+    const snapshot = { sessionUpdate: "terminal_update", terminalId } as const;
+    const data = (value: string) => Buffer.from(value).toString("base64");
+    const chunk = (value: string) =>
+      receive({
+        sessionUpdate: "terminal_output_chunk",
+        terminalId,
+        data: data(value),
+      });
+    const exitStatus = { exitCode: 0 };
+    expect(
+      turn.terminal({ toolCallId, content: [{ type: "terminal", terminalId }] })
+    ).toBeUndefined();
+    chunk("safe");
+    expect(turn.terminal({ toolCallId })).toBeUndefined();
+    receive({
+      ...snapshot,
+      output: { data: data("complete\r\n") },
+      exitStatus,
+    });
+    expect(turn.terminal({ toolCallId: "other" })).toBeUndefined();
+    expect(turn.terminal({ toolCallId })).toEqual({
+      output: "complete\n",
+      exitCode: 0,
+    });
+    turn.reset();
+    expect(turn.terminal({ toolCallId })).toBeUndefined();
+    chunk("pass");
+    chunk("word");
+    receive({ ...snapshot, exitStatus });
+    const update = {
+      sessionUpdate: "tool_call_update" as const,
+      kind: "execute",
+      toolCallId,
+      rawInput: { command: "check" },
+    };
+    const terminal = turn.terminal({
+      toolCallId,
+      content: [{ type: "terminal", terminalId }],
+    });
+    expect(terminal).toEqual({ exitCode: 0, output: undefined });
+    expect(AcpToolReport.read("/studio", update, undefined, terminal)).toEqual({
+      kind: "command",
+      command: "check",
+      exitCode: 0,
+    });
+    expect(events).toEqual([]);
+  });
   it("revises and removes plans at a stable boundary without exposing source IDs", () => {
     const { receive, reply } = harness();
     const planId = "provider-secret";
@@ -69,7 +121,11 @@ describe("display facts for a single live turn", () => {
     const { receive, reply, events } = harness();
     const secret = { type: "text", text: "private text" } as const;
     for (let i = 0; i < 9; i++)
-      receive({ sessionUpdate: "agent_thought_chunk", content: secret });
+      receive({
+        sessionUpdate: "agent_thought_chunk",
+        messageId: "thought",
+        content: secret,
+      });
     expect(events).toEqual([]);
     const compactionId = "private compact";
     receive({
@@ -107,12 +163,38 @@ describe("display facts for a single live turn", () => {
     receive({ sessionUpdate: "token_usage", usage: { totalTokens: 3 } });
     expect(events.at(-1)).toEqual({ type: "tokens", usage: { total: 3 } });
   });
+  it("extracts images without consuming text in a complete message", () => {
+    const { receive, events } = harness();
+    const image = {
+      type: "image",
+      mimeType: "image/png",
+      data: "test",
+    } as const;
+    expect(
+      receive({
+        sessionUpdate: "agent_message",
+        messageId: "message",
+        content: [{ type: "text", text: "Preview" }, image],
+      })
+    ).toBe(false);
+    expect(
+      receive({
+        sessionUpdate: "agent_message_chunk",
+        messageId: "message",
+        content: image,
+      })
+    ).toBe(true);
+    expect(events).toMatchObject([
+      { type: "picture", item: { source: "attached" }, data: "test" },
+      { type: "picture", item: { source: "attached" }, data: "test" },
+    ]);
+  });
   it("keeps generated images separate from messages and ignores private or remote file references", () => {
     const { events, receive } = harness();
     const toolCallId = "private id";
     expect(
       receive({
-        sessionUpdate: "tool_call",
+        sessionUpdate: "tool_call_update",
         toolCallId,
         title: "Image generation",
         status: "in_progress",
@@ -148,7 +230,7 @@ describe("display facts for a single live turn", () => {
       "/studio/.private/a.png",
     ]) {
       receive({
-        sessionUpdate: "tool_call",
+        sessionUpdate: "tool_call_update",
         toolCallId: savedPath,
         title: "Image generation",
         status: "completed",

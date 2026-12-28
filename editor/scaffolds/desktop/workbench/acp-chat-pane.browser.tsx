@@ -1957,6 +1957,7 @@ it("cancels an inline edit without branching and forks only from the reply", asy
   const { dispatch } = setup({
     messages: [request, response],
     canFork: true,
+    reviseBefore: [request.id],
     draft: "Unsent",
   });
   await userEvent.hover(page.getByText(request.text, { exact: true }));
@@ -1974,10 +1975,10 @@ it("cancels an inline edit without branching and forks only from the reply", asy
   await expect.element(input).toHaveTextContent("Unsent");
 });
 
-it("edits in place, preserves the source draft and suppresses concurrent resubmission", async () => {
-  const { dispatch } = setup({
+it("keeps a refused edit and the composer draft until the replacement arrives", async () => {
+  const { dispatch, update } = setup({
     messages: [request, response],
-    canFork: true,
+    reviseBefore: [request.id],
     draft: "Keep this",
   });
   const pending = Promise.withResolvers<void>();
@@ -1988,21 +1989,36 @@ it("edits in place, preserves the source draft and suppresses concurrent resubmi
     name: "Replacement message",
   });
   await expect.element(replacement).toHaveValue(request.text);
-  await expect.element(page.getByText(/Sends in a new chat/)).toBeVisible();
+  await expect
+    .element(
+      page.getByText(
+        "Replaces this and 1 later message. Completed work isn’t undone."
+      )
+    )
+    .toBeVisible();
   await replacement.fill("Check the tests");
   await userEvent.keyboard("{Enter}{Enter}");
   await expect.element(replacement).toHaveAttribute("readonly");
   await expect.element(input).toHaveTextContent("Keep this");
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({
-    type: "fork",
+    type: "revise",
     chatId: "current",
     messageId: "question",
     text: "Check the tests",
   });
+  update({ error: "Couldn't replace this message." });
   pending.resolve();
   await expect.element(replacement).not.toHaveAttribute("readonly");
-  await userEvent.keyboard("{Escape}");
+  await expect.element(replacement).toHaveValue("Check the tests");
+  update({ error: undefined });
+  await userEvent.keyboard("{Enter}");
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  const revised = { ...request, id: "changed", text: "Check the tests" };
+  update({ messages: [revised, response], reviseBefore: [revised.id] });
   await expect.element(replacement).not.toBeInTheDocument();
+  await expect.element(input).toHaveTextContent("Keep this");
+  await userEvent.hover(page.getByText(revised.text, { exact: true }));
+  await expect.element(button("Edit and resubmit")).toBeEnabled();
 });
 
 it("shows conversation navigation only with a wide gutter and jumps to a loaded request", async () => {
@@ -2087,30 +2103,22 @@ it("only offers edits and reply forks at supported history boundaries", async ()
     ],
     canFork: true,
   });
-  await expect.element(button("Edit and resubmit")).toBeInTheDocument();
+  await expect.element(button("Edit and resubmit")).not.toBeInTheDocument();
   await expect.element(button("Fork chat")).toBeInTheDocument();
-  update({ forkBefore: ["second"] });
-  await expect
-    .poll(() => button("Edit and resubmit").elements().length)
-    .toBe(2);
-  await userEvent.hover(page.getByText("Again"));
-  await button("Edit and resubmit").last().click();
+  update({ forkBefore: ["second"], reviseBefore: [request.id] });
+  await userEvent.hover(page.getByText(request.text, { exact: true }));
+  await button("Edit and resubmit").click();
   const replacement = page.getByRole("textbox", {
     name: "Replacement message",
   });
-  await expect.element(replacement).toHaveValue("Again");
-  await replacement.fill("Try another approach");
-  await userEvent.keyboard("{Enter}");
-  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
-    type: "fork",
-    chatId: view.chatId,
-    messageId: "second",
-    text: "Try another approach",
-  });
-  await button("Cancel").click();
+  await expect.element(replacement).toHaveValue(request.text);
+  await expect
+    .element(page.getByText(/Replaces this and 3 later messages/))
+    .toBeVisible();
+  await userEvent.keyboard("{Escape}");
   await userEvent.hover(page.getByText("Found it."));
   await button("Fork chat").first().click();
-  expect(dispatch).toHaveBeenLastCalledWith({
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
     type: "fork",
     chatId: view.chatId,
     messageId: "reply",
@@ -2131,6 +2139,7 @@ it("keeps grouped tool outcomes inspectable and allows a supported fork after a 
       },
     ],
     canFork: true,
+    reviseBefore: [request.id],
   });
   await expect.element(page.getByText("1 failed")).toBeVisible();
   const tools = page.getByRole("button", { name: /2 tool calls/ });
@@ -2138,6 +2147,14 @@ it("keeps grouped tool outcomes inspectable and allows a supported fork after a 
   await expect.element(page.getByText("Read index")).toBeVisible();
   await expect.element(page.getByText("Open notes")).toBeVisible();
   expect(dispatch).not.toHaveBeenCalled();
+  await userEvent.hover(page.getByText(request.text, { exact: true }));
+  await button("Edit and resubmit").click();
+  await expect
+    .element(
+      page.getByText("Replaces this message. Completed work isn’t undone.")
+    )
+    .toBeVisible();
+  await button("Cancel").click();
   await button("Fork chat").click();
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({
     type: "fork",
@@ -2383,6 +2400,7 @@ it("renders a video target beside the note without leaking model context into th
     film: { projectId: "film", channel: "window" },
     draft: "Unsent",
     canFork: true,
+    reviseBefore: [request.id],
     messages: [
       {
         ...request,

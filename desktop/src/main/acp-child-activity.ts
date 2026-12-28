@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type {
-  SessionNotification,
+import {
+  ContentBlock,
   SessionUpdate,
-  ToolKind,
-} from "@agentclientprotocol/sdk/unstable";
+  type UpdateSessionNotification,
+  type ToolKind,
+} from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { ChildActivity } from "../../../editor/lib/agent-chat/child-activity";
 
 const { limits } = ChildActivity;
@@ -80,6 +81,18 @@ type Delivery = {
   text: string;
 };
 
+function snapshot(content: ContentBlock[] | null) {
+  // One extra character records an overrun without retaining the payload.
+  const max = limits.text + 1;
+  let text = "";
+  for (const block of content ?? []) {
+    if (ContentBlock.isText(block))
+      text += block.text.slice(0, max - text.length);
+    if (text.length >= max) break;
+  }
+  return text;
+}
+
 class Child {
   readonly id = randomUUID();
   title?: string;
@@ -92,7 +105,7 @@ class Child {
   status: ChildActivity["status"] = "uncertain";
   waiting = false;
   truncated = false;
-  lastMessage?: string;
+  private readonly messages = new Map<string, string>();
   readonly tools = new Map<string, ChildActivity.Tool>();
 
   constructor(readonly parent: Child | undefined) {}
@@ -102,7 +115,8 @@ class Child {
   }
 
   beginTurn() {
-    this.assignment = this.lastMessage = undefined;
+    this.assignment = undefined;
+    this.messages.clear();
     this.assignmentSource = this.handbackSource = undefined;
     this.text = this.handback = "";
     this.tools.clear();
@@ -157,19 +171,60 @@ class Child {
     return this.report();
   }
 
-  append(text: string, messageId?: string | null) {
-    if (!text) return consumed;
-    const room = limits.text - this.text.length;
-    if (!room && this.truncated) return consumed;
-    if (messageId && messageId !== this.lastMessage && this.text)
-      text = "\n\n" + text;
-    if (identifier(messageId)) this.lastMessage = messageId;
+  message(update: Event<"agent_message" | "agent_message_chunk">) {
+    const { messageId } = update;
+    if (!identifier(messageId) || update.content === undefined) return consumed;
+    const chunk = update.sessionUpdate === "agent_message_chunk";
+    const text = chunk
+      ? ContentBlock.isText(update.content)
+        ? update.content.text
+        : ""
+      : snapshot(update.content);
+    const prior = this.messages.get(messageId) ?? "";
+    if (!text && (chunk || !prior)) return consumed;
+    const separator = !prior && this.text ? 2 : 0;
+    const room =
+      limits.text - this.text.length - separator + (chunk ? 0 : prior.length);
+    if (text && (room <= 0 || (!prior && this.messages.size >= 256))) {
+      if (this.truncated) return consumed;
+      this.truncated = true;
+      return this.report();
+    }
     if (text.length > room) this.truncated = true;
-    this.text += text.slice(0, room);
+    const next = (chunk ? prior : "") + text.slice(0, room);
+    let start = 0;
+    if (prior && !chunk) {
+      for (const [id, value] of this.messages) {
+        if (id === messageId) break;
+        start += value.length + 2;
+      }
+    }
+    if (next) this.messages.set(messageId, next);
+    else this.messages.delete(messageId);
+    const before = this.text.length;
+    this.text = [...this.messages.values()].join("\n\n");
+    // A complete message replaces earlier chunks. Keep later tool positions
+    // attached to the text they followed, including after a message clears.
+    if (prior && !chunk && this.text.length !== before) {
+      const delta = this.text.length - before;
+      const end = start + prior.length;
+      for (const [key, tool] of this.tools) {
+        const offset = tool.textOffset;
+        if (offset === undefined || offset <= Math.min(start, end + delta))
+          continue;
+        this.tools.set(key, {
+          ...tool,
+          textOffset: Math.max(
+            0,
+            offset >= end ? offset + delta : Math.min(offset, end + delta)
+          ),
+        });
+      }
+    }
     return this.report();
   }
 
-  tool(update: Event<"tool_call" | "tool_call_update">) {
+  tool(update: Event<"tool_call_update">) {
     if (!identifier(update.toolCallId)) return consumed;
     const previous = this.tools.get(update.toolCallId);
     if (!previous && this.tools.size >= limits.tools) {
@@ -179,13 +234,26 @@ class Child {
     }
     // Neither the supplied title nor a tool's opaque arguments are a safe
     // summary. A child can use its own tools with unrelated schemas.
-    const status = update.status ?? previous?.status ?? "running";
+    const status = update.status;
     this.tools.set(update.toolCallId, {
       id: previous?.id ?? randomUUID(),
       textOffset: previous?.textOffset ?? this.text.length,
-      title: update.kind ? actions[update.kind] : (previous?.title ?? "Tool"),
+      title:
+        update.kind === undefined
+          ? (previous?.title ?? "Tool")
+          : update.kind && Object.hasOwn(actions, update.kind)
+            ? actions[update.kind]
+            : "Tool",
       status:
-        status === "pending" || status === "in_progress" ? "running" : status,
+        status === undefined
+          ? (previous?.status ?? "running")
+          : status === "completed" || status === "failed"
+            ? status
+            : status === "pending" ||
+                status === "in_progress" ||
+                status === "paused"
+              ? "running"
+              : "uncertain",
     });
     return this.report();
   }
@@ -220,13 +288,17 @@ export class AcpChildActivity {
     if (child) return { id: child.id, name: child.name };
   }
 
-  route(root: string, { sessionId, update }: SessionNotification): Routed {
+  route(
+    root: string,
+    { sessionId, update }: UpdateSessionNotification
+  ): Routed {
     if (this.root !== root) {
       this.reset();
       this.root = root;
     }
     const session = this.sessions.get(sessionId);
     if (sessionId !== root && !session) return pass;
+    if (SessionUpdate.isCustom(update)) return consumed;
     if (update.sessionUpdate === "subagent_update") {
       const id = update.sessionId;
       if (!identifier(id) || id === root) return consumed;
@@ -250,7 +322,12 @@ export class AcpChildActivity {
 
     if (session) return this.content(session, update);
 
-    const meta = update._meta?.claudeCode;
+    const meta =
+      update._meta &&
+      typeof update._meta === "object" &&
+      "claudeCode" in update._meta
+        ? update._meta.claudeCode
+        : undefined;
     const claudeCode = meta && typeof meta === "object" ? meta : undefined;
     const launch =
       claudeCode && "parentToolUseId" in claudeCode
@@ -260,10 +337,7 @@ export class AcpChildActivity {
     const group =
       typeof launch === "string" ? this.delegation(launch) : undefined;
     if (launch != null && !group) return consumed;
-    if (
-      update.sessionUpdate === "tool_call" ||
-      update.sessionUpdate === "tool_call_update"
-    ) {
+    if (update.sessionUpdate === "tool_call_update") {
       // When the adapter keeps a launch as a tool, its terminal update is
       // also the only completion signal for the multiplexed child.
       const name =
@@ -276,6 +350,7 @@ export class AcpChildActivity {
         if (!child) return consumed;
         if (update.status === "completed" || update.status === "failed")
           child.status = update.status;
+        if (update.status === "cancelled") child.status = "cancelled";
         return child.report();
       }
       // Some progress updates omit the parent tag supplied at tool start.
@@ -301,12 +376,11 @@ export class AcpChildActivity {
   }
 
   private content(child: Child, update: SessionUpdate) {
+    if (SessionUpdate.isCustom(update)) return consumed;
     switch (update.sessionUpdate) {
+      case "agent_message":
       case "agent_message_chunk":
-        return update.content.type === "text"
-          ? child.append(update.content.text, update.messageId)
-          : consumed;
-      case "tool_call":
+        return child.message(update);
       case "tool_call_update":
         return child.tool(update);
       default:
@@ -328,10 +402,9 @@ export class AcpChildActivity {
       delivery = { text: "" };
       this.deliveries.set(key, delivery);
     }
-    // One extra character records an overrun without retaining the payload.
     const max = limits.text + 1;
     if (update.sessionUpdate === "session_message_chunk") {
-      if (update.content.type !== "text" || delivery.text.length >= max)
+      if (!ContentBlock.isText(update.content) || delivery.text.length >= max)
         return consumed;
       delivery.text += update.content.text.slice(0, max - delivery.text.length);
     } else {
@@ -342,14 +415,7 @@ export class AcpChildActivity {
         delivery.recipient = identifier(recipientSessionId)
           ? recipientSessionId
           : null;
-      if (content !== undefined) {
-        delivery.text = "";
-        for (const block of content ?? []) {
-          if (block.type === "text")
-            delivery.text += block.text.slice(0, max - delivery.text.length);
-          if (delivery.text.length >= max) break;
-        }
-      }
+      if (content !== undefined) delivery.text = snapshot(content);
     }
 
     const { sender: from, recipient: to, text } = delivery;

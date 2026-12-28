@@ -60,6 +60,9 @@ editing the deck. Clicking **Send** or pressing Enter uses your **Follow-up
 behavior** preference under **Settings → Personalization**. The default is
 **Queue**.
 
+In the Desktop development preview, Codex supports **Steer**. Claude
+queues follow-ups for the next turn, even when you prefer steering.
+
 **Steer** addresses the running turn you see and uses that turn's model,
 effort, and permissions. You can steer with Ultra selected. Steering an active
 Plan keeps it read-only, and steering a Goal keeps its objective. Compatible

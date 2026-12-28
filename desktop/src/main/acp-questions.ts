@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type {
-  CreateElicitationRequest,
-  CreateElicitationResponse,
+import {
+  type CreateElicitationRequest,
+  type CreateElicitationResponse,
   SessionUpdate,
-} from "@agentclientprotocol/sdk/unstable";
+} from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { AcpAgent, AcpQuestion } from "../acp-contract";
 
 export type QuestionEvent =
@@ -176,15 +176,15 @@ export class AcpQuestions {
   /** Consume the built-in question's own tool lifecycle so the survey and
    * its receipt are the only visible rows for this interaction. */
   observe(sessionId: string, update: SessionUpdate): boolean {
-    if (
-      update.sessionUpdate !== "tool_call" &&
-      update.sessionUpdate !== "tool_call_update"
-    )
-      return false;
+    if (!SessionUpdate.isToolCallUpdate(update)) return false;
     if (!text(update.toolCallId)) return false;
     const tool = toolKey(sessionId, update.toolCallId);
     const question = update.name === "AskUserQuestion" || this.tools.has(tool);
-    if (update.status === "completed" || update.status === "failed") {
+    if (
+      update.status === "completed" ||
+      update.status === "failed" ||
+      update.status === "cancelled"
+    ) {
       this.tools.delete(tool);
       for (const pending of this.pending.values())
         if (pending.tool === tool) pending.finish({ action: "cancel" });

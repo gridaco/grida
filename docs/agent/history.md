@@ -322,17 +322,24 @@ With **Grida** you can revise the current chat or start a separate one.
   the chat. Use the file's editor to undo earlier file changes.
 
 With **Claude or Codex** in the Desktop development preview, wait for the
-chat to finish and the queue to empty. At supported points in the chat,
-hover over the message you want to work from.
+reply to finish and the queue to empty.
 
-- On a message you sent, choose **Edit and resubmit**. **Cancel** leaves
-  everything in place. **Send** starts a new chat with the conversation up
-  to that message and sends your replacement. Editing the first message
-  starts fresh.
-- On an answer, choose **Fork chat** to keep the conversation through that
-  answer and start with an empty composer.
+- Hover over a sent text message and choose **Edit and resubmit**. Check
+  how many later messages will be replaced. **Cancel** leaves the chat
+  unchanged. **Send** replaces that turn and everything after it in the
+  same chat. Your unsent draft stays in the composer.
+- To keep both versions, choose **Fork chat** on an answer. A separate
+  chat opens with the conversation through that answer and an empty composer.
+  Use **`/fork`** to copy the whole conversation.
 
-The original chat keeps its draft. Both chats use the same project files.
+Edit appears only where the agent can return to the point before a message.
+Both agents currently skip the first message. Claude can also exclude
+messages before a compaction. Messages with a captured selection or frame
+keep their original context and cannot be edited.
+
+Both chats share the project files. Editing a message leaves previous file
+changes in place. If the agent cannot confirm the change, Desktop keeps your
+replacement available to copy and does not send it automatically.
 
 ## Ask a side question
 

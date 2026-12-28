@@ -27,7 +27,9 @@ import {
   type ReadImage,
 } from "@/kits/agent-chat/transcript-activity";
 import {
+  type ChatMessageEdit,
   ChatMessageView,
+  messageRevisionNote,
   ChatResponseCards,
   PendingTurnIndicator,
   workspace_links,
@@ -75,7 +77,25 @@ const localHistory = {
 
 export type AcpTranscriptHandle = { openFind(): void };
 type Revision = { id: string; text: string };
-type Fork = (messageId: string, text?: string) => void;
+
+/** Count displayed messages, including steers but excluding empty replies and
+ * additional text fragments of a reply interrupted by tools. */
+function subsequentMessages(rows: Row[][], index: number) {
+  let count = 0;
+  for (let i = index + 1; i < rows.length; i++) {
+    let visible = false;
+    for (const row of rows[i]) {
+      if (row.kind === "message" && row.message.steering) count++;
+      else if (
+        row.kind === "message" ||
+        (row.kind === "activity" && row.item.kind === "image")
+      )
+        visible = true;
+    }
+    if (visible) count++;
+  }
+  return count;
+}
 
 export function AcpTranscript({
   ref,
@@ -147,14 +167,9 @@ export function AcpTranscript({
     );
   }, []);
   const dismiss = useCallback(() => setFind(undefined), []);
-  const fork = useCallback<Fork>(
-    (messageId, text) => {
-      void controller.dispatch({
-        type: "fork",
-        chatId,
-        messageId,
-        ...(text !== undefined && { text }),
-      });
+  const fork = useCallback(
+    (messageId: string) => {
+      void controller.dispatch({ type: "fork", chatId, messageId });
     },
     [controller, chatId]
   );
@@ -175,6 +190,32 @@ export function AcpTranscript({
     () => rows.flat().filter((row) => row.kind === "message"),
     [rows]
   );
+  // The confirmed replacement has a new id. A receipt alone doesn't mean
+  // the edit was applied, and a refused revision must keep the user's text.
+  let editor: ChatMessageEdit | undefined;
+  if (edit) {
+    const { id, text } = edit;
+    const index = messages.findIndex((message) => message.id === id);
+    if (index === -1) setEdit(undefined);
+    else {
+      const issue = AcpChatController.revisionIssue(text);
+      editor = {
+        text,
+        submitting: state.pending === "revise",
+        submitDisabled: locked || !!issue || historyActions.get(id) !== "edit",
+        onChange: (value) => setEdit({ id, text: value }),
+        onCancel: () => setEdit(undefined),
+        onSubmit: () =>
+          void controller.dispatch({
+            type: "revise",
+            chatId,
+            messageId: id,
+            text,
+          }),
+        note: issue ?? messageRevisionNote(subsequentMessages(rows, index)),
+      };
+    }
+  }
   return (
     <workspace_links.Opener.Provider
       value={view.film ? null : openWorkspaceLink}
@@ -227,11 +268,9 @@ export function AcpTranscript({
               uncertain={message === last && status === "uncertain"}
               reveal={find?.reveal}
               dismiss={dismiss}
-              edit={edit?.id === message.id ? edit.text : undefined}
-              setEdit={setEdit}
-              submitting={state.pending === "fork"}
+              edit={edit?.id === message.id ? editor : undefined}
               disabled={locked || (!!edit && edit.id !== message.id)}
-              revise={action === "edit" ? fork : undefined}
+              onEdit={action === "edit" ? setEdit : undefined}
               fork={action === "fork" ? fork : undefined}
             />
           );
@@ -352,10 +391,8 @@ function TranscriptMessage({
   reveal,
   dismiss,
   edit,
-  setEdit,
-  submitting,
+  onEdit,
   disabled,
-  revise,
   fork,
 }: {
   bindReply?: Ref<HTMLDivElement>;
@@ -368,11 +405,9 @@ function TranscriptMessage({
   uncertain: boolean;
   reveal?: string;
   dismiss: () => void;
-  edit?: string;
-  setEdit: (draft?: Revision) => void;
-  submitting: boolean;
+  edit?: ChatMessageEdit;
+  onEdit?: (draft: Revision) => void;
   disabled: boolean;
-  revise?: (messageId: string, text: string) => void;
   fork?: (messageId: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -519,9 +554,7 @@ function TranscriptMessage({
                 completed={false}
                 hidden={false}
                 reveal={reveal === messageId}
-                setEdit={setEdit}
                 disabled={disabled}
-                submitting={false}
               />
               {steering.uncertain && (
                 <p className="text-muted-foreground text-right text-xs">
@@ -552,11 +585,9 @@ function TranscriptMessage({
             }
             hidden={!final}
             reveal={reveal === messageId}
-            edit={edit}
-            setEdit={setEdit}
+            edit={final ? edit : undefined}
+            onEdit={final ? onEdit : undefined}
             disabled={disabled}
-            submitting={submitting}
-            revise={final ? revise : undefined}
             fork={final ? fork : undefined}
           />
         );
@@ -597,10 +628,8 @@ const Bubble = memo(function Bubble({
   hidden,
   reveal,
   edit,
-  setEdit,
-  submitting,
+  onEdit,
   disabled,
-  revise,
   fork,
 }: {
   ref?: Ref<HTMLDivElement>;
@@ -614,19 +643,14 @@ const Bubble = memo(function Bubble({
   completed: boolean;
   hidden: boolean;
   reveal: boolean;
-  edit?: string;
-  setEdit: (draft?: Revision) => void;
-  submitting: boolean;
+  edit?: ChatMessageEdit;
+  onEdit?: (draft: Revision) => void;
   disabled: boolean;
-  revise?: (messageId: string, text: string) => void;
   fork?: (messageId: string) => void;
 }) {
   const openWeb = useContext(BrowserOpen);
   const cards =
     completed && openWeb ? ResponseCards.forReply({ text }) : undefined;
-  const tooLong = edit !== undefined && AcpChatController.tooLong(edit);
-  const forkCommand =
-    edit !== undefined && /^\/fork(?:\s|$)/i.test(edit.trimStart());
   return (
     <ChatMessageView
       ref={ref}
@@ -642,7 +666,7 @@ const Bubble = memo(function Bubble({
         sentAtMs: at,
         hidden,
         disabled,
-        onEdit: revise ? () => setEdit({ id: sourceId, text }) : undefined,
+        onEdit: onEdit ? () => onEdit({ id: sourceId, text }) : undefined,
         extra: (
           <>
             {fork && (
@@ -655,23 +679,7 @@ const Bubble = memo(function Bubble({
           </>
         ),
       }}
-      edit={
-        edit !== undefined
-          ? {
-              text: edit,
-              submitting,
-              submitDisabled: disabled || tooLong || !revise || forkCommand,
-              onChange: (value) => setEdit({ id: sourceId, text: value }),
-              onCancel: () => setEdit(),
-              onSubmit: () => revise?.(sourceId, edit),
-              note: tooLong
-                ? "Shorten this message to 64 KiB or less."
-                : forkCommand
-                  ? "Use /fork in the composer to fork the full chat."
-                  : "Sends in a new chat with the current files.",
-            }
-          : undefined
-      }
+      edit={edit}
     />
   );
 });

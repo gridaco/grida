@@ -761,7 +761,8 @@ While a reply is running, press Enter or click Send to queue a follow-up.
 You can edit, reorder or remove waiting messages above the composer. Use
 **Steer** on a row to give that message to the current turn. To make Send
 steer by default, choose **Settings → Personalization → Follow-up behavior**
-with **⌘,**. This preference applies to all three agents in both windows.
+with **⌘,**. Both windows use this preference. Codex supports steering.
+Claude currently queues follow-ups for the next turn.
 
 A waiting message runs after the previous turn finishes normally. **Stop**
 pauses the queue until you choose **Resume**. Opening a saved project never
@@ -851,8 +852,10 @@ microphone off. The adjacent Native Chat playground covers Grida's own agent.
 
 Pop out the chat to keep working in the editor. The conversation follows
 the window, including its draft, tool requests and Stop button. An SVG
-selection captured on Send can receive undoable, unsaved edits. Fork and
-rewind affect conversations only.
+selection captured on Send can receive undoable, unsaved edits.
+[Edit and resubmit](../docs/agent/history.md#try-a-different-direction)
+replaces a text turn and later messages in the same chat. **Fork chat**
+starts a separate conversation. Both actions leave project files in place.
 
 Each chat remembers its own file and browser tabs. Open a link in a reply
 to show a project file in the main window, including when chat is detached.
@@ -881,6 +884,21 @@ The launcher keeps its browser profile and plaintext chat history under
 `~/Library/Application Support/Grida ACP Dev`. Local agents can also retain
 their own history. Use the standard launches above for a signed-in Grida
 account and the full desktop settings.
+
+### Verify local agent history
+
+Desktop uses ACP v2 for Claude and Codex. With both CLIs installed and
+signed in, run the opt-in check from the repo root.
+
+```sh
+GRIDA_DESKTOP_TEST_ACP=1 pnpm --dir desktop exec vitest run scripts/acp-smoke.test.ts
+```
+
+This uses real account quota. It sends synthetic markers in empty temporary
+projects, reopens the chats, edits an earlier turn and checks which markers
+the agent remembers. It also checks that an explicit fork has a separate
+session. The test runs without opening Electron. The CLIs may retain their
+own session history.
 
 ### Adding a chat backend or control
 

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   McpBindingErrorCode,
   withMcpRequestMeta,
-} from "@agentclientprotocol/sdk/unstable";
+} from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
   AcpClient,
   frameDigest,
@@ -29,14 +29,14 @@ afterEach(() => {
 function models(currentValue: string) {
   return [
     {
-      id: "model",
+      configId: "model",
       name: "Model",
       type: "select",
       category: "model",
       currentValue,
       options: [
         {
-          group: "local",
+          groupId: "local",
           name: "Local",
           options: [
             { value: "a", name: "Alpha" },
@@ -48,9 +48,13 @@ function models(currentValue: string) {
   ];
 }
 
-function effort(id: string, currentValue: string, levels = ["low", "high"]) {
+function effort(
+  configId: string,
+  currentValue: string,
+  levels = ["low", "high"]
+) {
   return {
-    id,
+    configId,
     name: "Effort",
     type: "select",
     category: "thought_level",
@@ -59,9 +63,9 @@ function effort(id: string, currentValue: string, levels = ["low", "high"]) {
   };
 }
 
-function speed(id: string, currentValue: string) {
+function speed(configId: string, currentValue: string) {
   return {
-    id,
+    configId,
     name: "Fast mode",
     type: "select",
     category: "speed",
@@ -75,7 +79,7 @@ function speed(id: string, currentValue: string) {
 
 function permissionMode(currentValue: string, values: string[]) {
   return {
-    id: "mode",
+    configId: "mode",
     name: "Mode",
     type: "select",
     category: "mode",
@@ -86,7 +90,7 @@ function permissionMode(currentValue: string, values: string[]) {
 
 function collaboration(currentValue: string) {
   return {
-    id: "collaboration_mode",
+    configId: "collaboration_mode",
     name: "Collaboration mode",
     type: "select",
     category: "collaboration_mode",
@@ -144,13 +148,23 @@ function peer(
   function update(update: object, id = sessionId) {
     send({ method: "session/update", params: { sessionId: id, update } });
   }
+  function finish(
+    id: number,
+    stopReason = "end_turn",
+    messageId = "prompt-" + id
+  ) {
+    update({ sessionUpdate: "state_update", state: "running" });
+    send({ id, result: { messageId } });
+    update({ sessionUpdate: "state_update", state: "idle", stopReason });
+  }
   function request(id: number, chat = sessionId) {
     send({
       id,
       method: "session/request_permission",
       params: {
         sessionId: chat,
-        toolCall: { toolCallId: "tool", title: "Edit README" },
+        title: "Edit README",
+        subject: { type: "tool_call", toolCall: { toolCallId: "tool" } },
         options: [
           { optionId: "ok", name: "Allow this edit", kind: "allow_once" },
           { optionId: "no", name: "Reject this edit", kind: "reject_once" },
@@ -158,21 +172,20 @@ function peer(
       },
     });
   }
-  async function handshake(
-    loadSession = true,
+  async function handshake({
     fork = false,
     mcp = false,
     options = false,
     quota = false,
-    image = false
-  ) {
+    image = false,
+  } = {}) {
     const initialize = await read();
     expect(initialize).toMatchObject({
       method: "initialize",
       params: {
-        protocolVersion: 1,
-        clientCapabilities: {
-          session: { cursors: {} },
+        protocolVersion: 2,
+        capabilities: {
+          session: { rewind: {}, promptSuggestions: {} },
           elicitation: { form: {} },
         },
       },
@@ -180,26 +193,24 @@ function peer(
     send({
       id: initialize.id,
       result: {
-        protocolVersion: 1,
+        protocolVersion: 2,
+        info: { name: agent, version: "1.0.0" },
         _meta: initializeMeta,
-        agentCapabilities: {
-          loadSession,
-          promptCapabilities: { image },
+        capabilities: {
           ...(quota && { quota: {} }),
-          mcpCapabilities: { http: true, acp: mcp },
-          ...((fork || options) && {
-            sessionCapabilities: {
-              ...(fork && { fork: {} }),
-              ...(options && { options: {} }),
-            },
-          }),
+          session: {
+            prompt: image ? { image: {} } : {},
+            mcp: { http: {}, ...(mcp && { acp: {} }) },
+            ...(fork && { fork: {} }),
+            ...(options && { options: {} }),
+          },
         },
       },
     });
   }
   async function start(configOptions: unknown[] = models("a"), fork = false) {
     const connecting = client.start(cwd);
-    await handshake(true, fork);
+    await handshake({ fork });
     const create = await read();
     expect(create.method).toBe("session/new");
     expect(create.params).toEqual({ cwd, mcpServers: [] });
@@ -218,6 +229,7 @@ function peer(
     read,
     send,
     update,
+    finish,
     request,
     start,
     handshake,
@@ -230,6 +242,7 @@ function peer(
 function text(value: string) {
   return {
     sessionUpdate: "agent_message_chunk",
+    messageId: "reply",
     content: { type: "text", text: value },
   };
 }
@@ -237,58 +250,49 @@ function text(value: string) {
 describe("ACP steering", () => {
   const supported = { steering: { supported: true } };
 
-  it.each(["claude", "codex"] as const)(
-    "injects one correction into the observed %s turn and ignores the echoed user message",
-    async (agent) => {
-      const p = peer(agent, undefined, supported);
-      expect(p.client.supportsSteering).toBe(false);
-      await p.start();
-      expect(p.client.supportsSteering).toBe(true);
-      await expect(p.client.steer("idle", "u1")).rejects.toThrow(
-        "Cannot steer"
-      );
-      const turn = p.client.prompt("edit", "u1");
-      const first = await p.read();
-      expect(first.method).toBe("session/prompt");
-      await expect(p.client.steer("stale", "u0")).rejects.toThrow(
-        "Cannot steer"
-      );
-      await expect(p.client.steer(" ", "u1")).rejects.toThrow("96 KiB");
-      await expect(p.client.steer("é".repeat(49_153), "u1")).rejects.toThrow(
-        "96 KiB"
-      );
+  it("injects one correction into the observed Codex turn and ignores the echoed user message", async () => {
+    const p = peer("codex", undefined, supported);
+    expect(p.client.supportsSteering).toBe(false);
+    await p.start();
+    expect(p.client.supportsSteering).toBe(true);
+    await expect(p.client.steer("idle", "u1")).rejects.toThrow("Cannot steer");
+    const turn = p.client.prompt("edit", "u1");
+    const first = await p.read();
+    expect(first.method).toBe("session/prompt");
+    await expect(p.client.steer("stale", "u0")).rejects.toThrow("Cannot steer");
+    await expect(p.client.steer(" ", "u1")).rejects.toThrow("96 KiB");
+    await expect(p.client.steer("é".repeat(49_153), "u1")).rejects.toThrow(
+      "96 KiB"
+    );
 
-      const steer = p.client.steer("Keep the title", "u1");
-      const correction = await p.read();
-      expect(correction).toMatchObject({
-        method: "_session/steering",
-        params: {
-          sessionId,
-          prompt: [{ type: "text", text: "Keep the title" }],
-          _meta: { steering: { idleBehavior: "promptRequired" } },
-        },
-      });
-      await expect(p.client.steer("duplicate", "u1")).rejects.toThrow(
-        "Cannot steer"
-      );
-      p.update({
-        sessionUpdate: "user_message_chunk",
-        messageId: "echo",
-        content: { type: "text", text: "Keep the title" },
-      });
-      p.send({ id: correction.id, result: { outcome: "injected" } });
-      expect(await steer).toBe("injected");
-      p.update(text("Done"));
-      p.send({ id: first.id, result: { stopReason: "end_turn" } });
-      expect(await turn).toBe("completed");
-      expect(p.events.filter((event) => event.type === "text")).toEqual([
-        { type: "text", text: "Done" },
-      ]);
-      await expect(p.client.steer("late", "u1")).rejects.toThrow(
-        "Cannot steer"
-      );
-    }
-  );
+    const steer = p.client.steer("Keep the title", "u1");
+    const correction = await p.read();
+    expect(correction).toMatchObject({
+      method: "_session/steering",
+      params: {
+        sessionId,
+        prompt: [{ type: "text", text: "Keep the title" }],
+        _meta: { steering: { idleBehavior: "promptRequired" } },
+      },
+    });
+    await expect(p.client.steer("duplicate", "u1")).rejects.toThrow(
+      "Cannot steer"
+    );
+    p.update({
+      sessionUpdate: "user_message_chunk",
+      messageId: "echo",
+      content: { type: "text", text: "Keep the title" },
+    });
+    p.send({ id: correction.id, result: { outcome: "injected" } });
+    expect(await steer).toBe("injected");
+    p.update(text("Done"));
+    p.finish(first.id);
+    expect(await turn).toBe("completed");
+    expect(p.events.filter((event) => event.type === "text")).toEqual([
+      { type: "text", text: "Done" },
+    ]);
+    await expect(p.client.steer("late", "u1")).rejects.toThrow("Cannot steer");
+  });
 
   it.each([undefined, false, "true"])(
     "requires explicit steering support, got %s",
@@ -305,7 +309,7 @@ describe("ACP steering", () => {
       await expect(p.client.steer("unsupported", "u1")).rejects.toThrow(
         "Cannot steer"
       );
-      p.send({ id: first.id, result: { stopReason: "end_turn" } });
+      p.finish(first.id);
       await turn;
     }
   );
@@ -317,7 +321,7 @@ describe("ACP steering", () => {
     const first = await p.read();
     const steer = p.client.steer("blue", "u1");
     const correction = await p.read();
-    p.send({ id: first.id, result: { stopReason: "end_turn" } });
+    p.finish(first.id);
     await turn;
     await expect(p.client.prompt("next", "u2")).rejects.toThrow("busy");
     p.send({
@@ -333,7 +337,7 @@ describe("ACP steering", () => {
     });
     await p.client.cancel();
     await expect(p.client.steer("late", "u2")).rejects.toThrow("Cannot steer");
-    p.send({ id: request.id, result: { stopReason: "cancelled" } });
+    p.finish(request.id, "cancelled");
     expect(await next).toBe("cancelled");
   });
 
@@ -360,7 +364,7 @@ describe("ACP steering", () => {
   );
 
   it("closes the session on a missing receipt before another turn can start", async () => {
-    const p = peer("claude", undefined, supported);
+    const p = peer("codex", undefined, supported);
     await p.start();
     const turn = p.client.prompt("edit", "u1");
     await p.read();
@@ -382,7 +386,7 @@ describe("AcpClient", () => {
     const data = "/9h7Lf/Z";
     expect(p.client.supportsImages).toBe(false);
     const opening = p.client.start(cwd);
-    await p.handshake(true, false, false, false, false, true);
+    await p.handshake({ image: true });
     const request = await p.read();
     p.send({ id: request.id, result: { sessionId } });
     await opening;
@@ -399,7 +403,7 @@ describe("AcpClient", () => {
         ],
       },
     });
-    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    p.finish(prompt.id);
     expect(await sending).toBe("completed");
     const other = peer();
     await other.start();
@@ -435,7 +439,7 @@ describe("AcpClient", () => {
     async (name) => {
       const p = peer(name);
       const preview = p.client.preview(cwd);
-      await p.handshake(true, false, false, true, true);
+      await p.handshake({ options: true, quota: true });
       const quota = await p.read();
       const options = await p.read();
       expect(quota).toMatchObject({ method: "quota/status", params: {} });
@@ -504,15 +508,15 @@ describe("AcpClient", () => {
     async (resume) => {
       const p = peer("claude");
       const starting = p.client.start(cwd, resume);
-      await p.handshake(true, false, false, false, true);
+      await p.handshake({ quota: true });
       const create = await p.read();
-      expect(create.method).toBe(resume ? "session/load" : "session/new");
+      expect(create.method).toBe(resume ? "session/resume" : "session/new");
       // Neither new nor restored sessions override the agent's permission
       // mode, available tools, configuration sources or normal MCP settings.
       expect(create.params).toEqual({
         cwd,
         mcpServers: [],
-        ...(resume && { sessionId: resume }),
+        ...(resume && { sessionId: resume, replayFrom: { type: "start" } }),
       });
       p.send({ id: create.id, result: resume ? {} : { sessionId } });
       expect(await starting).toBe(sessionId);
@@ -530,7 +534,7 @@ describe("AcpClient", () => {
       };
       push([pool]);
       push([]);
-      p.send({ id: sent.id, result: { stopReason: "end_turn" } });
+      p.finish(sent.id);
       expect(await prompt).toBe("completed");
       expect(p.events.filter((e) => e.type === "quota")).toEqual([
         { type: "quota", quota: { pools: [] } },
@@ -558,7 +562,7 @@ describe("AcpClient", () => {
       .spyOn(AbortSignal, "timeout")
       .mockReturnValueOnce(timeout.signal);
     try {
-      await p.handshake(true, false, false, false, true);
+      await p.handshake({ quota: true });
       const request = await p.read();
       await pending;
       expect(request.method).toBe("quota/status");
@@ -587,7 +591,7 @@ describe("AcpClient", () => {
         cwd,
         name === "claude" ? sessionId : undefined
       );
-      await p.handshake(true, false, false, true);
+      await p.handshake({ options: true });
       const request = await p.read();
       expect(request.method).toBe("session/options");
       expect(request.params).toEqual(
@@ -617,15 +621,16 @@ describe("AcpClient", () => {
     }
   );
 
-  it("never opens a chat to preview settings when the peer lacks options or load support", async () => {
-    for (const load of [true, false]) {
+  it.each([undefined, sessionId])(
+    "never opens a chat to preview settings without session/options (%s)",
+    async (id) => {
       const p = peer();
-      const pending = p.client.preview(cwd, sessionId);
-      await p.handshake(load, false, false, !load);
+      const pending = p.client.preview(cwd, id);
+      await p.handshake();
       expect(await pending).toBeUndefined();
       expect(p.child.stdin.readableLength).toBe(0);
     }
-  });
+  );
 
   it.each([
     ["Gamma 9", "g"],
@@ -640,7 +645,7 @@ describe("AcpClient", () => {
       const p = peer("claude");
       const options = [
         {
-          id: "model",
+          configId: "model",
           category: "model",
           name: "Model",
           type: "select",
@@ -668,6 +673,7 @@ describe("AcpClient", () => {
       expect(request.params).toEqual({
         sessionId,
         configId: "model",
+        type: "id",
         value: "o1",
       });
       p.send({
@@ -699,32 +705,30 @@ describe("AcpClient", () => {
     );
   });
 
-  it("withdraws writes on Claude’s first Plan notification for the current turn", async () => {
+  it("withdraws writes when Claude enters Plan on the current session", async () => {
     const p = peer("claude");
-    await p.start([permissionMode("auto", ["auto", "plan"])]);
+    const config = (mode: string) => [permissionMode(mode, ["auto", "plan"])];
+    await p.start(config("auto"));
     const update = {
-      sessionUpdate: "current_mode_update",
-      currentModeId: "plan",
+      sessionUpdate: "config_option_update",
+      configOptions: config("plan"),
     };
-    p.update(update);
-    // Wait for the stream to deliver the idle update before starting a turn.
-    p.update({ sessionUpdate: "usage_update", used: 1, size: 100 });
-    await vi.waitFor(() => expect(p.events.at(-1)?.type).toBe("usage"));
     const pending = p.client.prompt("Plan this change");
     const request = await p.read();
     p.update(update, "other");
     p.update(update);
-    p.update({ ...update, currentModeId: "auto" });
-    p.send({ id: request.id, result: { stopReason: "end_turn" } });
+    p.update(update);
+    p.update({ ...update, configOptions: config("auto") });
+    p.finish(request.id);
     await pending;
-    expect(p.events).toEqual([
-      expect.objectContaining({
-        type: "models",
-        mode: expect.objectContaining({ selected: "auto" }),
-      }),
-      { type: "usage", used: 1, size: 100 },
-      { type: "planStarted" },
-    ]);
+    expect(
+      p.events.filter((event) => event.type === "planStarted")
+    ).toHaveLength(1);
+    expect(
+      p.events
+        .filter((event) => event.type === "models")
+        .map((event) => event.mode?.selected)
+    ).toEqual(["auto", "plan", "plan", "auto"]);
   });
 
   it("keeps one session for consecutive prompts, projects only current text and merges partial tool updates", async () => {
@@ -743,7 +747,7 @@ describe("AcpClient", () => {
     p.update({ ...text("private"), sessionUpdate: "agent_thought_chunk" });
     p.update(text("the docs."));
     p.update({
-      sessionUpdate: "tool_call",
+      sessionUpdate: "tool_call_update",
       toolCallId: "tool",
       title: "Read file",
       status: "in_progress",
@@ -753,7 +757,7 @@ describe("AcpClient", () => {
       toolCallId: "tool",
       status: "completed",
     });
-    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    p.finish(prompt.id);
     expect(await first).toBe("completed");
     expect(p.events.slice(1)).toEqual([
       { type: "text", text: "Checking " },
@@ -781,18 +785,44 @@ describe("AcpClient", () => {
       method: "session/prompt",
       params: { sessionId },
     });
-    p.send({ id: next.id, result: { stopReason: "end_turn" } });
+    p.finish(next.id);
     expect(await second).toBe("completed");
   });
 
-  it("merges independent file and diff snapshots without retaining tool data or peer ids", async () => {
+  it.each(["acknowledgement", "idle"])(
+    "waits for both insertion and the session outcome when %s arrives first",
+    async (first) => {
+      const p = peer();
+      await p.start([]);
+      const turn = p.client.prompt("Hello");
+      const { id, params } = await p.read();
+      expect(params).toMatchObject({ idempotencyKey: expect.any(String) });
+      const ack = () => p.send({ id, result: { messageId: "inserted" } });
+      const idle = () =>
+        p.update({
+          sessionUpdate: "state_update",
+          state: "idle",
+          stopReason: "end_turn",
+        });
+      const [early, late] = first === "idle" ? [idle, ack] : [ack, idle];
+      p.update({ sessionUpdate: "state_update", state: "running" });
+      early();
+      p.update({ sessionUpdate: "usage_update", used: 1, size: 100 });
+      await vi.waitFor(() => expect(p.events.at(-1)?.type).toBe("usage"));
+      await expect(p.client.prompt("Too early")).rejects.toThrow("busy");
+      late();
+      await expect(turn).resolves.toBe("completed");
+    }
+  );
+
+  it("merges omitted file and diff fields, clears null snapshots and drops raw tool data", async () => {
     const p = peer();
     await p.start();
     const turn = p.client.prompt("edit");
     const prompt = await p.read();
     const toolCallId = "sensitive-wire-id";
     p.update({
-      sessionUpdate: "tool_call",
+      sessionUpdate: "tool_call_update",
       toolCallId,
       title: "Write /project/sensitive-file",
       kind: "edit",
@@ -809,11 +839,17 @@ describe("AcpClient", () => {
       content: [
         {
           type: "diff",
-          path: "/project/src/demo.ts",
-          oldText: "sensitive-before\n",
-          newText: "sensitive-after\r\ntwo\n",
+          changes: [{ operation: "modify", path: "/project/src/demo.ts" }],
+          patch: {
+            format: "git_patch",
+            text: "@@ -1 +1,2 @@\n-before\n+after\n+two\n",
+          },
         },
-        { type: "diff", path: "/project/src/new.ts", newText: "new" },
+        {
+          type: "diff",
+          changes: [{ operation: "add", path: "/project/src/new.ts" }],
+          patch: { format: "git_patch", text: "@@ -0,0 +1 @@\n+new\n" },
+        },
         {
           type: "content",
           content: { type: "text", text: "sensitive-output" },
@@ -829,16 +865,12 @@ describe("AcpClient", () => {
       ],
     });
     const update = { sessionUpdate: "tool_call_update", toolCallId };
-    p.update({
-      ...update,
-      status: "in_progress",
-      locations: null,
-      content: null,
-    });
+    p.update({ ...update, status: "in_progress" });
     p.update({ ...update, locations: [{ path: "/project/README.md" }] });
-    p.update({ ...update, content: [] });
+    p.update({ ...update, content: null });
+    p.update({ ...update, locations: null });
     p.update({ ...update, locations: [], status: "completed" });
-    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    p.finish(prompt.id);
     await turn;
     const tools = p.events.filter((e) => e.type === "tool").map((e) => e.tool);
     expect(JSON.stringify(tools)).not.toMatch(
@@ -854,6 +886,7 @@ describe("AcpClient", () => {
       { ...base, status: "in_progress", locations, detail },
       { ...base, status: "in_progress", locations: [readme, ...paths], detail },
       { ...base, status: "in_progress", locations: [readme] },
+      { ...base, status: "in_progress" },
       { ...base, status: "completed" },
     ]);
     expect(tools.every(validTool)).toBe(true);
@@ -869,7 +902,7 @@ describe("AcpClient", () => {
       line: index + 1,
     }));
     p.update({
-      sessionUpdate: "tool_call",
+      sessionUpdate: "tool_call_update",
       toolCallId: "cmd",
       kind: "execute",
       title: "curl -u user:password https://private.invalid/",
@@ -894,17 +927,17 @@ describe("AcpClient", () => {
       ],
     });
     p.update({
-      sessionUpdate: "tool_call",
+      sessionUpdate: "tool_call_update",
       toolCallId: "fetch",
       kind: "fetch",
       title: "https://private.invalid/secret",
     });
     p.update({
-      sessionUpdate: "tool_call",
+      sessionUpdate: "tool_call_update",
       toolCallId: "custom",
       title: "sensitive",
     });
-    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    p.finish(prompt.id);
     await turn;
     const tools = p.events.filter((e) => e.type === "tool").map((e) => e.tool);
     expect(tools).toEqual([
@@ -961,11 +994,15 @@ describe("AcpClient", () => {
     const turn = p.client.prompt("read");
     const prompt = await p.read();
     p.update(text("Checking."));
-    p.update({ sessionUpdate: "tool_call", toolCallId: "read", title: "Read" });
+    p.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "read",
+      title: "Read",
+    });
     p.update({ ...text("Fi"), messageId: "result" });
     p.update({ ...text("le."), messageId: "result" });
     p.update({ ...text("Done."), messageId: "summary" });
-    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    p.finish(prompt.id);
     await turn;
     expect(
       p.events.map((e) => (e.type === "text" ? e.text : "")).join("")
@@ -992,7 +1029,7 @@ describe("AcpClient", () => {
     const request = await p.read();
     expect(request).toMatchObject({
       method: "session/set_config_option",
-      params: { sessionId, configId: "model", value: "b" },
+      params: { sessionId, configId: "model", type: "id", value: "b" },
     });
     await expect(p.client.prompt("wait")).rejects.toThrow("busy");
     p.send({ id: request.id, result: { configOptions: models("b") } });
@@ -1044,7 +1081,7 @@ describe("AcpClient", () => {
       const request = await p.read();
       expect(request).toMatchObject({
         method: "session/set_config_option",
-        params: { sessionId, configId: effortId, value: level },
+        params: { sessionId, configId: effortId, type: "id", value: level },
       });
       await expect(p.client.setChoice("model", "b")).rejects.toThrow("busy");
       await expect(p.client.setChoice("speed", "on")).rejects.toThrow("busy");
@@ -1058,7 +1095,7 @@ describe("AcpClient", () => {
       const next = await p.read();
       expect(next).toMatchObject({
         method: "session/set_config_option",
-        params: { sessionId, configId: speedId, value: "on" },
+        params: { sessionId, configId: speedId, type: "id", value: "on" },
       });
       p.send({ id: next.id, result: { configOptions: config(level, "on") } });
       await enable;
@@ -1085,7 +1122,7 @@ describe("AcpClient", () => {
     const request = await p.read();
     expect(request).toMatchObject({
       method: "session/set_config_option",
-      params: { sessionId, configId: "ultracode", value: "on" },
+      params: { sessionId, configId: "ultracode", type: "id", value: "on" },
     });
     p.send({ id: request.id, result: { configOptions: [setting("on")] } });
     await enable;
@@ -1125,7 +1162,7 @@ describe("AcpClient", () => {
       const change = await p.read();
       expect(change).toMatchObject({
         method: "session/set_config_option",
-        params: { sessionId, configId: "mode", value: to },
+        params: { sessionId, configId: "mode", type: "id", value: to },
       });
       await expect(p.client.prompt("hold")).rejects.toThrow("busy");
       p.send({ id: change.id, result: { configOptions: config(to) } });
@@ -1162,12 +1199,12 @@ describe("AcpClient", () => {
         ...permissionMode(currentValue, []),
         options: [
           {
-            group: "sandbox-modes",
+            groupId: "sandbox-modes",
             name: "Sandbox Modes",
             options: [{ value: "read-only", name: "Read-only" }],
           },
           {
-            group: "permission-profiles",
+            groupId: "permission-profiles",
             name: "Permission Profiles",
             options: [
               {
@@ -1195,6 +1232,7 @@ describe("AcpClient", () => {
     expect(request.params).toEqual({
       sessionId,
       configId: "mode",
+      type: "id",
       value: profile,
     });
     p.send({ id: request.id, result: { configOptions: config(profile) } });
@@ -1227,7 +1265,8 @@ describe("AcpClient", () => {
     async (name, selected) => {
       const p = peer(name);
       await p.start([permissionMode(selected, [selected, "future-mode"])]);
-      expect(p.events[0]).toMatchObject({
+      expect(p.events.at(-1)).toMatchObject({
+        type: "models",
         mode: { selected, options: [{ id: selected, name: selected }] },
       });
       await expect(p.client.setChoice("mode", "future-mode")).rejects.toThrow(
@@ -1239,7 +1278,7 @@ describe("AcpClient", () => {
   it("rejects miscategorized, ambiguous, malformed or foreign permission modes", async () => {
     const mode = permissionMode("agent", ["agent", "workspace-write"]);
     for (const invalid of [
-      [{ ...mode, id: "permissions" }],
+      [{ ...mode, configId: "permissions" }],
       [{ ...mode, category: "collaboration_mode" }],
       [mode, mode],
       [permissionMode("agent", ["agent", "agent"])],
@@ -1275,7 +1314,11 @@ describe("AcpClient", () => {
 
   it("changes only Codex collaboration mode and follows confirmation or withdrawal", async () => {
     const p = peer();
-    const mode = { ...collaboration("default"), id: "mode", category: "mode" };
+    const mode = {
+      ...collaboration("default"),
+      configId: "mode",
+      category: "mode",
+    };
     await p.start([mode, collaboration("default")]);
     expect(p.events[0]).toMatchObject({
       type: "models",
@@ -1297,6 +1340,7 @@ describe("AcpClient", () => {
     expect(request.params).toEqual({
       sessionId,
       configId: "collaboration_mode",
+      type: "id",
       value: "plan",
     });
     await expect(p.client.prompt("wait")).rejects.toThrow("busy");
@@ -1311,6 +1355,7 @@ describe("AcpClient", () => {
     expect(next.params).toEqual({
       sessionId,
       configId: "collaboration_mode",
+      type: "id",
       value: "default",
     });
     p.send({
@@ -1340,7 +1385,7 @@ describe("AcpClient", () => {
       "unavailable"
     );
     for (const invalid of [
-      { ...option, id: "mode" },
+      { ...option, configId: "mode" },
       { ...option, category: "mode" },
       { ...option, category: null },
       {
@@ -1383,6 +1428,7 @@ describe("AcpClient", () => {
     const next = await p.read();
     expect(next.params).toMatchObject({
       configId: "reasoning_effort",
+      type: "id",
       value: "new-level",
     });
     p.send({ id: next.id, result: { configOptions } });
@@ -1422,7 +1468,7 @@ describe("AcpClient", () => {
   it("keeps unrelated modes, permissions, model configuration and other adapters' ids off the wire", async () => {
     const p = peer();
     await p.start([
-      { ...models("a")[0], id: "permissions" },
+      { ...models("a")[0], configId: "permissions" },
       { ...models("a")[0], category: "mode" },
       { ...effort("reasoning_effort", "low"), category: "model_config" },
       effort("effort", "low"),
@@ -1519,229 +1565,223 @@ describe("AcpClient", () => {
     const prompt = await p.read();
     expect(prompt.params).toMatchObject({ sessionId });
     await expect(p.client.fork()).rejects.toThrow("busy");
-    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    p.finish(prompt.id);
     await turn;
   });
 
-  it.each(["claude", "codex"] as const)(
-    "binds a %s live cursor to the next local user turn and respects revocation",
+  function point(
+    messageId: string,
+    cursorId: string,
+    capabilities: object = { fork: {}, rewind: {} }
+  ) {
+    return {
+      sessionUpdate: "cursor_update",
+      cursorId,
+      anchor: { type: "user_message", position: "before", messageId },
+      capabilities,
+    };
+  }
+
+  it.each(["codex", "claude"] as const)(
+    "uses %s insertion receipts and requires a matching rewind confirmation",
     async (agent) => {
       const p = peer(agent);
       await p.start([], true);
-      const one = p.client.prompt("first", "first-local");
-      const first = await p.read();
-      p.update({ ...text("answer"), messageId: "answer-id" });
-      p.send({ id: first.id, result: { stopReason: "end_turn" } });
-      await one;
-      const two = p.client.prompt("second", "second-local");
-      const second = await p.read();
-      const cursor = {
-        sessionUpdate: "cursor_update",
-        cursorId: "opaque",
+      for (const id of ["one", "two", "three"]) {
+        const turn = p.client.prompt(id, "local-" + id);
+        const sent = await p.read();
+        p.update({
+          sessionUpdate: "state_update",
+          state: "idle",
+          stopReason: "cancelled",
+        });
+        p.update({ sessionUpdate: "state_update", state: "running" });
+        p.update(point("remote-" + id, id));
+        p.send({ id: sent.id, result: { messageId: "remote-" + id } });
+        await expect(p.client.rewind(id)).rejects.toThrow("busy");
+        p.update(text("ok"));
+        p.update({
+          sessionUpdate: "state_update",
+          state: "idle",
+          stopReason: "end_turn",
+        });
+        expect(await turn).toBe("completed");
+      }
+      p.update({
+        ...point("remote-three", "end"),
         anchor: {
           type: "agent_message",
-          messageId: "answer-id",
           position: "after",
+          messageId: "answer",
         },
-        capabilities: { fork: {} },
-      };
-      p.update({ ...cursor, cursorId: "foreign" }, "other");
-      p.update({
-        ...cursor,
-        cursorId: "wrong",
-        anchor: { ...cursor.anchor, messageId: "unknown" },
       });
-      p.update(cursor);
-      p.update({ sessionUpdate: "cursor_update", cursorId: "opaque" });
-      p.send({ id: second.id, result: { stopReason: "end_turn" } });
-      await two;
-      expect(p.events.filter((e) => e.type === "forkPoints")).toEqual([
-        {
-          type: "forkPoints",
-          points: [{ before: "second-local", cursorId: "opaque" }],
-        },
-      ]);
-      await expect(p.client.fork("foreign")).rejects.toThrow("unavailable");
-      await expect(p.client.fork("wrong")).rejects.toThrow("unavailable");
-      const branch = p.client.fork("opaque");
-      const request = await p.read();
-      expect(request.params).toEqual({
-        sessionId,
-        cwd,
-        mcpServers: [],
-        cursorId: "opaque",
-        ...(agent === "claude"
-          ? {
-              _meta: {
-                claudeCode: {
-                  options: {
-                    persistSession: false,
-                  },
-                },
-              },
-            }
-          : {}),
-      });
-      p.send({ id: request.id, result: { sessionId: "new-chat" } });
-      await expect(branch).resolves.toBe("new-chat");
       p.update({
         sessionUpdate: "cursor_update",
-        cursorId: "opaque",
-        capabilities: null,
+        cursorId: "one",
+        capabilities: { rewind: {} },
       });
       await vi.waitFor(() =>
-        expect(p.events.at(-1)).toEqual({ type: "forkPoints", points: [] })
+        expect(
+          p.events.findLast((e) => e.type === "forkPoints")?.points
+        ).toHaveLength(2)
       );
-      await expect(p.client.fork("opaque")).rejects.toThrow("unavailable");
+      await expect(p.client.fork("one")).rejects.toThrow("unavailable");
+      await expect(p.client.rewind("end")).rejects.toThrow("no longer");
+      const cut = p.client.rewind("two");
+      const req = await p.read();
+      expect(req).toMatchObject({
+        method: "session/rewind",
+        params: { sessionId, cursorId: "two" },
+      });
+      await expect(p.client.prompt("too soon")).rejects.toThrow("busy");
+      p.update({ sessionUpdate: "session_rewound", cursorId: "two" });
+      p.send({ id: req.id, result: {} });
+      await cut;
+      expect(
+        p.events.findLast((e) => e.type === "rewindPoints")?.points
+      ).toEqual([{ before: "local-one", cursorId: "one" }]);
+      await expect(p.client.rewind("three")).rejects.toThrow("no longer");
+      const next = p.client.prompt("replacement", "replacement");
+      const prompt = await p.read();
+      expect(prompt.params).toMatchObject({
+        sessionId,
+        prompt: [{ type: "text", text: "replacement" }],
+      });
+      p.finish(prompt.id);
+      await next;
     }
   );
 
-  it("binds Claude's reused root anchor to each prompt without treating child or end cursors as cuts", async () => {
-    const p = peer("claude");
-    await p.start([], true);
-    const child = { claudeCode: { parentToolUseId: "subagent" } };
-    const cursor = (cursorId: string, messageId = "root") => ({
-      sessionUpdate: "cursor_update",
-      cursorId,
-      anchor: { type: "agent_message", messageId, position: "after" },
-      capabilities: { fork: {} },
-    });
-    const initial = p.client.prompt("first", "one");
-    const request = await p.read();
-    p.update({ ...text("answer"), messageId: "root" });
-    p.update({ ...text("side"), messageId: "side", _meta: child });
-    p.send({ id: request.id, result: { stopReason: "end_turn" } });
-    await initial;
-
-    const cancelled = p.client.prompt("second", "two");
-    const next = await p.read();
-    p.update(cursor("child-only", "side"));
-    p.update({ ...cursor("child-patch"), _meta: child });
-    p.update(cursor("before-two"));
-    p.update(cursor("end-two"));
-    p.send({ id: next.id, result: { stopReason: "cancelled" } });
-    await cancelled;
-
-    const command = p.client.prompt("/context", "command");
-    const slash = await p.read();
-    p.update(cursor("command-end"));
-    p.send({ id: slash.id, result: { stopReason: "end_turn" } });
-    await command;
-    const final = p.client.prompt("third", "three");
-    const last = await p.read();
-    p.update(cursor("before-three"));
-    p.send({ id: last.id, result: { stopReason: "end_turn" } });
-    await final;
-
-    expect(p.events.filter((e) => e.type === "forkPoints").at(-1)).toEqual({
-      type: "forkPoints",
-      points: [
-        { before: "two", cursorId: "before-two" },
-        { before: "three", cursorId: "before-three" },
-      ],
-    });
-    for (const id of ["child-only", "child-patch", "end-two", "command-end"])
-      await expect(p.client.fork(id)).rejects.toThrow("unavailable");
-    const copy = p.client.fork("before-three");
-    const fork = await p.read();
-    expect(fork.params).toMatchObject({ sessionId, cursorId: "before-three" });
-    p.send({ id: fork.id, result: { sessionId: "branch" } });
-    expect(await copy).toBe("branch");
-  });
-
-  async function replay(
-    history:
-      | "matching"
-      | "mismatched"
-      | "incomplete"
-      | "child"
-      | "frame"
-      | "changed frame"
-      | "missing frame"
-  ) {
-    const p = peer(history === "child" ? "claude" : "codex");
-    const loading = p.client.start(cwd, sessionId, [
-      {
-        id: "local-one",
-        text: "first",
-        ...(history.includes("frame") && {
-          frameDigest: frameDigest("/9h7Lf/Z"),
-        }),
-      },
-      { id: "local-two", text: "second" },
-    ]);
-    await p.handshake(true, true);
-    const request = await p.read();
-    const user = (messageId: string, value: string) =>
-      p.update({
-        ...text(value),
-        messageId,
-        sessionUpdate: "user_message_chunk",
-      });
-    user("u1", history === "mismatched" ? "another" : "first");
-    if (history === "frame" || history === "changed frame")
-      p.update({
-        sessionUpdate: "user_message_chunk",
-        messageId: "u1",
-        content: {
-          type: "image",
-          mimeType: "image/jpeg",
-          data: history === "frame" ? "/9h7Lf/Z" : "/9h4Lf/Z",
-        },
-      });
-    p.update({ ...text("replayed private answer"), messageId: "a1" });
-    if (history === "child")
-      p.update({
-        ...text("child prompt"),
-        messageId: "child",
-        sessionUpdate: "user_message_chunk",
-        _meta: { claudeCode: { parentToolUseId: "tool" } },
-      });
-    user("u2", "sec");
-    if (history !== "incomplete") user("u2", "ond");
-    p.update({
-      sessionUpdate: "cursor_update",
-      cursorId: "cursor",
-      anchor: { type: "user_message", position: "before", messageId: "u2" },
-      capabilities: { fork: {} },
-    });
-    p.send({ id: request.id, result: {} });
-    await loading;
-    return p;
-  }
-
-  it.each(["matching", "child", "frame"] as const)(
-    "matches the replayed root turn without copying history (%s)",
-    async (history) => {
-      const p = await replay(history);
-      expect(p.events).toEqual([
-        {
-          type: "forkPoints",
-          points: [{ before: "local-two", cursorId: "cursor" }],
-        },
-      ]);
-      const fork = p.client.fork("cursor");
-      const branch = await p.read();
-      expect(branch.params).toMatchObject({ sessionId, cursorId: "cursor" });
-      p.send({
-        id: branch.id,
-        error: { code: -32602, message: "untrusted details" },
-      });
-      await expect(fork).rejects.toThrow(
-        "The local agent could not branch this chat."
-      );
-    }
-  );
   it.each([
+    "refused",
+    "busy",
+    "unknown error",
+    "missing",
+    "mismatched",
+    "lost",
+  ] as const)(
+    "distinguishes %s rewind confirmation from success",
+    async (outcome) => {
+      const p = peer();
+      await p.start([]);
+      const turn = p.client.prompt("one", "local");
+      const sent = await p.read();
+      p.update(point("remote", "one", { rewind: {} }));
+      p.finish(sent.id, "end_turn", "remote");
+      await turn;
+      const cut = p.client.rewind("one");
+      const req = await p.read();
+      if (outcome === "mismatched")
+        p.update({ sessionUpdate: "session_rewound", cursorId: "other" });
+      if (outcome === "lost") p.stdout.end();
+      else if (outcome === "refused")
+        p.send({ id: req.id, error: { code: -32602, message: "untrusted" } });
+      else if (outcome === "busy" || outcome === "unknown error")
+        p.send({
+          id: req.id,
+          error: {
+            code: -32603,
+            data: { sessionId },
+            message:
+              outcome === "busy"
+                ? `Internal error: Session ${sessionId} was not rewound: busy`
+                : "Internal error: unknown",
+          },
+        });
+      else p.send({ id: req.id, result: {} });
+      await expect(cut).rejects.toThrow(
+        outcome === "refused"
+          ? "no longer"
+          : outcome === "busy"
+            ? "unchanged"
+            : "could not confirm the edit"
+      );
+      if (outcome === "refused" || outcome === "busy") return;
+      await expect(p.client.prompt("never replay")).rejects.toThrow("Connect");
+    }
+  );
+
+  it.each([
+    "matching",
     "mismatched",
     "incomplete",
     "missing frame",
     "changed frame",
-  ] as const)("ignores cursor updates for a %s replay", async (history) => {
-    const p = await replay(history);
-    expect(p.events).toEqual([]);
-    await expect(p.client.fork("cursor")).rejects.toThrow("unavailable");
-  });
+    "missing replay end",
+  ] as const)(
+    "verifies the entire %s replay before publishing history actions",
+    async (history) => {
+      const p = peer("claude");
+      const start = p.client.start(cwd, sessionId, [
+        { id: "one", text: "one", frameDigest: frameDigest("/9h7Lf/Z") },
+        { id: "two", text: "two" },
+      ]);
+      await p.handshake({ fork: true });
+      const request = await p.read();
+      expect(request).toMatchObject({
+        method: "session/resume",
+        params: { sessionId, replayFrom: { type: "start" } },
+      });
+      p.update({
+        sessionUpdate: "user_message",
+        messageId: "first",
+        content: [
+          { type: "text", text: history === "mismatched" ? "bad" : "one" },
+        ],
+      });
+      if (history !== "missing frame")
+        p.update({
+          sessionUpdate: "user_message_chunk",
+          messageId: "first",
+          content: {
+            type: "image",
+            mimeType: "image/jpeg",
+            data: history === "changed frame" ? "/9h4Lf/Z" : "/9h7Lf/Z",
+          },
+        });
+      p.update(text("replayed answer"));
+      p.update(
+        {
+          sessionUpdate: "user_message",
+          messageId: "child",
+          content: [{ type: "text", text: "child" }],
+        },
+        "subagent"
+      );
+      p.update({
+        sessionUpdate: "user_message",
+        messageId: "second",
+        content: [],
+      });
+      for (const value of history === "incomplete" ? ["tw"] : ["tw", "o"])
+        p.update({
+          sessionUpdate: "user_message_chunk",
+          messageId: "second",
+          content: { type: "text", text: value },
+        });
+      p.update(point("second", "cursor"));
+      if (history !== "missing replay end")
+        p.update({ sessionUpdate: "replay_complete" });
+      p.update({ sessionUpdate: "state_update", state: "idle" });
+      p.send({ id: request.id, result: {} });
+      await start;
+      const expected =
+        history === "matching" ? [{ before: "two", cursorId: "cursor" }] : [];
+      expect(
+        p.events.findLast((e) => e.type === "rewindPoints")?.points
+      ).toEqual(expected);
+      expect(p.events.findLast((e) => e.type === "forkPoints")?.points).toEqual(
+        expected
+      );
+      expect(p.events.some((e) => e.type === "text")).toBe(false);
+      expect(p.client.canFork).toBe(expected.length > 0);
+      if (expected.length) return;
+      await expect(p.client.fork()).rejects.toThrow(
+        "does not support branching"
+      );
+      await expect(p.client.rewind("cursor")).rejects.toThrow("no longer");
+    }
+  );
 
   it("requires a distinct fork receipt and closes on timeout without retry", async () => {
     const p = peer();
@@ -1772,19 +1812,25 @@ describe("AcpClient", () => {
       sessionUpdate: "available_commands_update",
       availableCommands: [
         {
+          type: "command",
           name: "review",
           description: "Read\nchanges",
-          input: { hint: "this branch", _meta: { private: true } },
+          input: {
+            type: "text",
+            hint: "this branch",
+            _meta: { private: true },
+          },
         },
-        { name: "review", description: "duplicate" },
+        { type: "command", name: "review", description: "duplicate" },
         {
+          type: "skill",
           name: "$skill",
           description: "x".repeat(600),
           _meta: { path: "private" },
         },
-        { name: "plugin:go", description: "Run" },
-        { name: "space command", description: "Ignore" },
-        { name: "/bad", description: "Ignore" },
+        { type: "command", name: "plugin:go", description: "Run" },
+        { type: "command", name: "space command", description: "Ignore" },
+        { type: "command", name: "/bad", description: "Ignore" },
       ],
     });
     p.update({
@@ -1817,20 +1863,28 @@ describe("AcpClient", () => {
     await p.handshake();
     const load = await p.read();
     expect(load).toMatchObject({
-      method: "session/load",
-      params: { sessionId, cwd, mcpServers: [] },
+      method: "session/resume",
+      params: { sessionId, cwd, mcpServers: [], replayFrom: { type: "start" } },
     });
     p.update(text("history"));
+    p.update({ sessionUpdate: "replay_complete" });
     p.send({ id: load.id, result: {} });
     await expect(connecting).resolves.toBe(sessionId);
-    expect(p.events).toEqual([]);
+    expect(p.events).toEqual([
+      { type: "forkPoints", points: [] },
+      { type: "rewindPoints", points: [] },
+    ]);
   });
 
   it("does not fall back to a fresh session if the adapter cannot load one", async () => {
     const p = peer();
     const connecting = p.client.start(cwd, sessionId);
-    await p.handshake(false);
-    await expect(connecting).rejects.toThrow("cannot reopen");
+    await p.handshake();
+    const resume = await p.read();
+    expect(resume.method).toBe("session/resume");
+    p.send({ id: resume.id, error: { code: -32601, message: "Unsupported" } });
+    await expect(connecting).rejects.toThrow("Could not reopen");
+    expect(p.child.stdin.readableLength).toBe(0);
   });
 
   it("binds a permission reply to its exact request, offered option, active session and turn", async () => {
@@ -1863,7 +1917,7 @@ describe("AcpClient", () => {
       type: "permissionClosed",
       id: review.id,
     });
-    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    p.finish(prompt.id);
     expect(await turn).toBe("completed");
   });
 
@@ -1898,7 +1952,8 @@ describe("AcpClient", () => {
       method: "session/request_permission",
       params: {
         sessionId,
-        toolCall: { toolCallId: "plan", title: "Approve Plan" },
+        title: "Approve Plan",
+        subject: { type: "tool_call", toolCall: { toolCallId: "plan" } },
         options: [planBypass, auto, planDefault, keepPlanning],
       },
     });
@@ -1916,7 +1971,7 @@ describe("AcpClient", () => {
       id: 56,
       result: { outcome: { outcome: "selected", optionId: "exit-plan-auto" } },
     });
-    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    p.finish(prompt.id);
     await turn;
   });
 
@@ -1931,7 +1986,8 @@ describe("AcpClient", () => {
         method: "session/request_permission",
         params: {
           sessionId,
-          toolCall: { toolCallId: "plan", title: "Approve Plan" },
+          title: "Approve Plan",
+          subject: { type: "tool_call", toolCall: { toolCallId: "plan" } },
           options,
         },
       });
@@ -1954,7 +2010,7 @@ describe("AcpClient", () => {
       id: 59,
       result: { outcome: { outcome: "selected", optionId: "reject" } },
     });
-    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    p.finish(prompt.id);
     await turn;
   });
 
@@ -1964,7 +2020,7 @@ describe("AcpClient", () => {
     const turn = p.client.prompt("run");
     const prompt = await p.read();
     p.update({
-      sessionUpdate: "tool_call",
+      sessionUpdate: "tool_call_update",
       toolCallId: "cmd",
       kind: "execute",
       title: "Run pnpm test?",
@@ -1974,7 +2030,8 @@ describe("AcpClient", () => {
       method: "session/request_permission",
       params: {
         sessionId,
-        toolCall: { toolCallId: "cmd" },
+        title: "Run pnpm test?",
+        subject: { type: "tool_call", toolCall: { toolCallId: "cmd" } },
         options: [{ optionId: "no", name: "Reject", kind: "reject_once" }],
       },
     });
@@ -1988,7 +2045,7 @@ describe("AcpClient", () => {
       id: 55,
       result: { outcome: { outcome: "selected", optionId: "no" } },
     });
-    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    p.finish(prompt.id);
     await turn;
   });
 
@@ -2014,7 +2071,7 @@ describe("AcpClient", () => {
       })
     );
     expect(() => p.client.answer(review.id, "ok")).toThrow("unavailable");
-    p.send({ id: prompt.id, result: { stopReason: "cancelled" } });
+    p.finish(prompt.id, "cancelled");
     expect(await turn).toBe("cancelled");
   });
 
@@ -2068,7 +2125,7 @@ describe("AcpClient", () => {
       })
     );
     expect(() => p.client.answer(review.id, "ok")).toThrow("unavailable");
-    p.send({ id: request.id, result: { stopReason: "end_turn" } });
+    p.finish(request.id);
     expect(await turn).toBe("completed");
   });
 
@@ -2096,14 +2153,33 @@ describe("AcpClient", () => {
     ]);
   });
 
-  it.each(["refusal", "max_turn_requests", "max_tokens"])(
+  it("keeps an accepted prompt when authentication fails during the turn", async () => {
+    const p = peer("claude");
+    await p.start();
+    const turn = p.client.prompt("edit");
+    const { id } = await p.read();
+    p.update({ sessionUpdate: "state_update", state: "running" });
+    p.send({ id, result: { messageId: "accepted" } });
+    p.update({
+      sessionUpdate: "state_update",
+      state: "idle",
+      stopReason: "error",
+      error: { code: -32000, message: "private credentials" },
+    });
+    expect(await turn).toEqual({
+      failed:
+        "Claude couldn’t use your sign-in. Check your Claude account in Terminal.",
+    });
+  });
+
+  it.each(["refusal", "max_turn_requests", "max_tokens", "error"])(
     "keeps %s distinct from an interrupted connection",
     async (stopReason) => {
       const p = peer();
       await p.start();
       const turn = p.client.prompt("edit");
       const { id } = await p.read();
-      p.send({ id, result: { stopReason } });
+      p.finish(id, stopReason);
       expect(await turn).toMatchObject({ failed: expect.any(String) });
     }
   );
@@ -2180,9 +2256,9 @@ async function withTools(agent: "codex" | "claude" = "codex", resume?: string) {
   const p = peer(agent);
   const host = toolHost();
   const connecting = p.client.start(cwd, resume, [], host);
-  await p.handshake(true, true, true);
+  await p.handshake({ fork: true, mcp: true });
   const setup = await p.read();
-  expect(setup.method).toBe(resume ? "session/load" : "session/new");
+  expect(setup.method).toBe(resume ? "session/resume" : "session/new");
   const serverId = declaration(setup.params);
   p.send({ id: setup.id, result: resume ? {} : { sessionId } });
   await connecting;
@@ -2195,12 +2271,12 @@ describe("Grida MCP over ACP", () => {
     const turn = p.client.prompt("inspect");
     const prompt = await p.read();
     p.update({
-      sessionUpdate: "tool_call",
+      sessionUpdate: "tool_call_update",
       toolCallId: "a",
       title: "mcp.grida.inspect_canvas",
     });
     p.update({
-      sessionUpdate: "tool_call",
+      sessionUpdate: "tool_call_update",
       toolCallId: "b",
       name: "mcp__grida__inspect_canvas",
       title: "Inspect sensitive canvas",
@@ -2211,11 +2287,11 @@ describe("Grida MCP over ACP", () => {
       status: "completed",
     });
     p.update({
-      sessionUpdate: "tool_call",
+      sessionUpdate: "tool_call_update",
       toolCallId: "c",
       title: "mcp.grida.unadvertised",
     });
-    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    p.finish(prompt.id);
     await turn;
     expect(
       p.events.filter((e) => e.type === "tool").map((e) => e.tool.title)
@@ -2249,7 +2325,7 @@ describe("Grida MCP over ACP", () => {
     const p = peer();
     const host = toolHost();
     const started = p.client.start(cwd, undefined, [], host);
-    await p.handshake(true, true, true);
+    await p.handshake({ fork: true, mcp: true });
     const setup = await p.read();
     const serverId = declaration(setup.params);
     host.tools.push({ ...source, name: "unrelated" });
@@ -2342,7 +2418,7 @@ describe("Grida MCP over ACP", () => {
         id: 104,
         result: { error: { code: -32602 } },
       });
-      p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+      p.finish(prompt.id);
       await turn;
       mcpRequest(p, p.serverId, 105, "tools/call", session);
       expect(await p.read()).toMatchObject({
@@ -2376,7 +2452,7 @@ describe("Grida MCP over ACP", () => {
         id: 101,
         result: { result: { structuredContent: { id: "canvas" } } },
       });
-      p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+      p.finish(prompt.id);
       await turn;
       mcpRequest(p, p.serverId, 102, "tools/call", sessionId);
       expect(await p.read()).toMatchObject({
@@ -2412,7 +2488,7 @@ describe("Grida MCP over ACP", () => {
     mcpRequest(p, p.serverId, 100);
     expect(await p.read()).toMatchObject({ id: 100, error: { code: -32602 } });
     expect(p.host.call).not.toHaveBeenCalled();
-    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    p.finish(prompt.id);
     await turn;
   });
 
@@ -2457,7 +2533,7 @@ describe("Grida MCP over ACP", () => {
       });
       expect(JSON.stringify(response)).not.toContain("secret");
     }
-    p.send({ id: prompt.id, result: { stopReason: "end_turn" } });
+    p.finish(prompt.id);
     await turn;
   });
 
@@ -2486,7 +2562,7 @@ describe("Grida MCP over ACP", () => {
     );
     mcpRequest(p, p.serverId, 101);
     expect(await p.read()).toMatchObject({ id: 101, error: { code: -32602 } });
-    p.send({ id: prompt.id, result: { stopReason: "cancelled" } });
+    p.finish(prompt.id, "cancelled");
     expect(await turn).toBe("cancelled");
     expect(p.host.call).toHaveBeenCalledOnce();
   });
@@ -2560,7 +2636,7 @@ it.each(["codex", "claude"] as const)(
     });
     if (agent === "claude")
       p.update({
-        sessionUpdate: "tool_call",
+        sessionUpdate: "tool_call_update",
         name: "AskUserQuestion",
         title: "Ask",
         toolCallId: "ask",
@@ -2590,7 +2666,7 @@ it.each(["codex", "claude"] as const)(
         toolCallId: "ask",
         status: "completed",
       });
-    p.send({ id: turn.id, result: { stopReason: "end_turn" } });
+    p.finish(turn.id);
     await running;
     expect(p.events.filter((e) => e.type === "tool")).toEqual([]);
   }

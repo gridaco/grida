@@ -95,6 +95,16 @@ export type AcpMessage = TranscriptActivity.Record & {
   stopped?: boolean;
   failure?: string;
 };
+
+/** Replacing text cannot reproduce a captured selection or frame. */
+export function canReviseAcpMessage(message: AcpMessage | undefined) {
+  return (
+    message?.role === "user" &&
+    message.messageContext === undefined &&
+    message.selectionLabel === undefined
+  );
+}
+
 export const ACP_QUEUE_LIMIT = 20;
 export type AcpQueue = {
   revision: string;
@@ -156,6 +166,8 @@ export type AcpView = AcpSettings.Snapshot & {
   loadingModels?: boolean;
   canFork?: boolean;
   forkBefore?: string[];
+  /** User messages the agent can replace in this same session. */
+  reviseBefore?: string[];
   parentChatId?: string;
   commands?: { name: string; description: string; hint?: string }[];
   usage?: { used: number; size: number };
@@ -193,9 +205,9 @@ export type AcpAction =
       type: "fork";
       chatId: string;
       messageId?: string;
-      text?: string;
       command?: boolean;
     }
+  | { type: "revise"; chatId: string; messageId: string; text: string }
   | { type: "clearSelection"; chatId: string }
   | { type: "prepare"; chatId: string }
   | AcpSettings.Action

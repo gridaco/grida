@@ -129,6 +129,15 @@ import {
 
 export type { ChatMessage, ToolCallEntry };
 
+/** Describe the visible history that sending an edit will replace. */
+export function messageRevisionNote(later: number) {
+  const scope =
+    later > 0
+      ? `Replaces this and ${later} later ${later === 1 ? "message" : "messages"}.`
+      : "Replaces this message.";
+  return `${scope} Completed work isn’t undone.`;
+}
+
 const ChatMessageEditor = lazy(() => {
   const load = import("./message-editor");
   return load.then(

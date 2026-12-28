@@ -1,4 +1,4 @@
-import type { CreateElicitationRequest } from "@agentclientprotocol/sdk/unstable";
+import type { CreateElicitationRequest } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { expect, it, vi } from "vitest";
 import { AcpQuestions, type QuestionEvent } from "./acp-questions";
 
@@ -64,7 +64,7 @@ it("handles a mix of Claude multi-selects, skipped steps and write-ins on the ch
     question_2_custom: note,
   });
   const update = {
-    sessionUpdate: "tool_call",
+    sessionUpdate: "tool_call_update",
     name: "AskUserQuestion",
     title: "Ask",
     toolCallId,

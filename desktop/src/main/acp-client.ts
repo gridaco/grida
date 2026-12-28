@@ -2,10 +2,12 @@ import {
   client,
   CursorAnchor,
   McpOverAcpProvider,
-  type AvailableCommand,
+  AvailableCommand,
+  ContentBlock,
+  StateUpdate,
   type CursorUpdate,
   type McpServer,
-  type SessionUpdate,
+  SessionUpdate,
   methods,
   ndJsonStream,
   PROTOCOL_VERSION,
@@ -13,9 +15,9 @@ import {
   type ClientConnection,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
-  type SessionConfigOption,
-  type SessionNotification,
-} from "@agentclientprotocol/sdk/unstable";
+  SessionConfigOption,
+  type UpdateSessionNotification,
+} from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { posix } from "node:path";
@@ -52,6 +54,7 @@ export type AcpClientEvent =
   | { type: "usage"; used: number; size: number }
   | { type: "commands"; commands: Command[] }
   | { type: "forkPoints"; points: ForkPoint[] }
+  | { type: "rewindPoints"; points: ForkPoint[] }
   | { type: "disconnected"; message: string };
 
 // Every adapter must name an exact config ID or explicitly decline the setting.
@@ -97,6 +100,7 @@ const disconnected = "The local agent disconnected. Reconnect to continue.";
 // Only locally authored explanations may cross into the renderer.
 export class ClientError extends Error {}
 export class LoginRequired extends ClientError {}
+export class RewindUnconfirmed extends ClientError {}
 
 /** A peer receipt is distinct from a transport failure. Only locally
  * authored explanations can be persisted with a declined or limited turn. */
@@ -120,16 +124,12 @@ function validId(value: unknown): value is string {
   );
 }
 
-type ToolUpdate = Extract<
-  SessionUpdate,
-  { sessionUpdate: "tool_call" | "tool_call_update" }
->;
+type ToolUpdate = Extract<SessionUpdate, { sessionUpdate: "tool_call_update" }>;
 type ToolLocations = NonNullable<AcpTool["locations"]>;
 type ToolState = {
-  terminal?: string | null;
   tool: AcpTool;
   locations: ToolLocations;
-  diff?: { locations: ToolLocations; detail: string };
+  diff?: { locations: ToolLocations; detail?: string };
   // Specific consent text stays in Main for the current turn only.
   reviewTitle?: string;
   name?: string;
@@ -210,55 +210,34 @@ function locationLabels(
   return result;
 }
 
-function lineCount(text: string) {
-  let lines = text && !text.endsWith("\n") ? 1 : 0;
-  for (let i = 0; i < text.length; i++) if (text[i] === "\n") lines++;
-  return lines;
-}
-
-function diffSummary(cwd: string, content: NonNullable<ToolUpdate["content"]>) {
-  if (content.length > 64) return;
-  const diffs = content.filter((entry) => entry.type === "diff");
-  if (!diffs.length) return;
-  let before = 0,
-    after = 0;
-  for (const diff of diffs) {
-    before += lineCount(diff.oldText ?? "");
-    after += lineCount(diff.newText);
-  }
-  // Counts describe only the supplied diff blocks, not lines added or removed.
-  return {
-    locations: locationLabels(cwd, diffs),
-    detail:
-      (diffs.length > 1 ? diffs.length + " diffs · " : "") +
-      before +
-      " → " +
-      after +
-      (after === 1 ? " line" : " lines"),
-  };
-}
-
 function gridaToolName(mcp: AcpMcp | undefined, name?: string | null) {
   if (!mcp || !name || name.length > 150) return;
   const match = /^(?:mcp\.grida\.|mcp__grida__)(\w+)$/.exec(name);
   return match && mcp.hasTool(match[1]) ? name : undefined;
 }
 
-/** Keep ACP's two independently replaceable collections apart. A null or
- * omitted field preserves it, an empty array explicitly withdraws it. */
+/** An omitted field retains its value. A null collection withdraws it. */
 function toolState(
   cwd: string,
   update: ToolUpdate,
   previous: ToolState | undefined,
-  mcp?: AcpMcp
+  mcp?: AcpMcp,
+  terminal?: AcpToolReport.Terminal
 ): ToolState {
-  const kind = update.kind ?? previous?.tool.kind;
+  const kind =
+    update.kind === undefined
+      ? previous?.tool.kind
+      : update.kind && Object.hasOwn(toolTitles, update.kind)
+        ? (update.kind as AcpTool["kind"])
+        : undefined;
   const locations =
-    update.locations == null
+    update.locations === undefined
       ? (previous?.locations ?? [])
-      : locationLabels(cwd, update.locations);
+      : locationLabels(cwd, update.locations ?? []);
   const diff =
-    update.content == null ? previous?.diff : diffSummary(cwd, update.content);
+    update.content === undefined
+      ? previous?.diff
+      : AcpToolReport.diffSummary(cwd, update.content ?? []);
   const visible = [...locations];
   for (const location of diff?.locations ?? []) {
     if (visible.length === 8) break;
@@ -271,31 +250,11 @@ function toolState(
   let title = toolTitles[kind ?? "other"];
   if (reviewTitle && staticTitles.has(reviewTitle)) title = reviewTitle;
 
-  // Never persist partial terminal lines. Redact once, on the complete stream.
-  let terminal = previous?.terminal;
-  const fragment =
-    update._meta?.terminal_output ?? update._meta?.terminal_output_delta;
-  if (
-    terminal !== null &&
-    fragment &&
-    typeof fragment === "object" &&
-    "data" in fragment &&
-    typeof fragment.data === "string"
-  ) {
-    terminal = update._meta?.terminal_output
-      ? fragment.data
-      : (terminal ?? "") + fragment.data;
-    if (terminal.length > 65536) terminal = null;
-  }
   const report = AcpToolReport.read(
     cwd,
-    terminal === undefined
-      ? update
-      : {
-          ...update,
-          _meta: { ...update._meta, terminal_output: { data: terminal ?? "" } },
-        },
-    previous?.tool.report
+    update,
+    previous?.tool.report,
+    terminal
   );
   const name =
     gridaToolName(mcp, update.name ?? previous?.name) ??
@@ -306,19 +265,22 @@ function toolState(
     ...(report && { report }),
     id: previous?.tool.id ?? randomUUID(),
     title: name ?? gridaToolName(mcp, reviewTitle) ?? title,
-    status: update.status ?? previous?.tool.status ?? "pending",
+    status:
+      update.status === "completed"
+        ? "completed"
+        : update.status === "cancelled" || update.status === "failed"
+          ? "failed"
+          : update.status === "in_progress" || update.status === "paused"
+            ? "in_progress"
+            : update.status === "pending"
+              ? "pending"
+              : (previous?.tool.status ?? "pending"),
     ...(kind && { kind }),
     ...(visible.length && { locations: visible }),
-    ...(diff && { detail: diff.detail }),
+    ...(diff?.detail && { detail: diff.detail }),
   };
   return {
     tool,
-    terminal:
-      update._meta?.terminal_exit ||
-      update.status === "completed" ||
-      update.status === "failed"
-        ? undefined
-        : terminal,
     locations,
     diff,
     name,
@@ -381,11 +343,11 @@ function picker(
     : key === "speed"
       ? { on: "on", off: "off" }
       : undefined;
-  const matches = config.filter((option) => option?.id === id);
+  const matches = config.filter((option) => option?.configId === id);
   const option = matches[0];
   if (
     matches.length !== 1 ||
-    option.type !== "select" ||
+    !SessionConfigOption.isSelect(option) ||
     (option.category !== category &&
       !(category === "model" && option.category == null)) ||
     !validId(option.currentValue) ||
@@ -399,7 +361,7 @@ function picker(
   let target: string | undefined;
   for (const item of option.options) {
     if (!item || typeof item !== "object") return;
-    const group = "group" in item ? item.options : [item];
+    const group = "groupId" in item ? item.options : [item];
     if (!Array.isArray(group) || group.length + choices.size > 256) return;
     for (const choice of group) {
       if (
@@ -467,6 +429,23 @@ function advertised(value: unknown): boolean {
   return value != null && typeof value === "object" && !Array.isArray(value);
 }
 
+// Both bundled adapters use an internal error for a retryable refusal.
+// Only this session-scoped response guarantees they left history intact.
+// Other internal errors can occur after a provider has already cut history.
+function refusedRewind(error: RequestError, sessionId: string) {
+  const data = error.data;
+  return (
+    error.code === -32603 &&
+    !!data &&
+    typeof data === "object" &&
+    "sessionId" in data &&
+    data.sessionId === sessionId &&
+    error.message.startsWith(
+      `Internal error: Session ${sessionId} was not rewound: `
+    )
+  );
+}
+
 function commands(available: AvailableCommand[]): Command[] {
   if (!Array.isArray(available)) return [];
   const result = new Map<string, Command>();
@@ -476,7 +455,10 @@ function commands(available: AvailableCommand[]): Command[] {
       typeof command.description !== "string"
     )
       continue;
-    const { name, description, input } = command;
+    const { name, description } = command;
+    const input = AvailableCommand.isCommand(command)
+      ? command.input
+      : undefined;
     if (!/^\$?[\w.-][\w.:-]{0,127}$/.test(name) || result.has(name)) continue;
     const hint =
       typeof input?.hint === "string"
@@ -497,218 +479,176 @@ function commands(available: AvailableCommand[]): Command[] {
   return [...result.values()];
 }
 
-// Keep cursor IDs opaque. In live ACP v1 the agent doesn't echo our prompt:
-// the cursor before that prompt is anchored after the preceding entity. On
-// load both adapters replay user messages and anchor before their message IDs.
-function cursorAnchor(anchor: CursorAnchor): string | undefined {
-  if (CursorAnchor.isUserMessage(anchor))
-    return `${anchor.position}:user:${anchor.messageId}`;
-  if (anchor.position !== "after") return;
-  if (CursorAnchor.isAgentMessage(anchor))
-    return "after:message:" + anchor.messageId;
-  if (CursorAnchor.isAgentThought(anchor))
-    return "after:thought:" + anchor.messageId;
-  if (CursorAnchor.isToolCall(anchor)) return "after:tool:" + anchor.toolCallId;
-  if (CursorAnchor.isCompaction(anchor))
-    return "after:compaction:" + anchor.compactionId;
-}
-
-/** One session's announced cursor capabilities. No message bodies survive replay. */
-class ForkPoints {
+/** Bind live cursor anchors to the adapter's prompt receipt. On resume
+ * rebuild that binding only from a complete, matching replay. Opaque peer
+ * cursor IDs never leave Main. An end cursor is not a prompt boundary. */
+class SessionCursors {
   private readonly entries = new Map<
     string,
-    { anchor: string; before: string; enabled: boolean }
+    { messageId: string; fork: boolean; rewind: boolean }
   >();
-  private last?: string;
-  private live?: { after: string; before: string };
+  private readonly ids = new Map<string, string>();
   private replay?: {
     turns: readonly UserTurn[];
-    ids: Map<string, string>;
     offset: number;
     frameDigest?: string;
     current?: string;
   };
+  private complete = false;
 
-  constructor(
-    private readonly agent: AcpAgent,
-    turns?: readonly UserTurn[]
-  ) {
+  constructor(turns?: readonly UserTurn[]) {
     if (
       turns?.length &&
       turns.length <= 1024 &&
       new Set(turns.map((t) => t.id)).size === turns.length
-    )
-      this.replay = { turns, ids: new Map(), offset: 0 };
+    ) {
+      this.replay = { turns, offset: 0 };
+    }
   }
 
-  begin(userId: string | undefined, text: string) {
-    // Claude v1 anchors the next prompt to the last root entity even after
-    // a turn with no output. Slash commands get no prompt cursor themselves.
-    const claude = this.agent === "claude";
-    this.live =
-      this.last &&
-      validId(userId) &&
-      !(claude && text.trimStart().startsWith("/"))
-        ? { after: this.last, before: userId }
-        : undefined;
-    if (!claude) this.last = undefined;
+  bind(messageId: string, localId?: string) {
+    if (!validId(messageId) || !validId(localId) || this.ids.size >= 1024)
+      return false;
+    if (this.ids.has(messageId)) {
+      if (this.ids.get(messageId) === localId) return false;
+      this.ids.set(messageId, "");
+    } else this.ids.set(messageId, localId);
+    return true;
   }
 
-  end() {
-    this.live = undefined;
+  private matches() {
+    const replay = this.replay;
+    const expected = replay?.turns[this.ids.size - 1];
+    return (
+      !!expected &&
+      replay?.offset === expected.text.length &&
+      replay.frameDigest === expected.frameDigest
+    );
   }
 
-  private replayChunk(
-    update: Extract<SessionUpdate, { sessionUpdate: "user_message_chunk" }>
-  ) {
+  private read(messageId: string, blocks: ContentBlock[]) {
     const replay = this.replay;
     if (!replay) return;
-    const { content, messageId } = update;
-    const { ids, turns } = replay;
     if (messageId !== replay.current) {
-      const prior = turns[ids.size - 1];
-      const next = turns[ids.size];
+      const expected = replay.turns[this.ids.size];
       if (
-        !validId(messageId) ||
-        ids.has(messageId) ||
-        !next ||
-        (prior &&
-          (replay.offset !== prior.text.length ||
-            replay.frameDigest !== prior.frameDigest))
+        !expected ||
+        (this.ids.size && !this.matches()) ||
+        this.ids.has(messageId) ||
+        !this.bind(messageId, expected.id)
       ) {
         this.replay = undefined;
         return;
       }
-      ids.set(messageId, next.id);
       replay.current = messageId;
-      replay.frameDigest = undefined;
       replay.offset = 0;
+      replay.frameDigest = undefined;
     }
-    const expected = turns[ids.size - 1];
-    if (
-      content.type === "image" &&
-      expected?.frameDigest &&
-      !replay.frameDigest &&
-      content.mimeType === "image/jpeg" &&
-      frameDigest(content.data) === expected.frameDigest
-    ) {
-      replay.frameDigest = expected.frameDigest;
-      return;
+    const expected = replay.turns[this.ids.size - 1];
+    for (const content of blocks) {
+      if (
+        ContentBlock.isImage(content) &&
+        expected.frameDigest &&
+        !replay.frameDigest &&
+        content.mimeType === "image/jpeg" &&
+        frameDigest(content.data) === expected.frameDigest
+      ) {
+        replay.frameDigest = expected.frameDigest;
+      } else if (
+        ContentBlock.isText(content) &&
+        expected.text.startsWith(content.text, replay.offset)
+      ) {
+        replay.offset += content.text.length;
+      } else {
+        this.replay = undefined;
+        return;
+      }
     }
-    if (
-      !expected ||
-      content.type !== "text" ||
-      !expected.text.startsWith(content.text, replay.offset)
-    ) {
-      this.replay = undefined;
-      return;
-    }
-    replay.offset += content.text.length;
   }
 
   loaded() {
-    // Local-only commands, hidden provider messages and truncated history can
-    // break the correspondence. Never guess a cut from an ordinal alone.
-    const replay = this.replay;
     if (
-      !replay ||
-      replay.ids.size !== replay.turns.length ||
-      replay.offset !== replay.turns.at(-1)?.text.length ||
-      replay.frameDigest !== replay.turns.at(-1)?.frameDigest
-    )
+      !this.complete ||
+      !this.replay ||
+      this.ids.size !== this.replay.turns.length ||
+      !this.matches()
+    ) {
+      this.ids.clear();
       this.entries.clear();
+      this.replay = undefined;
+      return false;
+    }
     this.replay = undefined;
+    return true;
   }
 
   observe(update: SessionUpdate): boolean {
-    // Claude can multiplex a subagent on its parent's session. Those
-    // messages, including user chunks on replay, belong to another history.
-    const meta = update._meta?.claudeCode;
-    if (
-      this.agent === "claude" &&
-      meta &&
-      typeof meta === "object" &&
-      "parentToolUseId" in meta &&
-      meta.parentToolUseId
-    )
-      return false;
-    switch (update.sessionUpdate) {
-      case "user_message_chunk":
-        this.replayChunk(update);
-        if (validId(update.messageId))
-          this.last = "after:user:" + update.messageId;
-        break;
-      case "agent_message_chunk":
-        if (validId(update.messageId))
-          this.last = "after:message:" + update.messageId;
-        break;
-      case "agent_thought_chunk":
-        if (validId(update.messageId))
-          this.last = "after:thought:" + update.messageId;
-        break;
-      case "tool_call":
-        if (validId(update.toolCallId))
-          this.last = "after:tool:" + update.toolCallId;
-        break;
-      case "compaction_update":
-        if (validId(update.compactionId))
-          this.last = "after:compaction:" + update.compactionId;
-        break;
-      case "cursor_update":
-        return this.upsert(update);
-    }
+    if (SessionUpdate.isCursorUpdate(update)) return this.upsert(update);
+    if (!this.replay || this.complete) return false;
+    if (SessionUpdate.isReplayComplete(update)) this.complete = true;
+    else if (SessionUpdate.isUserMessageChunk(update))
+      this.read(update.messageId, [update.content]);
+    else if (SessionUpdate.isUserMessage(update))
+      this.read(update.messageId, update.content ?? []);
     return false;
   }
 
-  private upsert({ cursorId, anchor, capabilities }: CursorUpdate): boolean {
+  private upsert({ cursorId, anchor, capabilities }: CursorUpdate) {
     if (!validId(cursorId)) return false;
     const previous = this.entries.get(cursorId);
-    const key = anchor && cursorAnchor(anchor);
-    const enabled = advertised(capabilities?.fork);
-    if (previous) {
-      // An omitted capability patch leaves the previous state intact. null
-      // or a new object without fork removes permission to use this point.
-      if (anchor && key !== previous.anchor) {
-        previous.before = "";
-        previous.enabled = false;
-        return true;
-      }
-      if (
-        capabilities === undefined ||
-        previous.enabled === enabled ||
-        !previous.before
-      )
-        return false;
-      previous.enabled = enabled;
-      return true;
-    }
-    if (!key || this.entries.size >= 1024) return false;
-    const before =
+    const messageId =
       anchor &&
       CursorAnchor.isUserMessage(anchor) &&
       anchor.position === "before"
-        ? this.replay?.ids.get(anchor.messageId)
-        : key === this.live?.after
-          ? this.live.before
-          : undefined;
-    if (!validId(before) || before === this.replay?.turns[0]?.id) return false;
-    // In Claude v1 an end cursor can follow the insertion cursor with
-    // the same anchor when nothing was emitted. Never move the cut forward.
-    if (this.agent === "claude" && this.live) this.live = undefined;
-    this.entries.set(cursorId, { anchor: key, before, enabled });
-    return enabled;
+        ? anchor.messageId
+        : undefined;
+    if (previous && anchor && previous.messageId !== messageId) {
+      // A changed anchor is ambiguous, even if re-advertised later.
+      previous.messageId = "";
+      return true;
+    }
+    if (!previous && (!validId(messageId) || this.entries.size >= 1024))
+      return false;
+    if (previous && capabilities === undefined) return false;
+    const entry = {
+      messageId: previous?.messageId ?? messageId!,
+      fork: advertised(capabilities?.fork),
+      rewind: advertised(capabilities?.rewind),
+    };
+    this.entries.set(cursorId, entry);
+    return !!this.ids.get(entry.messageId);
   }
 
-  get points(): ForkPoint[] {
+  hasAnchor(messageId: string) {
+    return [...this.entries.values()].some(
+      (entry) => entry.messageId === messageId
+    );
+  }
+
+  points(kind: "fork" | "rewind"): ForkPoint[] {
     const points: ForkPoint[] = [];
     for (const [cursorId, entry] of this.entries) {
-      if (entry.enabled) points.push({ before: entry.before, cursorId });
+      const before = this.ids.get(entry.messageId);
+      if (before && entry[kind]) points.push({ before, cursorId });
     }
     return points;
   }
 
-  allows(id: string) {
-    return this.entries.get(id)?.enabled === true;
+  allows(id: string, kind: "fork" | "rewind") {
+    const entry = this.entries.get(id);
+    return !!entry?.[kind] && !!this.ids.get(entry.messageId);
+  }
+
+  cut(cursorId: string) {
+    const target = this.entries.get(cursorId)?.messageId;
+    // If the adapter moved the anchor during rewind, discard all bindings.
+    let remove = !target || !this.ids.has(target);
+    for (const id of this.ids.keys()) {
+      if (id === target) remove = true;
+      if (remove) this.ids.delete(id);
+    }
+    for (const [id, entry] of this.entries)
+      if (!this.ids.has(entry.messageId)) this.entries.delete(id);
   }
 }
 
@@ -736,17 +676,22 @@ export class AcpClient {
   private sessionId?: string;
   private loadingId?: string;
   private workspaceRoot?: string;
-  private cursors?: ForkPoints;
+  private cursors?: SessionCursors;
+  private forkSupported = false;
+  private rewinding?: { cursorId: string; confirmed: boolean };
   private started = false;
   private configuring = false;
   private readonly questions = new AcpQuestions();
-  private activePrompt?: { userId?: string };
+  private activePrompt?: {
+    userId?: string;
+    running: boolean;
+    done: PromiseWithResolvers<AcpPromptReceipt | ClientError>;
+  };
   private stopping?: NodeJS.Timeout;
   private closed?: ClientError;
   private outputBytes = 0;
   private messageId?: string;
   private emittedText = false;
-  private toolSinceText = false;
 
   constructor(
     child: ChildProcessWithoutNullStreams,
@@ -821,34 +766,28 @@ export class AcpClient {
   }
 
   private async initialize() {
-    const { protocolVersion, agentCapabilities, _meta } =
-      await this.connection.agent.request(methods.agent.initialize, {
-        protocolVersion: PROTOCOL_VERSION,
-        clientCapabilities: {
-          session: {
-            cursors: {},
-            compaction: {},
-            notices: {},
-            tokenUsage: {},
-            promptSuggestions: {},
-          },
-          plan: {},
-          subagents: {},
-          _meta: { terminal_output_delta: true },
-          elicitation: { form: {} },
-        },
-        clientInfo: {
-          name: "grida-desktop",
-          title: "Grida Desktop",
-          version: "0.0.0",
-        },
-      });
+    const {
+      protocolVersion,
+      capabilities: agentCapabilities,
+      _meta,
+    } = await this.connection.agent.request(methods.agent.initialize, {
+      protocolVersion: PROTOCOL_VERSION,
+      capabilities: {
+        session: { rewind: {}, promptSuggestions: {} },
+        elicitation: { form: {} },
+      },
+      info: {
+        name: "grida-desktop",
+        title: "Grida Desktop",
+        version: "0.0.0",
+      },
+    });
     if (protocolVersion !== PROTOCOL_VERSION) {
       throw new ClientError(
         "This version of the agent is incompatible. Update the agent and try again."
       );
     }
-    // Both v1 adapters advertise the extension on the initialize result itself.
+    // Only offer steering when the adapter supports injection without starting a new turn.
     const steering = _meta?.steering;
     this.steeringSupported =
       !!steering &&
@@ -856,7 +795,7 @@ export class AcpClient {
       "supported" in steering &&
       steering.supported === true;
     this.quotaSupported = advertised(agentCapabilities?.quota);
-    this.acceptsImages = agentCapabilities?.promptCapabilities?.image === true;
+    this.acceptsImages = advertised(agentCapabilities?.session?.prompt?.image);
     return agentCapabilities;
   }
 
@@ -907,12 +846,8 @@ export class AcpClient {
     try {
       const agent = await this.initialize();
       void this.refreshQuota();
-      if (!advertised(agent?.sessionCapabilities?.options)) return;
-      if (
-        sessionId !== undefined &&
-        (!validId(sessionId) || agent?.loadSession !== true)
-      )
-        return;
+      if (!advertised(agent?.session?.options)) return;
+      if (sessionId !== undefined && !validId(sessionId)) return;
       const result = await this.connection.agent.request(session.options, {
         cwd,
         ...(sessionId !== undefined && { sessionId }),
@@ -945,19 +880,13 @@ export class AcpClient {
     );
     try {
       const agentCapabilities = await this.initialize();
-      // A separate local chat must be reopenable with session/load.
-      if (
-        agentCapabilities?.loadSession === true &&
-        advertised(agentCapabilities.sessionCapabilities?.fork)
-      ) {
-        this.cursors = new ForkPoints(
-          this.agent,
-          resumeId === undefined ? undefined : userTurns
-        );
-      }
+      this.forkSupported = advertised(agentCapabilities?.session?.fork);
+      this.cursors = new SessionCursors(
+        resumeId === undefined ? undefined : userTurns
+      );
       if (
         tools?.tools.length &&
-        agentCapabilities?.mcpCapabilities?.acp === true
+        advertised(agentCapabilities?.session?.mcp?.acp)
       ) {
         this.mcp = new AcpMcp(
           this.agent,
@@ -968,6 +897,7 @@ export class AcpClient {
         await this.mcp.open();
       }
       let config: SessionConfigOption[] | null | undefined;
+      let available: AvailableCommand[] | null | undefined;
       let id: string;
       if (resumeId === undefined) {
         const result = await this.connection.agent.request(session.new, {
@@ -976,21 +906,24 @@ export class AcpClient {
         });
         id = result.sessionId;
         config = result.configOptions;
+        available = result.availableCommands;
       } else {
-        if (!validId(resumeId) || agentCapabilities?.loadSession !== true) {
+        if (!validId(resumeId)) {
           throw new ClientError(
             "This agent cannot reopen the chat. Start a new chat."
           );
         }
         this.loadingId = resumeId;
         // Do not append the agent's history replay to Grida's retained transcript.
-        const result = await this.connection.agent.request(session.load, {
+        const result = await this.connection.agent.request(session.resume, {
+          replayFrom: { type: "start" },
           cwd,
           mcpServers: mcpServers(this.mcp?.source),
           sessionId: resumeId,
         });
         id = resumeId;
         config = result.configOptions;
+        available = result.availableCommands;
       }
       if (!validId(id))
         throw new ClientError("The agent returned an invalid session ID.");
@@ -998,9 +931,15 @@ export class AcpClient {
       this.sessionId = id;
       this.workspaceRoot = cwd;
       this.mcp?.attach(id);
-      this.cursors?.loaded();
-      const points = this.cursors?.points;
-      if (points?.length) this.onEvent({ type: "forkPoints", points });
+      if (resumeId !== undefined) {
+        // A full-session fork would silently include unseen provider turns
+        // if its replay diverged from the transcript copied by Main.
+        if (!this.cursors.loaded() && userTurns?.length)
+          this.forkSupported = false;
+        this.publishPoints();
+      }
+      if (available?.length)
+        this.onEvent({ type: "commands", commands: commands(available) });
       this.models(config);
       // Some agents can only retrieve account usage through a live session.
       void this.refreshQuota();
@@ -1031,7 +970,7 @@ export class AcpClient {
   }
 
   get canFork(): boolean {
-    return !!this.cursors && !!this.sessionId && !this.closed;
+    return this.forkSupported && !!this.sessionId && !this.closed;
   }
 
   /** Ask the peer to copy the session. Keep this connection bound to the
@@ -1039,9 +978,9 @@ export class AcpClient {
   async fork(cursorId?: string): Promise<string> {
     const sessionId = this.idleSession();
     const cwd = this.workspaceRoot;
-    if (!cwd || !this.cursors)
+    if (!cwd || !this.cursors || !this.forkSupported)
       throw new ClientError("This agent does not support branching.");
-    if (cursorId !== undefined && !this.cursors.allows(cursorId))
+    if (cursorId !== undefined && !this.cursors.allows(cursorId, "fork"))
       throw new ClientError("This branch point is unavailable.");
     this.configuring = true;
     const timer = setTimeout(
@@ -1079,6 +1018,60 @@ export class AcpClient {
     }
   }
 
+  private publishPoints() {
+    if (!this.cursors) return;
+    this.onEvent({
+      type: "forkPoints",
+      points: this.forkSupported ? this.cursors.points("fork") : [],
+    });
+    this.onEvent({
+      type: "rewindPoints",
+      points: this.cursors.points("rewind"),
+    });
+  }
+
+  /** Rewind changes persisted provider history. Only a matching update and
+   * successful response authorize sending the replacement. Never retry a
+   * lost response against a possibly different history. */
+  async rewind(cursorId: string): Promise<void> {
+    const sessionId = this.idleSession();
+    const cursors = this.cursors;
+    if (!cursors?.allows(cursorId, "rewind"))
+      throw new ClientError("This message can no longer be edited.");
+    const pending = { cursorId, confirmed: false };
+    this.rewinding = pending;
+    this.configuring = true;
+    const uncertain =
+      "The agent could not confirm the edit. Check the chat before continuing.";
+    const timer = setTimeout(() => this.disconnect(uncertain), 30000);
+    try {
+      await this.connection.agent.request(session.rewind, {
+        sessionId,
+        cursorId,
+      });
+      if (this.closed || !pending.confirmed)
+        throw new RewindUnconfirmed(uncertain);
+      cursors.cut(cursorId);
+      this.childActivity.reset();
+      this.publishPoints();
+    } catch (error) {
+      if (!this.closed && !pending.confirmed && error instanceof RequestError) {
+        if (refusedRewind(error, sessionId))
+          throw new ClientError(
+            "The agent declined the edit. The chat is unchanged. Try again when the agent is idle."
+          );
+        if ([-32600, -32601, -32602].includes(error.code))
+          throw new ClientError("This message can no longer be edited.");
+      }
+      this.disconnect(uncertain);
+      throw new RewindUnconfirmed(uncertain);
+    } finally {
+      clearTimeout(timer);
+      this.rewinding = undefined;
+      this.configuring = false;
+    }
+  }
+
   async prompt(
     text: string,
     userId?: string,
@@ -1090,13 +1083,12 @@ export class AcpClient {
     validatePromptText(text);
     this.turnEvents.reset();
     this.childActivity.beginTurn();
-    this.activePrompt = { userId };
+    const done = Promise.withResolvers<AcpPromptReceipt | ClientError>();
+    this.activePrompt = { userId, running: false, done };
     this.mcp?.beginTurn();
-    this.cursors?.begin(userId, text);
     this.outputBytes = 0;
     this.messageId = undefined;
     this.emittedText = false;
-    this.toolSinceText = false;
     const timer = setTimeout(
       () =>
         this.disconnect("The local agent did not finish within 30 minutes."),
@@ -1105,6 +1097,7 @@ export class AcpClient {
     try {
       const result = await this.connection.agent.request(session.prompt, {
         sessionId,
+        idempotencyKey: randomUUID(),
         prompt: [
           { type: "text", text },
           ...(frame
@@ -1112,21 +1105,20 @@ export class AcpClient {
             : []),
         ],
       });
-      switch (result.stopReason) {
-        case "end_turn":
-          return "completed";
-        case "cancelled":
-          return "cancelled";
-        case "max_tokens":
-          return { failed: "The agent reached its token limit." };
-        case "max_turn_requests":
-          return { failed: "The agent reached its turn limit." };
-        case "refusal":
-          return { failed: "The agent declined this request." };
-        default:
-          result.stopReason satisfies never;
-          throw new ClientError("The agent did not confirm the outcome.");
+      // A v2 prompt response acknowledges insertion. Only the session's
+      // running → idle transition ends this turn, in either delivery order.
+      if (!validId(result?.messageId)) {
+        this.disconnect("The agent did not confirm the message.");
+        throw new ClientError("The agent did not confirm the message.");
       }
+      if (
+        this.cursors?.bind(result.messageId, userId) &&
+        this.cursors.hasAnchor(result.messageId)
+      )
+        this.publishPoints();
+      const receipt = await done.promise;
+      if (receipt instanceof ClientError) throw receipt;
+      return receipt;
     } catch (error) {
       if (
         this.stopping &&
@@ -1145,7 +1137,6 @@ export class AcpClient {
       this.activePrompt = undefined;
       this.tools.clear();
       this.mcp?.endTurn();
-      this.cursors?.end();
       this.cancelReviews();
     }
   }
@@ -1248,6 +1239,7 @@ export class AcpClient {
         {
           sessionId,
           configId,
+          type: "id",
           value: id,
         }
       );
@@ -1291,6 +1283,12 @@ export class AcpClient {
     return this.sessionId;
   }
 
+  private signInHint() {
+    return this.agent === "claude"
+      ? "Claude couldn’t use your sign-in. Check your Claude account in Terminal."
+      : "Sign in with codex login in a terminal, then reconnect.";
+  }
+
   private failure(error: unknown, fallback: string): ClientError {
     if (this.closed) return this.closed;
     if (error instanceof ClientError) return error;
@@ -1298,11 +1296,7 @@ export class AcpClient {
       error instanceof RequestError &&
       error.code === RequestError.authRequired().code
     ) {
-      return new LoginRequired(
-        this.agent === "claude"
-          ? "Claude couldn’t use your sign-in. Check your Claude account in Terminal."
-          : "Sign in with codex login in a terminal, then reconnect."
-      );
+      return new LoginRequired(this.signInHint());
     }
     return new ClientError(fallback);
   }
@@ -1310,6 +1304,7 @@ export class AcpClient {
   private disconnect(message: string, notify = true): void {
     if (this.closed) return;
     this.closed = new ClientError(message);
+    this.activePrompt?.done.resolve(this.closed);
     this.childActivity.reset();
     this.mcp?.dispose();
     this.mcp = undefined;
@@ -1320,7 +1315,7 @@ export class AcpClient {
       this.onEvent({ type: "disconnected", message });
   }
 
-  private update({ sessionId, update }: SessionNotification): void {
+  private update({ sessionId, update }: UpdateSessionNotification): void {
     if (this.closed) return;
     const root = this.sessionId ?? this.loadingId;
     if (
@@ -1336,7 +1331,6 @@ export class AcpClient {
         (sessionId === this.sessionId || this.childActivity.owner(sessionId)) &&
         this.questions.observe(sessionId, update)
       ) {
-        if (sessionId === this.sessionId) this.toolSinceText = true;
         return;
       }
       const routed = this.childActivity.route(this.sessionId, {
@@ -1344,7 +1338,6 @@ export class AcpClient {
         update,
       });
       if (routed.child) {
-        this.toolSinceText = true;
         this.onEvent({
           type: "activity",
           item: { kind: "child", id: routed.child.id, child: routed.child },
@@ -1353,11 +1346,58 @@ export class AcpClient {
       if (routed.handled) return;
     }
     if (sessionId !== (this.sessionId ?? this.loadingId)) return;
-    if (this.cursors?.observe(update) && this.sessionId)
-      this.onEvent({ type: "forkPoints", points: this.cursors.points });
-    if (update.sessionUpdate === "usage_update") {
+    if (SessionUpdate.isSessionRewound(update)) {
+      if (!this.rewinding || this.rewinding.cursorId !== update.cursorId) {
+        this.disconnect(
+          "This chat changed in the local agent. Check its history before continuing."
+        );
+      } else this.rewinding.confirmed = true;
+      return;
+    }
+    if (this.cursors?.observe(update) && this.sessionId) this.publishPoints();
+    if (SessionUpdate.isStateUpdate(update)) {
+      const turn = this.activePrompt;
+      if (!turn) return;
+      if (StateUpdate.isRunning(update) || StateUpdate.isRequiresAction(update))
+        turn.running = true;
+      if (turn.running && StateUpdate.isIdle(update)) {
+        switch (update.stopReason) {
+          case "end_turn":
+            turn.done.resolve("completed");
+            break;
+          case "cancelled":
+            turn.done.resolve("cancelled");
+            break;
+          case "max_tokens":
+            turn.done.resolve({ failed: "The agent reached its token limit." });
+            break;
+          case "max_turn_requests":
+            turn.done.resolve({ failed: "The agent reached its turn limit." });
+            break;
+          case "refusal":
+            turn.done.resolve({ failed: "The agent declined this request." });
+            break;
+          case "error":
+            turn.done.resolve({
+              failed:
+                update.error?.code === RequestError.authRequired().code
+                  ? this.signInHint()
+                  : "The local agent could not finish this request.",
+            });
+            break;
+          default:
+            turn.done.resolve(
+              new ClientError("The agent did not confirm the outcome.")
+            );
+        }
+      }
+      return;
+    }
+    if (SessionUpdate.isUsageUpdate(update)) {
       const { used, size } = update;
       if (
+        typeof used === "number" &&
+        typeof size === "number" &&
         Number.isSafeInteger(used) &&
         used >= 0 &&
         Number.isSafeInteger(size) &&
@@ -1367,7 +1407,7 @@ export class AcpClient {
         this.onEvent({ type: "usage", used, size });
       return;
     }
-    if (update.sessionUpdate === "available_commands_update") {
+    if (SessionUpdate.isAvailableCommandsUpdate(update)) {
       this.onEvent({
         type: "commands",
         commands: commands(update.availableCommands),
@@ -1375,11 +1415,11 @@ export class AcpClient {
       return;
     }
     if (!this.sessionId) return;
-    if (update.sessionUpdate === "prompt_suggestions_update") {
+    if (SessionUpdate.isPromptSuggestionsUpdate(update)) {
       const suggestions = update.suggestions
         .slice(0, 3)
         .flatMap(({ prompt }) => {
-          if (prompt.length !== 1 || prompt[0].type !== "text") return [];
+          if (prompt.length !== 1 || !ContentBlock.isText(prompt[0])) return [];
           const text = prompt[0].text.trim();
           return text &&
             text.length <= 256 &&
@@ -1394,7 +1434,7 @@ export class AcpClient {
       });
       return;
     }
-    if (update.sessionUpdate === "config_option_update") {
+    if (SessionUpdate.isConfigOptionUpdate(update)) {
       this.models(update.configOptions);
       return;
     }
@@ -1403,50 +1443,42 @@ export class AcpClient {
     if (!this.activePrompt || update.sessionUpdate === "agent_thought_chunk")
       return;
     if (this.turnEvents.consume(update, this.workspaceRoot!, this.onEvent)) {
-      if (update.sessionUpdate !== "token_usage") this.toolSinceText = true;
       return;
     }
-    switch (update.sessionUpdate) {
-      case "current_mode_update":
-        // Claude announces Plan before publishing the revised configuration.
-        // Withdraw writes now. Only a full configuration updates the picker.
-        if (this.agent === "claude" && update.currentModeId === "plan")
-          this.onEvent({ type: "planStarted" });
-        break;
-      case "agent_message_chunk":
-        if (update.content.type === "text" && update.content.text) {
-          // A provider may send a progress message and a separate answer.
-          // Older adapters omit message IDs, so use tool boundaries there.
-          const id = update.messageId ?? undefined;
-          const separate =
-            this.emittedText &&
-            (id && this.messageId ? id !== this.messageId : this.toolSinceText);
-          this.onEvent({
-            type: "text",
-            text: (separate ? "\n\n" : "") + update.content.text,
-          });
-          this.messageId = id;
-          this.toolSinceText = false;
-          this.emittedText = true;
-        }
-        break;
-      case "tool_call":
-      case "tool_call_update": {
-        const id = update.toolCallId;
-        if (!validId(id)) return;
-        const previous = this.tools.get(id);
-        if (!previous && this.tools.size >= 512) return;
-        const state = toolState(
-          this.workspaceRoot!,
-          update,
-          previous,
-          this.mcp
-        );
-        if (!previous) this.toolSinceText = true;
-        this.tools.set(id, state);
-        this.onEvent({ type: "tool", tool: state.tool });
-        break;
+    if (
+      SessionUpdate.isAgentMessageChunk(update) ||
+      SessionUpdate.isAgentMessage(update)
+    ) {
+      const blocks = SessionUpdate.isAgentMessageChunk(update)
+        ? [update.content]
+        : (update.content ?? []);
+      for (const content of blocks) {
+        if (!ContentBlock.isText(content) || !content.text) continue;
+        const separate =
+          this.emittedText && this.messageId !== update.messageId;
+        this.onEvent({
+          type: "text",
+          text: (separate ? "\n\n" : "") + content.text,
+        });
+        this.messageId = update.messageId;
+        this.emittedText = true;
       }
+      return;
+    }
+    if (SessionUpdate.isToolCallUpdate(update)) {
+      const id = update.toolCallId;
+      if (!validId(id)) return;
+      const previous = this.tools.get(id);
+      if (!previous && this.tools.size >= 512) return;
+      const state = toolState(
+        this.workspaceRoot!,
+        update,
+        previous,
+        this.mcp,
+        this.turnEvents.terminal(update)
+      );
+      this.tools.set(id, state);
+      this.onEvent({ type: "tool", tool: state.tool });
     }
   }
 
@@ -1472,6 +1504,12 @@ export class AcpClient {
   private models(options?: SessionConfigOption[] | null): void {
     const previous = this.pickers;
     const choices = this.choices(options);
+    if (
+      this.agent === "claude" &&
+      choices.mode?.selected === "plan" &&
+      previous.mode?.selected !== "plan"
+    )
+      this.onEvent({ type: "planStarted" });
     this.pickers = choices;
     if (
       AcpSettings.keys.some((key) => {
@@ -1500,9 +1538,7 @@ export class AcpClient {
     )
       return cancelled;
     const id = randomUUID();
-    const title =
-      request.toolCall.title ||
-      this.tools.get(request.toolCall.toolCallId)?.reviewTitle;
+    const title = request.title;
     let options = request.options.map(({ optionId, name, kind }) => ({
       id: optionId,
       label: name,

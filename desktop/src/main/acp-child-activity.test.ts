@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionUpdate } from "@agentclientprotocol/sdk/unstable";
+import type { SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { ChildActivity } from "../../../editor/lib/agent-chat/child-activity";
 import { AcpChildActivity } from "./acp-child-activity";
 
@@ -95,20 +95,17 @@ describe("Per-connection child activity", () => {
       text: "",
       tools: [],
     });
-    for (const [stopReason, status] of [
-      ["cancelled", "cancelled"],
-      ["max_tokens", "failed"],
-      ["error", "failed"],
-      ["end_turn", "completed"],
-      [null, "uncertain"],
+    for (const [state, status] of [
+      [{ state: "idle", stopReason: "cancelled" }, "cancelled"],
+      [{ state: "idle", stopReason: "max_tokens" }, "failed"],
+      [{ state: "idle", stopReason: "error" }, "failed"],
+      [{ state: "idle", stopReason: "end_turn" }, "completed"],
+      [{ state: "idle", stopReason: null }, "uncertain"],
     ] as const) {
       expect(
         send(root, { ...update, state: { state: "running" } }).child?.status
       ).toBe("running");
-      expect(
-        send(root, { ...update, state: { state: "idle", stopReason } }).child
-          ?.status
-      ).toBe(status);
+      expect(send(root, { ...update, state }).child?.status).toBe(status);
     }
   });
 
@@ -136,13 +133,14 @@ describe("Per-connection child activity", () => {
     expect(
       send(first, {
         sessionUpdate: "agent_thought_chunk",
+        messageId: "thought",
         content: { type: "text", text: "private-data" },
       })
     ).toEqual({ handled: true });
     send(first, text("One"));
     const toolCallId = "tool-provider-id";
     const tool = send(first, {
-      sessionUpdate: "tool_call",
+      sessionUpdate: "tool_call_update",
       toolCallId,
       title: "private-data",
       kind: "read",
@@ -190,6 +188,29 @@ describe("Per-connection child activity", () => {
       { ...done, tools: [...done.tools, ...done.tools] },
     ])
       expect(ChildActivity.valid(bad)).toBe(false);
+  });
+
+  it("replaces individual child messages and keeps later tools positioned when one clears", () => {
+    const { send, start } = fixture();
+    start();
+    send(first, text("One"));
+    const snapshot = {
+      sessionUpdate: "agent_message",
+      messageId: "second-provider-id",
+    } as const;
+    const replace = (value: string) =>
+      send(first, {
+        ...snapshot,
+        content: [{ type: "text", text: value }],
+      }).child;
+    expect(replace("One")?.text).toBe("One\n\nOne");
+    send(first, { sessionUpdate: "tool_call_update", toolCallId: "tool" });
+    expect(replace("Two!")?.tools[0].textOffset).toBe(9);
+    expect(send(first, snapshot)).toEqual({ handled: true });
+    expect(send(first, { ...snapshot, content: null }).child).toMatchObject({
+      text: "One",
+      tools: [{ textOffset: 3 }],
+    });
   });
 
   it("joins chunked session messages even when sender information arrives late", () => {
@@ -245,7 +266,7 @@ describe("Per-connection child activity", () => {
     expect(send(first, text("extra"))).toEqual({ handled: true });
     for (let i = 0; i <= tools; i++)
       send(first, {
-        sessionUpdate: "tool_call",
+        sessionUpdate: "tool_call_update",
         toolCallId: String(i),
         title: "private-data",
       });
@@ -263,7 +284,7 @@ describe("Per-connection child activity", () => {
     const launch = "launch-provider-id";
     const _meta = { claudeCode: { parentToolUseId: launch } };
     const child = send(root, {
-      sessionUpdate: "tool_call",
+      sessionUpdate: "tool_call_update",
       toolCallId: launch,
       title: "private-data",
       _meta: { claudeCode: { toolName: "Agent" } },
@@ -274,7 +295,7 @@ describe("Per-connection child activity", () => {
     });
     const toolCallId = "command-provider-id";
     send(root, {
-      sessionUpdate: "tool_call",
+      sessionUpdate: "tool_call_update",
       toolCallId,
       title: "private-data",
       kind: "execute",
