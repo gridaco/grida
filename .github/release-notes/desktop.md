@@ -1,5 +1,17 @@
 # Grida Desktop `{{version}}`
 
+On an Apple silicon Mac, you can now use an installed Claude or Codex directly
+in Grida with your existing sign-in. Open **Settings → Agents** and choose
+your default, or click the logo in an empty chat. Existing conversations stay
+with their original agent.
+
+- Send a comment on a video frame or clip and see edits in the timeline.
+- Queue a follow-up, steer a running task, or pop out a chat and keep working.
+- Open generated images and play audio and video directly in the conversation.
+
+Local agents use their own permissions and can work outside the project
+folder. Use a trusted workspace. Grida remains available on every platform.
+
 [Downloads](https://grida.co/downloads) · [Join Slack](https://grida.co/join-slack) to learn more.
 
 ## Downloads
