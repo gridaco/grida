@@ -95,6 +95,10 @@ import { NativeDevelopmentResources } from "./main/native-development-resources"
 import { configurationErrorMessage } from "./main/native-agent-config";
 import { NativeMcpLaunch } from "./main/native-mcp-launch";
 import { NativeEditorMcpExport } from "./main/native-editor-mcp-export";
+import type {
+  LocalAgentHost,
+  DesktopLocalAgents,
+} from "./main/desktop-local-agents";
 import type { DesktopBrowserTools } from "./main/desktop-browser-tools";
 import { NativeExternalRuns } from "./main/native-external-runs";
 import {
@@ -200,10 +204,9 @@ let entryWindow: DesktopEntryWindow | null = null;
 let browserHost: ReturnType<typeof registerIpcHandlers> | undefined;
 let browserTools: DesktopBrowserTools | undefined;
 // The production entry has no factory or dependency on local agent adapters.
-type DevelopmentAgents =
-  typeof import("../scripts/home/desktop-agents").startDesktopAgents;
+type DevelopmentAgents = (host: LocalAgentHost) => DesktopLocalAgents;
 let agentsFactory: DevelopmentAgents | undefined;
-let localAgents: ReturnType<DevelopmentAgents> | undefined;
+let localAgents: DesktopLocalAgents | undefined;
 export function registerDevelopmentAgents(factory: DevelopmentAgents) {
   if (app.isPackaged || app.isReady() || agentsFactory)
     throw new Error("Cannot enable development agents");
@@ -1417,7 +1420,6 @@ app.on("ready", async () => {
           open_or_focus_settings(app, windowAdmission, "agents"),
         catalog: chatCatalog,
         archives,
-        admits: windowAdmission.admits,
         subject: () => accountSession.currentSubject(),
         followUp: () =>
           native.personalization.personalizationSnapshot.followUpBehavior ??

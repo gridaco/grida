@@ -192,13 +192,12 @@ function setup() {
     navigation: {
       can_open: () => true,
       register: () => false,
-      admits: () => false,
+      admits: (win) => ipc.windows.has(win.webContents),
     },
     projects: undefined,
     catalog: undefined,
     archives: undefined,
     openAgentSettings: () => {},
-    admits: (win) => ipc.windows.has(win.webContents),
     subject: () => account.subject,
     onboarding: () => false,
     followUp: () => "queue",
@@ -440,6 +439,45 @@ describe.skipIf(process.platform === "win32")(
         expect(index.chatId).not.toBe(first.chatId);
         expect(index.chats.some((c) => c.id === first.chatId)).toBe(false);
         expect(index.grida).toBe(true);
+      }
+    );
+
+    it.each(["completed", "interrupted"])(
+      "waits for a %s Home preview to shut down exactly once",
+      async (state) => {
+        const { host, id } = setup();
+        const tab = browser(base + "/desktop/welcome");
+        const options = Promise.withResolvers<void>();
+        const preview = vi.fn<() => Promise<void>>(() => options.promise);
+        const drain = Promise.withResolvers<boolean>();
+        const close = vi.fn<() => Promise<boolean>>(() => drain.promise);
+        vi.mocked(AcpProcess.launch).mockReturnValueOnce({
+          client: { preview } as unknown as AcpClient,
+          close,
+        });
+        const request = tab.invoke("home:preview", id, "codex");
+        await vi.waitFor(() => expect(preview).toHaveBeenCalledOnce());
+        if (state === "completed") {
+          options.resolve();
+          await request;
+        }
+        tab.close();
+        const finished = vi.fn<() => void>();
+        const shutdown = host.close().then(finished);
+        options.resolve();
+        const outcome = await request.then(
+          () => "completed",
+          (error: Error) => error.message
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        const premature = finished.mock.calls.length;
+        drain.resolve(true);
+        await shutdown;
+        expect(outcome).toBe(
+          state === "completed" ? state : "Inactive workspace"
+        );
+        expect(premature).toBe(0);
+        expect(close).toHaveBeenCalledOnce();
       }
     );
 

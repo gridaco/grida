@@ -97,6 +97,29 @@ it("keeps a newer chat when the initial read resolves late and ignores detached 
   expect(controller.read().view?.chatId).toBe("next");
 });
 
+it("reconnects to Main's current draft without inheriting a pending action", async () => {
+  const { controller, chat, read, dispatch, publish, disconnect } = setup();
+  publish(chat);
+  await controller.dispatch({
+    type: "draft",
+    chatId: chat.chatId,
+    text: "Old",
+  });
+  const receipt = Promise.withResolvers<void>();
+  dispatch.mockReturnValueOnce(receipt.promise);
+  const opening = controller.dispatch({ type: "open", id: "other" });
+  disconnect();
+  const detach = controller.connect();
+  const current = { ...chat, draft: "Edited in another window" };
+  read.resolve(current);
+  await read.promise;
+  receipt.reject(new Error("Window moved"));
+  await opening;
+  expect(controller.read().view).toEqual(current);
+  expect(AcpChatController.canSend(controller.read())).toBe(true);
+  detach();
+});
+
 it("restores a live subscription after the initial read failed and scopes lost receipts to the original chat", async () => {
   const { controller, chat, read, publish, dispatch } = setup();
   read.reject(new Error("Window was changing"));
@@ -219,10 +242,24 @@ it("rolls back a lost Send only before a host publication", async () => {
   const receipt = Promise.withResolvers<void>();
   dispatch.mockReturnValueOnce(receipt.promise);
   const pending = controller.dispatch(input);
+  publish({
+    ...chat,
+    status: "connecting",
+    draft: "",
+    outgoing: [{ id: "host", text: chat.draft, status: "sending" }],
+  });
+  expect(AcpChatController.canStopPending(controller.read().pending)).toBe(
+    true
+  );
+  await controller.dispatch({
+    type: "draft",
+    chatId: chat.chatId,
+    text: "Next",
+  });
   publish({ ...chat, status: "running", draft: "" });
   receipt.reject(new Error("Lost receipt"));
   await pending;
-  expect(controller.read().view?.draft).toBe("");
+  expect(controller.read().view?.draft).toBe("Next");
   expect(controller.read().error).toBeUndefined();
 });
 
@@ -305,11 +342,15 @@ it("protects unsaved edits to queued messages when leaving a running chat", asyn
 });
 
 it("keeps oversized UTF-8 drafts editable and never sends or silently truncates them", async () => {
-  const { controller, chat, dispatch, publish } = setup();
+  const { controller, chat, dispatch, publish, disconnect, read } = setup();
   publish(chat);
   const text = "⭐".repeat(22000);
   await controller.dispatch({ type: "draft", chatId: chat.chatId, text });
   await controller.dispatch({ type: "send", chatId: chat.chatId, text });
+  disconnect();
+  const detach = controller.connect();
+  read.resolve(chat);
+  await read.promise;
   expect(controller.read().view?.draft).toBe(text);
   expect(dispatch).not.toHaveBeenCalled();
   await controller.dispatch({
@@ -318,6 +359,7 @@ it("keeps oversized UTF-8 drafts editable and never sends or silently truncates 
     text: "Shorter",
   });
   expect(AcpChatController.canSend(controller.read())).toBe(true);
+  detach();
 });
 
 it("keeps typing local while loading controls and blocks Send until the picker is ready", async () => {

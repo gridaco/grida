@@ -2064,6 +2064,37 @@ describe("AcpWorkspace local chat list", () => {
     expect(launch).not.toHaveBeenCalled();
   });
 
+  it("keeps a reused draft readable after a refused first turn and a change of agent", async () => {
+    const { w, open } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "first");
+    const { chatId, models } = w.view();
+    peer.emit({
+      type: "models",
+      models: models!,
+      mode: {
+        selected: "agent",
+        options: [
+          { id: "agent", name: "Ask" },
+          { id: "read-only", name: "Read only" },
+        ],
+      },
+    });
+    await w.dispatch({ type: "mode", agent: "codex", chatId, id: "read-only" });
+    turn.reject(new PromptRejected("Declined"));
+    await setImmediate();
+    await w.dispatch({
+      type: "draft",
+      chatId,
+      text: "",
+      restoredDraftId: w.view().restoredDraftId,
+    });
+    await w.dispatch({ type: "new", agent: "claude" });
+    await w.close();
+    expect(open().view()).toMatchObject({ chatId, agent: "claude", draft: "" });
+  });
+
   it("acknowledges only the displayed revision and preserves later replies and manual marks", async () => {
     const { w, open } = fixture();
     const peer = agent();
@@ -4391,6 +4422,50 @@ describe("Home to workspace", () => {
     }
   );
 
+  it.each(["", "Start here"])(
+    "rechecks earlier Home choices after applying the final one for %j",
+    async (text) => {
+      const { open } = fixture();
+      const peer = agent();
+      const model = { id: "b", name: "Beta" };
+      const mode = { id: "read-only", name: "Read only" };
+      const chat = open(undefined, true, {
+        agent: "codex",
+        text,
+        choices: [
+          { type: "model", selected: model },
+          { type: "mode", selected: mode },
+        ],
+      });
+      const report = (selected: string, access: string) =>
+        peer.emit({
+          type: "models",
+          models: { selected, options: [{ id: "a", name: "Alpha" }, model] },
+          mode: {
+            selected: access,
+            options: [{ id: "agent", name: "Ask" }, mode],
+          },
+        });
+      peer.start.mockImplementationOnce(async () => {
+        report("a", "agent");
+        return "session";
+      });
+      peer.setChoice.mockImplementation(async (type, id) => {
+        if (type === "model") report(id, "agent");
+        else report("a", id);
+      });
+      chat.present();
+      await setImmediate();
+      expect(chat.view()).toMatchObject({
+        status: "idle",
+        error: expect.stringContaining("changed these settings"),
+        draft: text,
+        messages: [],
+      });
+      expect(peer.prompt).not.toHaveBeenCalled();
+    }
+  );
+
   it("keeps the Home draft unsent when the agent changes the reviewed scope", async () => {
     const { open } = fixture();
     const peer = agent();
@@ -4482,7 +4557,7 @@ describe("Home to workspace", () => {
     });
     chat.present();
     await vi.waitFor(() =>
-      expect(chat.view().error).toContain("no longer available")
+      expect(chat.view().error).toContain("no longer offers Old model")
     );
     expect(client.prompt).not.toHaveBeenCalled();
     await chat.close();

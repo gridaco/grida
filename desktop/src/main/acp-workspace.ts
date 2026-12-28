@@ -143,6 +143,26 @@ function reusable(chat: Chat) {
 function blank(agent: AcpAgent): Chat {
   return { id: randomUUID(), agent, draft: "", messages: [] };
 }
+// New, Grida handoff and explicit selection may all reuse an unsent draft.
+// Only user-owned metadata can cross agents. Even a refused first prompt
+// can leave peer-specific settings that the other agent cannot load.
+function assignDraft(chat: Chat, agent: AcpAgent): Chat {
+  if (AcpOutgoing.hasInput(chat)) throw new Error("Start a new chat");
+  if (chat.agent === agent) return { ...chat, peer: undefined };
+  const { id, draft, title, updatedAtMs, archived, unread, readRevision } =
+    chat;
+  return {
+    id,
+    agent,
+    draft,
+    messages: [],
+    title,
+    updatedAtMs,
+    archived,
+    unread,
+    readRevision,
+  };
+}
 function agentName(agent: unknown): agent is AcpAgent {
   return agent === "codex" || agent === "claude";
 }
@@ -690,7 +710,7 @@ export class AcpWorkspace {
     const empty = this.chats.find(
       (row) => reusable(row) && !this.sessions.get(row.id)?.running
     );
-    return empty ? { ...empty, agent, peer: undefined } : blank(agent);
+    return empty ? assignDraft(empty, agent) : blank(agent);
   }
   private activate(chat: Chat, chats = this.chats, current?: () => boolean) {
     return this.commitList(
@@ -733,14 +753,8 @@ export class AcpWorkspace {
       case "select":
         if (!this.session.canSwitch || this.session.running)
           throw new Error("Agent busy");
-        if (!agentName(action.agent) || AcpOutgoing.hasInput(chat))
-          throw new Error("Start a new chat");
-        await this.activate({
-          ...chat,
-          agent: action.agent,
-          peer: undefined,
-          nextSettings: undefined,
-        });
+        if (!agentName(action.agent)) throw new Error("Unknown agent");
+        await this.activate(assignDraft(chat, action.agent));
         return;
       case "new": {
         if (!this.session.canSwitch) throw new Error("Agent busy");
@@ -984,12 +998,15 @@ class ChatSession {
       void this.recoverImageReferences();
     }
     if (home && (home.text.trim() || home.choices.length)) {
+      const homeSettings: AcpSettings.Selection = {};
+      for (const { type, selected } of home.choices)
+        homeSettings[type] = selected;
       this.status = "connecting";
       void this.start(
         this.chat,
         this.generation,
         home.text.trim() ? home.text : undefined,
-        { homeChoices: home.choices }
+        { homeSettings }
       );
     } else this.preparePresentedChat();
   }
@@ -2472,11 +2489,11 @@ class ChatSession {
     text?: string,
     {
       queuedId,
-      homeChoices,
+      homeSettings,
       edit,
     }: {
       queuedId?: string;
-      homeChoices?: Choice[];
+      homeSettings?: AcpSettings.Selection;
       edit?: { target: AcpMessage; receipt: PromiseWithResolvers<void> };
     } = {}
   ) {
@@ -2491,10 +2508,11 @@ class ChatSession {
       const attached = () =>
         this.visible && placement === this.control.placement();
       const draftSettings =
-        !queuedId && text !== undefined ? this.draftSettings() : undefined;
+        homeSettings ??
+        (!queuedId && text !== undefined ? this.draftSettings() : undefined);
       const withSelection =
         !edit &&
-        !homeChoices &&
+        !homeSettings &&
         !queuedId &&
         text !== undefined &&
         this.view().selectionLabel;
@@ -2530,14 +2548,6 @@ class ChatSession {
         );
       await this.connect(chat, current);
       if (!current() || !this.connection) return;
-      for (const choice of homeChoices ?? []) {
-        await this.applyChoice(choice);
-        if (!current() || !this.connection) return;
-        // Home has already confirmed this exact option for this session.
-        if (choice.type === "mode")
-          this.reviewedModes.add(AcpTurnSettings.modeKey(choice.selected));
-      }
-      if (text === undefined) return;
       const queued = queuedId
         ? chat.queue?.items.find((row) => row.id === queuedId)
         : undefined;
@@ -2548,11 +2558,15 @@ class ChatSession {
       const settings = queued ? queued.settings : draftSettings;
       if (settings) {
         const owner = this.connection;
+        // Home validated the exact permission option for this launch. Keep
+        // that review only if all choices still hold on the same connection.
+        const homeMode =
+          homeSettings?.mode && AcpTurnSettings.modeKey(homeSettings.mode);
         try {
           await AcpTurnSettings.apply(
             settings,
             chat.agent,
-            this.reviewedModes,
+            homeMode ? new Set([homeMode]) : this.reviewedModes,
             () =>
               current() && owner === this.connection
                 ? this.settings
@@ -2561,7 +2575,7 @@ class ChatSession {
           );
         } catch (error) {
           if (!current()) return;
-          if (this.connection !== owner) throw error;
+          if (homeSettings || this.connection !== owner) throw error;
           // A missing offer is a refusal before execution. Leave the row or
           // draft intact and the live catalog available for correction.
           this.error =
@@ -2572,7 +2586,9 @@ class ChatSession {
           return;
         }
         if (!current() || this.connection !== owner) return;
+        if (homeMode) this.reviewedModes.add(homeMode);
       }
+      if (text === undefined) return;
       if (
         capture &&
         (!attached() ||

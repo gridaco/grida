@@ -10,16 +10,21 @@ import {
   type AcpView,
 } from "@/lib/agent-chat/acp-contract";
 
+/** Requests and their receipts belong to a single subscription. A retained
+ * pane can reconnect after the same chat has changed in another window. */
+type Subscription = {
+  observation: number;
+  request: number;
+  checkingAgents: boolean;
+  queuedEffort?: { type: "effort"; id: string; chatId: string };
+  submitting?: AcpView;
+};
+
 /** Presentation only. Main owns each conversation, its draft and the ACP connection. */
 export class AcpChatController {
   private readonly listeners = new Set<() => void>();
   private snapshot: AcpChatController.Snapshot = {};
-  private lifetime?: object;
-  private observation = 0;
-  private request = 0;
-  private checkingAgents = false;
-  private queuedEffort?: { type: "effort"; id: string; chatId: string };
-  private submitting?: AcpView;
+  private lifetime?: Subscription;
   private edit?: Extract<AcpAction, { type: "draft" }>;
   private queueWrite?: {
     chatId: string;
@@ -76,15 +81,28 @@ export class AcpChatController {
   }
 
   readonly connect = () => {
-    const lifetime = (this.lifetime = {});
+    const lifetime = (this.lifetime = {
+      observation: 0,
+      request: 0,
+      checkingAgents: false,
+    });
+    // Only oversized edits are local-only. Rehydrate the rest from Main
+    // before enabling actions, even when the chat ID hasn't changed.
+    if (this.edit && !AcpChatController.tooLong(this.edit.text))
+      this.edit = undefined;
+    if (
+      this.queueWrite &&
+      !AcpChatController.tooLong(this.queueWrite.editing.text)
+    )
+      this.queueWrite = undefined;
+    if (this.snapshot.view || this.snapshot.error)
+      this.update({ view: undefined, pending: undefined, error: undefined });
     const unsubscribe = this.bridge.subscribe((view) => {
       if (this.lifetime === lifetime) this.receive(view);
     });
     void this.reload();
     return () => {
-      this.lifetime = undefined;
-      this.submitting = undefined;
-      this.queuedEffort = undefined;
+      if (this.lifetime === lifetime) this.lifetime = undefined;
       unsubscribe();
     };
   };
@@ -94,32 +112,51 @@ export class AcpChatController {
     for (const listener of this.listeners) listener();
   }
 
-  private receive(view: AcpView) {
-    this.observation++;
-    // An earlier draft or model refresh can cross Send on its way to Main.
-    if (
-      this.submitting?.chatId === view.chatId &&
-      this.submitting.agent === view.agent &&
-      this.snapshot.pending === "send" &&
-      view.status === "idle" &&
-      !view.error &&
-      view.messages.length === this.submitting.messages.length
-    )
-      return;
-    this.submitting = undefined;
-    // Main publishes admission before the IPC promise settles. In particular,
-    // an ArrowUp checkout must mount an editable, focusable input immediately.
-    const previous = this.snapshot.view;
-    const enqueued = view.queue?.items.at(-1);
-    const admitted =
-      previous?.chatId === view.chatId &&
-      ((this.snapshot.pending === "queue" &&
-        !!previous.queue?.editing !== !!view.queue?.editing) ||
-        (this.snapshot.pending === "enqueue" &&
+  /** A host publication can transfer ownership of the input before the IPC
+   * receipt arrives. Release the composer as soon as we see that transition. */
+  private inputAccepted(view: AcpView, submitting?: AcpView) {
+    const { view: previous, pending } = this.snapshot;
+    if (previous?.chatId !== view.chatId || previous.agent !== view.agent)
+      return false;
+    switch (pending) {
+      case "send":
+        return (
+          !!submitting &&
+          (AcpOutgoing.sending(view)?.text === submitting.draft ||
+            view.status === "running")
+        );
+      case "queue":
+        return !!previous.queue?.editing !== !!view.queue?.editing;
+      case "enqueue": {
+        const enqueued = view.queue?.items.at(-1);
+        return (
           !!previous.draft &&
           !view.draft &&
           enqueued?.text === previous.draft &&
-          !previous.queue?.items.some((row) => row.id === enqueued.id)));
+          !previous.queue?.items.some((row) => row.id === enqueued.id)
+        );
+      }
+      default:
+        return false;
+    }
+  }
+
+  private receive(view: AcpView) {
+    if (!this.lifetime) return;
+    this.lifetime.observation++;
+    const { submitting } = this.lifetime;
+    // An earlier draft or model refresh can cross Send on its way to Main.
+    if (
+      submitting?.chatId === view.chatId &&
+      submitting.agent === view.agent &&
+      this.snapshot.pending === "send" &&
+      view.status === "idle" &&
+      !view.error &&
+      view.messages.length === submitting.messages.length
+    )
+      return;
+    this.lifetime.submitting = undefined;
+    const admitted = this.inputAccepted(view, submitting);
     // A streamed update can have been produced just before the last keystroke.
     if (
       this.edit?.chatId !== view.chatId ||
@@ -151,15 +188,16 @@ export class AcpChatController {
 
   readonly reload = async () => {
     const lifetime = this.lifetime;
-    const observation = ++this.observation;
+    if (!lifetime) return;
+    const observation = ++lifetime.observation;
     try {
       const view = await this.bridge.read();
-      if (this.lifetime === lifetime && observation === this.observation) {
+      if (this.lifetime === lifetime && observation === lifetime.observation) {
         this.receive(view);
         this.update({ error: undefined });
       }
     } catch {
-      if (this.lifetime === lifetime && observation === this.observation)
+      if (this.lifetime === lifetime && observation === lifetime.observation)
         this.update({
           error: "Couldn’t read this chat. Check its status before continuing.",
         });
@@ -173,7 +211,10 @@ export class AcpChatController {
     if (action.type === "openFile") {
       if (action.chatId === view.chatId)
         await this.bridge.dispatch(action).catch(() => {
-          if (this.snapshot.view?.chatId === action.chatId)
+          if (
+            this.lifetime === lifetime &&
+            this.snapshot.view?.chatId === action.chatId
+          )
             this.update({ error: "Couldn’t open the file in this workspace." });
         });
       return;
@@ -182,19 +223,19 @@ export class AcpChatController {
       // Availability updates arrive via the subscription. No pending action,
       // error reset or draft lock while a background lookup is in flight.
       if (
-        this.checkingAgents ||
+        lifetime.checkingAgents ||
         pending ||
         view.status !== "idle" ||
         view.preparing
       )
         return;
-      this.checkingAgents = true;
+      lifetime.checkingAgents = true;
       try {
         await this.bridge.dispatch(action);
       } catch {
         // A turn or window transfer can overtake a passive check.
       } finally {
-        this.checkingAgents = false;
+        lifetime.checkingAgents = false;
       }
       return;
     }
@@ -295,7 +336,7 @@ export class AcpChatController {
       // The slider can cross several stops during a single network request.
       // Serialize changes and retain the user's last position.
       if (pending === "effort" && action.type === "effort") {
-        this.queuedEffort = {
+        lifetime.queuedEffort = {
           type: "effort",
           chatId: action.chatId,
           id: action.id,
@@ -439,11 +480,11 @@ export class AcpChatController {
       )
         return;
       this.edit = undefined;
-      this.submitting = view;
+      lifetime.submitting = view;
     }
     // Stop can overtake a fork, setting or follow-up. A late receipt must
     // not unlock a newer operation, even in the same chat.
-    const request = ++this.request;
+    const request = ++lifetime.request;
     this.update({
       pending: action.type,
       error: undefined,
@@ -461,11 +502,11 @@ export class AcpChatController {
       while (
         action.type === "effort" &&
         this.lifetime === lifetime &&
-        this.request === request &&
-        this.queuedEffort
+        lifetime.request === request &&
+        lifetime.queuedEffort
       ) {
-        const next = this.queuedEffort;
-        this.queuedEffort = undefined;
+        const next = lifetime.queuedEffort;
+        lifetime.queuedEffort = undefined;
         const latest = this.snapshot.view;
         if (
           latest?.chatId !== next.chatId ||
@@ -477,12 +518,12 @@ export class AcpChatController {
           break;
         await this.bridge.dispatch(next);
       }
-      if (this.lifetime === lifetime && this.request === request)
+      if (this.lifetime === lifetime && lifetime.request === request)
         return true as const;
     } catch {
       if (
         this.lifetime === lifetime &&
-        this.request === request &&
+        lifetime.request === request &&
         this.snapshot.view?.chatId === view.chatId
       ) {
         // A published host state wins even if the IPC receipt was lost.
@@ -491,8 +532,8 @@ export class AcpChatController {
           !this.snapshot.pending
         )
           return true as const;
-        if (action.type === "send" && this.submitting !== view) return;
-        this.submitting = undefined;
+        if (action.type === "send" && lifetime.submitting !== view) return;
+        lifetime.submitting = undefined;
         this.update({
           ...(action.type === "send" && { view }),
           error:
@@ -500,8 +541,8 @@ export class AcpChatController {
         });
       }
     } finally {
-      if (this.lifetime === lifetime && this.request === request) {
-        this.queuedEffort = undefined;
+      if (this.lifetime === lifetime && lifetime.request === request) {
+        lifetime.queuedEffort = undefined;
         this.update({ pending: undefined });
       }
     }

@@ -39,7 +39,9 @@ existing conversations and drafts with their original agent. Home, the
 workspace and pop-outs share the same preference. Each agent shows the
 controls it supports. The selected local agent receives the first message
 once, after the project and settings are checked. For **Chat management**,
-a new Grida draft can move to a pop-out and return before a model connects.
+a cleared first draft can switch agents after a failed send. The new agent
+starts with its own settings and the workspace remains readable on reopen.
+A new Grida draft can move to a pop-out and return before a model connects.
 Opening the pop-out alone never sends a message or creates a session.
 Chat history, search and archives show agent icons only for Claude and
 Codex. All chats remain searchable by agent name, including Grida.
@@ -48,6 +50,9 @@ For **Models and providers**, Claude and Codex can show their last reported
 models and effort immediately while the agent refreshes its choices. The
 [composer](./controls.md#start-from-home) accepts changes only from current
 options. A cached selection never changes the session or the next message.
+If changing access invalidates a model chosen on Home, Desktop keeps the
+prompt unsent for review. The same check applies when opening a workspace
+with settings and no prompt.
 
 For **Queueing**, **Steering** and **Permissions**, Claude and Codex let you
 change settings during a reply. Each [waiting message](./controls.md#queue-work-for-later)
@@ -69,7 +74,9 @@ workspace chat immediately moves the message into the transcript. The
 composer keeps focus for the next draft. Pressing ↑ in an empty composer
 opens the last waiting message. Other rows can advance without interrupting
 that edit. Enter saves it and Escape restores the original.
-You can write the next draft while the agent connects. The pending message follows
+As soon as Desktop accepts a send you can type or press Stop, even while
+the agent connects. Reopening the pane restores the current draft and controls.
+The pending message follows
 its chat through a reload or a change of window. If startup fails or you
 stop it, Desktop [preserves both texts](./controls.md#send-while-a-local-agent-connects).
 Reopening the app never submits a pending message automatically.

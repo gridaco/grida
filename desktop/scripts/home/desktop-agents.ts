@@ -10,12 +10,13 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { mkdirSync, realpathSync, lstatSync } from "node:fs";
 import type { AcpAgent, AcpHomePreview } from "../../src/acp-contract";
-import type { DesktopProfile } from "../../src/main/desktop-profile";
-import type { DesktopBrowserTools } from "../../src/main/desktop-browser-tools";
+import type {
+  LocalAgentHost,
+  DesktopLocalAgents,
+} from "../../src/main/desktop-local-agents";
 import { nativeChatOrigin } from "../../src/main/agent-notifications";
 import { AcpProcess } from "../../src/main/acp-process";
 import type { HomeChat } from "../../src/main/acp-workspace";
-import type { DesktopPreferences } from "../../src/main/desktop-preferences";
 import { registerAgentPreferences } from "../acp-agent-preferences";
 import { NativeDesktopProfile } from "../../src/main/native-desktop-profile";
 import { servicesSidecarClient as catalog } from "../../src/main/services-sidecar-client";
@@ -35,21 +36,6 @@ import { reopenChatWindow } from "./notification-window";
 import { registerProjectChat, type ChatProject } from "../acp-project-ipc";
 import { chatRequest, isHome, localAgent, projectId } from "./chat-request";
 
-type Host = Pick<
-  Parameters<typeof registerProjectChat>[0],
-  "catalog" | "archives"
-> & {
-  profile: DesktopProfile;
-  preferences: DesktopPreferences;
-  onboarding(window: BrowserWindow): boolean;
-  openAgentSettings(): void | Promise<void>;
-  admits: (window: BrowserWindow) => boolean;
-  subject: () => string | undefined;
-  followUp: () => "queue" | "steer";
-  browserTools: () => DesktopBrowserTools | undefined;
-  navigation: Parameters<typeof reopenChatWindow>[3];
-  projects: Parameters<typeof reopenChatWindow>[4];
-};
 type Preview = {
   id: string;
   agent: AcpAgent;
@@ -71,13 +57,8 @@ type View = {
 function inactive(): never {
   throw new Error("Inactive workspace");
 }
-function stopPreview(view: View) {
-  const owner = view.preview?.owner;
-  view.preview = undefined;
-  if (owner) void owner.close().catch(() => false);
-}
 
-export function startDesktopAgents(host: Host) {
+export function startDesktopAgents(host: LocalAgentHost): DesktopLocalAgents {
   if (app.isPackaged) throw new Error("Local development only");
   const { profile } = host;
   const bundle = path.join(app.getAppPath(), ".acp-dev", "home");
@@ -110,6 +91,7 @@ export function startDesktopAgents(host: Host) {
     { session: ProjectSession; timer?: NodeJS.Timeout }
   >();
   const retiring = new Map<string, Promise<boolean>>();
+  const retiringPreviews = new Set<Promise<boolean>>();
   const removing = new Set<string>();
   // Clicks survive retirement of an idle chat process. Sign-out and removal
   // invalidate even a click delivered later for the same account or path.
@@ -123,6 +105,29 @@ export function startDesktopAgents(host: Host) {
     }
   >();
   let closed = false;
+  // Options can outlive the discovery process. Take its ownership once,
+  // even if the window closes before the request's finally block runs.
+  function retirePreview(preview: Preview) {
+    const owner = preview.owner;
+    if (!owner) return;
+    preview.owner = undefined;
+    const drain = owner.close().catch(() => false);
+    retiringPreviews.add(drain);
+    void drain.then((stopped) => {
+      retiringPreviews.delete(drain);
+      if (!stopped)
+        console.warn(
+          "[grida] local agent preview shutdown could not be verified"
+        );
+    });
+  }
+  function stopPreview(view: View) {
+    if (view.preview) retirePreview(view.preview);
+    view.preview = undefined;
+  }
+  function pendingShutdown() {
+    return [...retiring.values(), ...retiringPreviews];
+  }
   function retire(file: string) {
     const entry = sessions.get(file);
     if (!entry) return;
@@ -182,7 +187,7 @@ export function startDesktopAgents(host: Host) {
     return (
       views.get(window) === view &&
       !window.isDestroyed() &&
-      host.admits(window) &&
+      host.navigation.admits(window) &&
       host.subject() === view.subject &&
       !window.webContents.isDestroyed() &&
       window.webContents.mainFrame === view.frame &&
@@ -196,7 +201,7 @@ export function startDesktopAgents(host: Host) {
     if (
       closed ||
       !window ||
-      !host.admits(window) ||
+      !host.navigation.admits(window) ||
       window.webContents !== event.sender ||
       event.senderFrame !== event.sender.mainFrame ||
       !event.senderFrame ||
@@ -350,7 +355,7 @@ export function startDesktopAgents(host: Host) {
     role: (window) =>
       host.onboarding(window)
         ? "onboarding"
-        : host.admits(window)
+        : host.navigation.admits(window)
           ? "main"
           : ownsPopup(window)
             ? "popup"
@@ -403,10 +408,7 @@ export function startDesktopAgents(host: Host) {
       preview.options = { ...options, quota };
       return preview.options;
     } finally {
-      if (preview.owner === owner && view.preview === preview) {
-        preview.owner = undefined;
-        void owner.close().catch(() => false);
-      }
+      retirePreview(preview);
     }
   });
   ipcMain.handle("acp:home:grida", (event, id) => {
@@ -587,7 +589,10 @@ export function startDesktopAgents(host: Host) {
     return view.opening;
   }
   function nativePopup(project: ChatProject, popup: BrowserWindow) {
-    return host.admits(popup) && nativeChatOrigin(popup) === project.window;
+    return (
+      host.navigation.admits(popup) &&
+      nativeChatOrigin(popup) === project.window
+    );
   }
   function resolve(event: IpcMainInvokeEvent) {
     const window = BrowserWindow.fromWebContents(event.sender);
@@ -630,7 +635,7 @@ export function startDesktopAgents(host: Host) {
     revokeClicks();
     for (const window of views.keys()) release(window);
     for (const file of sessions.keys()) retire(file);
-    await Promise.all(retiring.values());
+    await Promise.all(pendingShutdown());
   };
   return {
     clear,
@@ -654,7 +659,7 @@ export function startDesktopAgents(host: Host) {
           if (session.id === id) retire(file);
         const [result] = await Promise.allSettled([
           removal,
-          ...retiring.values(),
+          ...pendingShutdown(),
         ]);
         if (result.status === "rejected") throw result.reason;
       } finally {

@@ -663,6 +663,9 @@ It starts or reuses the editor on port 3000. The regular development account,
 Settings, recent projects and workspace windows carry over. Local chat history
 is private to this account and project. The same agents are available with
 `just desktop hot` and `pnpm --dir desktop dev`.
+Packaged builds do not include local agent support. Use native CLI
+installations. Grida rejects executables resolved through `node_modules`,
+including global npm shims.
 
 Choose **Grida**, **Claude** or **Codex** in **Settings → Agents**. The model
 menu's **Agent settings…** shortcut takes you there. Choose **LLM Providers**
@@ -879,8 +882,9 @@ item. The comment goes to the selected chat and leaves your composer draft
 alone. The target appears beside your note. A picture comment can send a
 small still to the agent. This also works with chat popped out. The usual
 Videos viewer refreshes when the agent saves the edit. Those disk writes
-are outside the editor's Undo history. If the chat is busy, retry the
-comment in its original chat after the turn finishes.
+are outside the editor's Undo history. In a busy chat the comment follows
+your queue or steer preference and keeps its original target. A failed
+handoff leaves the note available for review.
 
 The project window owns editor and browser access. Main registers scoped
 MCP tools for the session. A local agent uses its own account, permission
@@ -894,6 +898,24 @@ The launcher keeps its browser profile and plaintext chat history under
 `~/Library/Application Support/Grida ACP Dev`. Local agents can also retain
 their own history. Use the standard launches above for a signed-in Grida
 account and the full desktop settings.
+
+### Local agent ownership
+
+Both development launches register the same project chat IPC and session
+implementation. The regular launch supplies account and window authority
+through [LocalAgentHost](src/main/desktop-local-agents.ts). The isolated
+launcher supplies its own project and profile. Neither changes Grida's
+native agent loop or gives the renderer a command launcher.
+
+- Desktop Main retains each workspace's chat history, live connections,
+  pending submissions and queues. Closing a view releases editor access.
+  Sign-out and quit also wait for model discovery processes to stop.
+- Claude and Codex own execution and permission decisions. Main checks the
+  complete set of choices on the live connection before dispatch. The same
+  check applies to Home, drafts and queued work.
+- The renderer shares composer and transcript controls. Pending input belongs
+  to a single subscription. A returning pane reads the current draft and
+  turn from Main. An old window's receipt cannot change that state.
 
 ### Verify local agent history
 

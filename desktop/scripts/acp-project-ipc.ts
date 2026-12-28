@@ -6,8 +6,7 @@ import {
   type IpcMainInvokeEvent,
 } from "electron";
 import type { Workspace } from "@grida/daemon";
-import type { createDesktopArchives } from "../src/main/native-desktop-archives";
-import type { createDesktopChatCatalog } from "../src/main/native-desktop-chat-catalog";
+import type { LocalAgentHost } from "../src/main/desktop-local-agents";
 import {
   hasNativeChatWindowHandoff,
   readNativeChatWindowState,
@@ -25,16 +24,16 @@ export type ChatProject = {
   windows: AcpChatWindows;
 };
 
-export function registerProjectChat(host: {
-  ensure(event: IpcMainInvokeEvent): ChatProject | Promise<ChatProject>;
-  resolve(event: IpcMainInvokeEvent): ChatProject;
-  current(project: ChatProject): boolean;
-  nativePopup(project: ChatProject, popup: BrowserWindow): boolean;
-  editor(event: IpcMainEvent): AcpWorkspace | undefined;
-  catalog: ReturnType<typeof createDesktopChatCatalog>;
-  archives: ReturnType<typeof createDesktopArchives>;
-  find(id: string): Promise<Workspace | null | undefined>;
-}) {
+export function registerProjectChat(
+  host: Pick<LocalAgentHost, "catalog" | "archives"> & {
+    ensure(event: IpcMainInvokeEvent): ChatProject | Promise<ChatProject>;
+    resolve(event: IpcMainInvokeEvent): ChatProject;
+    current(project: ChatProject): boolean;
+    nativePopup(project: ChatProject, popup: BrowserWindow): boolean;
+    editor(event: IpcMainEvent): AcpWorkspace | undefined;
+    find(id: string): Promise<Workspace | null | undefined>;
+  }
+) {
   const windows = (event: IpcMainInvokeEvent) => host.resolve(event).windows;
   ipcMain.handle("acp:read-image", (event, chatId, digest) =>
     windows(event).readImage(event, chatId, digest)

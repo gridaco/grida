@@ -4,6 +4,7 @@ import path from "node:path";
 import { VIDEO_PROJECT_PARAM } from "../../src/bridge/video-comment";
 import { BUNDLED_RENDERER_BASE_URL as base } from "../../src/main/bundled-renderer-origin";
 import type { DesktopProjects } from "../../src/main/desktop-projects";
+import type { LocalAgentHost } from "../../src/main/desktop-local-agents";
 import { RecentTarget } from "../../src/main/recent-target";
 import {
   PROJECT_TIMELINE,
@@ -49,11 +50,7 @@ export async function reopenChatWindow(
   id: string,
   film: Film | undefined,
   current: () => boolean,
-  navigation: {
-    can_open(): boolean;
-    register(window: BrowserWindow): boolean;
-    admits(window: BrowserWindow): boolean;
-  },
+  navigation: LocalAgentHost["navigation"],
   projects?: Pick<DesktopProjects, "open">
 ): Promise<BrowserWindow | undefined> {
   if (!/^[a-f0-9]{16}$/.test(id) || !current() || !navigation.can_open())
