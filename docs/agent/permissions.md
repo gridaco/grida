@@ -12,6 +12,21 @@ Desktop chat runs on macOS and Linux. On Linux, the agent's sandbox needs
 bubblewrap at `/usr/bin/bwrap` with unprivileged user namespaces. Windows
 Desktop has no agent chat.
 
+## Local agent permissions
+
+On a Mac with Apple silicon, you can [choose Claude or Codex](./desktop-settings.md#agents)
+for new chats. Open only projects you trust. Each agent uses its own
+sign-in, shell, hooks, tools and permission settings. Its commands may
+access the network or files outside the project. Grida tools can still
+ask for approval.
+
+Use the shield next to **+** to see the modes your agent offers. Read
+the description before choosing one. For example, **Ask for approval**
+lets Codex edit project files, while Claude asks before making changes.
+If offered, **Full access** requires confirmation for that chat.
+
+The sandbox and review rules below apply to the Grida agent.
+
 ## What the agent can do in Desktop
 
 With **Auto** or **Ask for approval**, the agent can read and edit files in

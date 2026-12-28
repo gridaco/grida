@@ -1,5 +1,9 @@
 // GRIDA-SEC-004 — Forge must select a preload before Electron Main starts.
 // Both entry points use the same launch decision for chat IPC.
+export function supportsLocalAgents(platform, arch) {
+  return platform === "darwin" && arch === "arm64";
+}
+
 /**
  * @param {{ platform: NodeJS.Platform, argv: readonly string[] }} input
  * @param {boolean} allowPreview

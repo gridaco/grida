@@ -1,5 +1,4 @@
-// Development only. Electron's embedded Node runs the adapters and the user
-// supplies the actual CLIs. Keep this output outside Forge's .vite tree.
+// Electron's embedded Node runs the adapters. Users supply the actual CLIs.
 import assert from "node:assert/strict";
 import {
   copyFile,

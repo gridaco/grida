@@ -103,9 +103,9 @@ beforeEach(() => {
   ipc.discover.mockReset().mockReturnValue([missing, available]);
 });
 
-it("does not install preference IPC in packaged builds", () => {
+it("rejects a development adapter root in a packaged build", () => {
   ipc.app.isPackaged = true;
-  expect(setup).toThrow("Local development only");
+  expect(setup).toThrow("Unsupported local agent installation");
   expect(ipc.handlers.size).toBe(0);
 });
 

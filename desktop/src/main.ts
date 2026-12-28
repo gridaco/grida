@@ -29,6 +29,7 @@ import {
   open_document_window,
 } from "./window";
 import { DESKTOP_LAUNCH, EDITOR_BASE_URL } from "./env";
+import { supportsLocalAgents } from "./main/native-chat-launch.mjs";
 import {
   BUNDLED_RENDERER_BASE_URL as RENDERER_BASE_URL,
   BUNDLED_RENDERER_SCHEME,
@@ -203,13 +204,16 @@ if (ChatStartupTiming.enabled())
 let entryWindow: DesktopEntryWindow | null = null;
 let browserHost: ReturnType<typeof registerIpcHandlers> | undefined;
 let browserTools: DesktopBrowserTools | undefined;
-// The production entry has no factory or dependency on local agent adapters.
-type DevelopmentAgents = (host: LocalAgentHost) => DesktopLocalAgents;
-let agentsFactory: DevelopmentAgents | undefined;
+// Only a build with the matching bundled renderer and preload installs this
+// factory. The preview and disabled profiles never register local chat IPC.
+type LocalAgentsFactory = (host: LocalAgentHost) => DesktopLocalAgents;
+let agentsFactory: LocalAgentsFactory | undefined;
 let localAgents: DesktopLocalAgents | undefined;
-export function registerDevelopmentAgents(factory: DevelopmentAgents) {
-  if (app.isPackaged || app.isReady() || agentsFactory)
-    throw new Error("Cannot enable development agents");
+export function registerLocalAgents(factory: LocalAgentsFactory) {
+  if (app.isPackaged && !supportsLocalAgents(process.platform, process.arch))
+    return;
+  if (app.isReady() || agentsFactory)
+    throw new Error("Cannot register local agents");
   agentsFactory = factory;
 }
 let browserHistory: BrowserHistory | undefined;
@@ -1359,7 +1363,8 @@ app.on("ready", async () => {
     },
     preferences: desktopPreferences,
     startup_main_path:
-      !agentsFactory && startupBootstrap === "restore-last-workspace"
+      (app.isPackaged || !agentsFactory) &&
+      startupBootstrap === "restore-last-workspace"
         ? "/desktop/welcome?startup=restore-last-workspace"
         : "/desktop/welcome",
     before_authenticated_entry: async () => {
@@ -1409,23 +1414,27 @@ app.on("ready", async () => {
     if (!chatCatalog || !archives || !chatSelections)
       throw new Error("native_chat_history_missing");
     if (agentsFactory && ordinaryNativeChat) {
-      localAgents = agentsFactory({
-        profile,
-        navigation: windowAdmission,
-        projects: desktopProjects,
-        preferences: desktopPreferences,
-        onboarding: (window) =>
-          entryWindow?.ipcRoleFor(window) === "onboarding",
-        openAgentSettings: () =>
-          open_or_focus_settings(app, windowAdmission, "agents"),
-        catalog: chatCatalog,
-        archives,
-        subject: () => accountSession.currentSubject(),
-        followUp: () =>
-          native.personalization.personalizationSnapshot.followUpBehavior ??
-          "queue",
-        browserTools: () => browserTools,
-      });
+      try {
+        localAgents = agentsFactory({
+          profile,
+          navigation: windowAdmission,
+          projects: desktopProjects,
+          preferences: desktopPreferences,
+          onboarding: (window) =>
+            entryWindow?.ipcRoleFor(window) === "onboarding",
+          openAgentSettings: () =>
+            open_or_focus_settings(app, windowAdmission, "agents"),
+          catalog: chatCatalog,
+          archives,
+          subject: () => accountSession.currentSubject(),
+          followUp: () =>
+            native.personalization.personalizationSnapshot.followUpBehavior ??
+            "queue",
+          browserTools: () => browserTools,
+        });
+      } catch {
+        console.warn("[grida] Local agents are unavailable.");
+      }
     }
     const route = native.bindChatRoutes(
       chatCatalog.live,

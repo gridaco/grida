@@ -1,4 +1,4 @@
-// GRIDA-SEC-004 / GRIDA-SEC-005 — development entry, regular account and project authorities.
+// GRIDA-SEC-004 / GRIDA-SEC-005 — regular account and project authorities.
 import {
   app,
   BrowserWindow,
@@ -16,6 +16,7 @@ import type {
 } from "../../src/main/desktop-local-agents";
 import { nativeChatOrigin } from "../../src/main/agent-notifications";
 import { AcpProcess } from "../../src/main/acp-process";
+import { AcpResources } from "../../src/main/acp-resources";
 import type { HomeChat } from "../../src/main/acp-workspace";
 import { registerAgentPreferences } from "../acp-agent-preferences";
 import { NativeDesktopProfile } from "../../src/main/native-desktop-profile";
@@ -59,9 +60,11 @@ function inactive(): never {
 }
 
 export function startDesktopAgents(host: LocalAgentHost): DesktopLocalAgents {
-  if (app.isPackaged) throw new Error("Local development only");
   const { profile } = host;
-  const bundle = path.join(app.getAppPath(), ".acp-dev", "home");
+  const bundle = app.isPackaged
+    ? process.resourcesPath
+    : path.join(app.getAppPath(), ".acp-dev", "home");
+  if (app.isPackaged) AcpResources.requirePackage(bundle);
   const directory = path.join(profile.userData, "local-agent-chats");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const stat = lstatSync(directory);
@@ -76,6 +79,7 @@ export function startDesktopAgents(host: LocalAgentHost): DesktopLocalAgents {
     ...NativeDesktopProfile.ordinaryChatProtection(app).workspace,
     profile.userData,
     app.getAppPath(),
+    bundle,
     ...[".codex", ".claude", ".local/share/claude", ".ssh", ".aws"].map(
       (file) => path.join(profile.userHome, file)
     ),

@@ -22,6 +22,7 @@ import {
 import { pythonSigning } from "./python/distribution/signing.mjs";
 import { stageBundledFilm } from "./scripts/bundled-film.mjs";
 import { runtimePackageFilter } from "./scripts/runtime-packages.mjs";
+import { supportsLocalAgents } from "./src/main/native-chat-launch.mjs";
 
 // cli flags
 const IS_INSIDERS = process.argv.includes("--insiders");
@@ -33,8 +34,8 @@ if (IS_INSIDERS) {
 // .env
 dotenv.config();
 
-// The development launcher enables the bridge on supported hosts.
-const localAgents = process.env.GRIDA_DESKTOP_LOCAL_AGENTS === "1";
+const agentBuild = process.env.GRIDA_DESKTOP_LOCAL_AGENTS;
+const localAgents = agentBuild === "1" || agentBuild === "packaged";
 
 // variable build config
 const productName = IS_INSIDERS ? "Grida Insiders" : "Grida";
@@ -239,10 +240,13 @@ const config: ForgeConfig = {
     ],
   },
   hooks: {
-    prePackage: async () => {
-      if (localAgents)
+    prePackage: async (_forgeConfig, platform, arch) => {
+      if (
+        agentBuild === "1" ||
+        (agentBuild === "packaged") !== supportsLocalAgents(platform, arch)
+      )
         throw new Error(
-          "Local agents are development-only. Unset GRIDA_DESKTOP_LOCAL_AGENTS before packaging."
+          "GRIDA_DESKTOP_LOCAL_AGENTS does not match the package target. Use the Desktop packaging script."
         );
       packageVerified = false;
       nativeArtifactRoot();
@@ -280,6 +284,17 @@ const config: ForgeConfig = {
       );
       stageBundledFilm(path.dirname(appPath), platform, arch);
       await stageBundledPython(path.dirname(appPath), platform, arch);
+      if (supportsLocalAgents(platform, arch)) {
+        // Build from locked dependencies into Resources before signing.
+        execFileSync(
+          process.execPath,
+          [
+            path.join(__dirname, "scripts", "bundled-local-agents.mjs"),
+            path.dirname(appPath),
+          ],
+          { stdio: "inherit" }
+        );
+      }
     },
     // GRIDA-DESKTOP-BUILD-GUARD — after packaging, verify every externalized
     // require (and its full transitive closure) actually resolves in the

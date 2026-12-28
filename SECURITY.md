@@ -391,7 +391,7 @@ single control is insufficient.
    only browser launch + read-only title-bar state. Onboarding receives
    ChatGPT controls, completion, and two purpose-scoped main-owned workspace
    operations (read the default or choose/register one folder). On Apple
-   silicon, the development build also lets Welcome choose a detected agent. It never
+   silicon, Welcome also lets the user choose a detected agent. It never
    receives the daemon connection tuple or a generic filesystem dialog. A
    transitioning, stale, foreign, or post-sign-out auxiliary renderer resolves
    to no role and receives no IPC capability.
@@ -1099,16 +1099,19 @@ actions.
 
 **Files bound by this id.** Run `grep -rn GRIDA-SEC-004 .` to enumerate.
 
-- The [development launcher](desktop/scripts/start-dev.mjs) stages [local
-  adapters and tools](desktop/scripts/dev-acp.mjs) on Apple silicon before
-  starting Forge. It shares the [chat profile decision](desktop/src/main/native-chat-launch.mjs)
-  with Main. Disabled and native preview profiles never opt into the local
-  agent preload. The [Forge runner](desktop/scripts/forge-cli.mjs) invokes the
-  installed CLI through Node. Only its development child receives the local
-  agent override. [Forge](desktop/forge.config.ts) rejects packaging with
-  that override enabled.
-- The [Home development entry](desktop/scripts/home/main.ts) adds a
-  [preload](desktop/scripts/home/preload.ts) to the regular unpackaged app.
+- The [packager](desktop/scripts/package-with-native-agent.mjs) selects the
+  [Apple silicon target](desktop/src/main/native-chat-launch.mjs) for local
+  agents. [Forge](desktop/forge.config.ts) rejects a mismatched target or
+  development override. The [resource builder](desktop/scripts/bundled-local-agents.mjs)
+  stages [pinned adapters and notices](desktop/scripts/build-acp-adapters.mjs)
+  and the narrow pop-out preload before signing. The [package check](desktop/scripts/verify-packaged-bundle.mjs)
+  verifies these files and both entry points. The installed app reads only
+  its own [Resources directory](desktop/src/main/acp-resources.ts) for those
+  files. Agent executables and their credentials stay outside the installer.
+  The [development launcher](desktop/scripts/start-dev.mjs) uses [separate
+  staging](desktop/scripts/dev-acp.mjs) before calling the [Forge runner](desktop/scripts/forge-cli.mjs).
+- The [Home entry](desktop/scripts/home/main.ts) adds a
+  [preload](desktop/scripts/home/preload.ts) to the regular app on supported Macs.
   [Main](desktop/scripts/home/desktop-agents.ts) uses the
   [host contract](desktop/src/main/desktop-local-agents.ts) for window admission
   and session teardown. It checks the active account,
@@ -1121,7 +1124,7 @@ actions.
   verifies the final live choices, including the mode and its description,
   before sending. A reload cannot
   replay that request. [Request tests](desktop/scripts/home/chat-request.test.ts)
-  cover untrusted destinations and elevated modes. Both development launches
+  cover untrusted destinations and elevated modes. Both launch paths
   use the same [project binding](desktop/scripts/acp-project.ts) and
   [chat IPC](desktop/scripts/acp-project-ipc.ts). Only the originating window
   can supply editor context. A detached local chat gets a narrow preload.
@@ -1136,7 +1139,7 @@ actions.
   metadata change to the current project only. Its
   [tests](desktop/scripts/acp-catalog-activity.test.ts) cover detachment
   during subscription and coalescing invalidations.
-- Both unpackaged development entries use the same [agent preference
+- Both launch paths use the same [agent preference
   handlers](desktop/scripts/acp-agent-preferences.ts) and [preload](desktop/scripts/acp-bridge-preload.ts).
   Main verifies the live main frame, bundled URL and native role. Onboarding,
   the Agents section of Settings and admitted workspace or pop-out chats can
@@ -1172,7 +1175,7 @@ actions.
   [preload](desktop/scripts/acp-bridge-preload.test.ts),
   [return](desktop/src/main/agent-notifications.test.ts) and
   [navigation](desktop/scripts/acp-navigation.test.ts) tests check these limits.
-- Both development entries bind the [active chat window](desktop/scripts/acp-chat-windows.ts),
+- Both launch paths bind the [active chat window](desktop/scripts/acp-chat-windows.ts),
   [workspace and turn](desktop/src/main/acp-workspace.ts), [local adapter launch](desktop/src/main/acp-process.ts),
   [Claude signature check](desktop/src/main/acp-claude-session.ts),
   [private tool registration](desktop/src/main/acp-mcp.ts),
@@ -1268,7 +1271,7 @@ actions.
   with an explicit idle response. A missing receipt cannot trigger a second
   dispatch. Queued work starts without a later editor selection. Restart
   and interruption hold pending work for explicit review.
-  This entry point stays outside the packaged app.
+  The standalone development launcher stays outside the packaged app.
 - The private [chat protocol](crates/grida-agent/src/acp/extensions/chats.rs)
   binds [workspace access](crates/grida-agent/src/host/chats.rs),
   [input schemas](crates/grida-agent/src/host/chats/schema.rs),

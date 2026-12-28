@@ -15,7 +15,9 @@ and work independently of chat. See the
 [browser reference](./docs/browser.md) for navigation, shared history and website data, website support
 and live composition verification.
 
-The conversation master and durable chat execution live in the Rust workspace.
+Grida's conversation history and durable execution live in the Rust workspace.
+On Macs with Apple silicon, Desktop can also connect to installed
+[Claude and Codex command-line agents](#local-agents).
 Shared retained media operations live in `@grida/ai`; their HTTP adapters remain
 in `@grida/ai-host`. Desktop stays thin: windows, menus,
 protocol routing, app lifecycle, IPC sender validation, and sidecar
@@ -658,14 +660,17 @@ A disposable launch inherits those settings from its build.
 
 ### Local agents
 
-On an Apple silicon Mac, run **`just desktop`** to start Grida Dev on Home.
-It starts or reuses the editor on port 3000. The regular development account,
-Settings, recent projects and workspace windows carry over. Local chat history
-is private to this account and project. The same agents are available with
-`just desktop hot` and `pnpm --dir desktop dev`.
-Packaged builds do not include local agent support. Use native CLI
-installations. Grida rejects executables resolved through `node_modules`,
-including global npm shims.
+Desktop for Apple silicon Macs includes the adapters for Claude and
+Codex. Install the [native Claude CLI](https://code.claude.com/docs/en/quickstart)
+or [standalone Codex CLI](https://learn.chatgpt.com/docs/codex/cli) outside
+your project. Run `claude` or `codex` in Terminal once to sign in if needed.
+Intel Mac, Linux and Windows builds omit this integration.
+
+Packaged Desktop checks known installation locations, including
+`~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. A custom shell
+`PATH`, `CODEX_PATH` or `CLAUDE_CODE_EXECUTABLE` does not change this lookup.
+Grida rejects executables resolved through `node_modules`, including
+global npm shims.
 
 Choose **Grida**, **Claude** or **Codex** in **Settings → Agents**. The model
 menu's **Agent settings…** shortcut takes you there. Choose **LLM Providers**
@@ -690,6 +695,12 @@ the shield menu on Home and select **Full access** if the agent offers it.
 Confirm for this chat in the selected project. Cancel keeps the draft and
 previous mode. Switching agents or projects clears the approval. You can
 also open the workspace with an empty draft to check the mode before sending.
+
+For development on an Apple silicon Mac, run **`just desktop`** to start
+Grida Dev on Home. It starts or reuses the editor on port 3000. The regular
+development account, Settings, recent projects and workspace windows carry
+over. The same agents are available with `just desktop hot` and
+`pnpm --dir desktop dev`.
 
 For an isolated project without the account or Home, run **`just desktop agents`**.
 This opens a separate development app with Grida, Claude and Codex in the
@@ -728,8 +739,8 @@ list shows which conversations are running, need input or have unread
 replies. Reopen a chat to catch up, answer a request or press **Stop**.
 Queued messages stay with that chat.
 
-With `just desktop`, you can also reload the workspace or pop-out, or close
-the workspace and reopen it from Home while Grida is still running. Leave
+You can reload the workspace or pop-out, or close the workspace and
+reopen it from Home while Grida is still running. Leave
 the Home composer empty to return to your chat. Sending a new prompt from
 Home starts a separate chat. Closing a window releases its editor and browser
 access. Work already sent to the agent can continue. Quitting Grida, signing
@@ -781,7 +792,7 @@ It leaves the composer draft alone. You can queue another message while
 a correction is pending. Send session commands when the agent is idle.
 Clear an active editor selection before sending a typed follow-up.
 
-The development app keeps up to 20 waiting messages per chat. Press ↑ in an
+Local agents keep up to 20 waiting messages per chat. Press ↑ in an
 empty composer to edit the last waiting message. Enter saves the edit and
 Escape restores the original. Both leave the composer ready for typing.
 
@@ -792,8 +803,8 @@ turn’s settings. A new Plan request always gets its own turn.
 
 Use the microphone next to Send to dictate in the workspace or popped-out
 chat. On first use it opens [Voice settings](../docs/agent/desktop-settings.md#voice-dictation).
-This development app has its own profile. Configure Voice once here for all
-three agents. Return to **Settings → Voice** to change it later. Stop adds editable text to
+Configure Voice once per Desktop profile for all three agents. Return to
+**Settings → Voice** to change it later. Stop adds editable text to
 your draft. Send during recording finishes dictation and sends the prompt.
 Only your chosen transcription provider receives the recording.
 
@@ -817,7 +828,7 @@ sandbox. Once you start or resume a session, each agent uses its own shell,
 settings and permissions through its adapter. Its commands, hooks and
 configured tools may have access outside the project. Grida keeps its own
 tool approvals and does not supply account tokens or select Full access.
-The development launcher uses the default agent configuration directories.
+Desktop uses the default agent configuration directories.
 It does not forward shell overrides for `CODEX_HOME` or `CLAUDE_CONFIG_DIR`.
 
 Use **File → Open Folder** to select a trusted project. Choose **+ → Files**
@@ -892,23 +903,25 @@ policy and supported tools. Both agents can run the bundled
 `grida-python`, `grida-fx` and `nothing` commands with their usual permissions.
 For example, ask for an animated film using local FX to resize a layer,
 Python to author the timeline and Nothing to check and export an MP4.
-This runs in the project folder. The development launcher does not provide
-Grida media credentials or a shared Python installer.
-The launcher keeps its browser profile and plaintext chat history under
+This runs in the project folder. Desktop does not pass Grida media
+credentials or the shared Python installer to local agents.
+The isolated launcher keeps its browser profile and plaintext chat history under
 `~/Library/Application Support/Grida ACP Dev`. Local agents can also retain
 their own history. Use the standard launches above for a signed-in Grida
 account and the full desktop settings.
 
 ### Local agent ownership
 
-Both development launches register the same project chat IPC and session
-implementation. The regular launch supplies account and window authority
-through [LocalAgentHost](src/main/desktop-local-agents.ts). The isolated
+Packaged Desktop and the development launches register the same project
+chat IPC and session implementation. The regular app supplies account and
+window authority through [LocalAgentHost](src/main/desktop-local-agents.ts). The isolated
 launcher supplies its own project and profile. Neither changes Grida's
 native agent loop or gives the renderer a command launcher.
 
-- Desktop Main retains each workspace's chat history, live connections,
-  pending submissions and queues. Closing a view releases editor access.
+- Desktop Main keeps local agent history under `local-agent-chats` in the
+  regular profile's user data, scoped to the Grida account and project.
+  It retains live connections, pending submissions and queues. Closing a
+  view releases editor access.
   Sign-out and quit also wait for model discovery processes to stop.
 - Claude and Codex own execution and permission decisions. Main checks the
   complete set of choices on the live connection before dispatch. The same
@@ -926,10 +939,14 @@ signed in, run the opt-in check from the repo root.
 GRIDA_DESKTOP_TEST_ACP=1 pnpm --dir desktop exec vitest run scripts/acp-smoke.test.ts
 ```
 
+To check the actual installer, also set `GRIDA_DESKTOP_TEST_ACP_APP` to the
+absolute path of the installed `Grida.app`. The check uses its embedded
+runtime, adapters and chat preload without modifying the app.
+
 This uses real account quota. It sends synthetic markers in empty temporary
 projects, reopens the chats, edits an earlier turn and checks which markers
 the agent remembers. It also checks that an explicit fork has a separate
-session. The test runs without opening Electron. The CLIs may retain their
+session. The test runs without opening a window. The CLIs may retain their
 own session history.
 
 ### Adding a chat backend or control

@@ -11,6 +11,7 @@ import pythonGuide from "../../../extensions/desktop-python/skills/desktop-pytho
 import { resolveFilmHost } from "../../film-extension.mjs";
 import { installer } from "../../python/layout.mjs";
 import { desktopCommands } from "./desktop-commands";
+import { AcpResources } from "./acp-resources";
 import { NativeCommandRuntime } from "./native-command-runtime";
 import type { NativeDesktopTools } from "./native-desktop-tools";
 
@@ -122,16 +123,14 @@ export namespace AcpExtensions {
     { videos = false }: { videos?: boolean } = {}
   ): Promise<Grant | undefined> {
     try {
-      const installation = await fs.realpath(bundle);
+      const installation = AcpResources.directory(bundle);
       const root = await fs.realpath(workspace);
-      const resourcesPath = path.join(installation, "extensions");
-      if (
-        contains(root, installation) ||
-        contains(installation, root) ||
-        (await fs.realpath(resourcesPath)) !== resourcesPath ||
-        ((await fs.lstat(resourcesPath)).mode & 0o022) !== 0
-      )
-        return;
+      if (contains(root, installation) || contains(installation, root)) return;
+      // The app and native Grida share the signed command inventory. Only
+      // the development build stages a separate extension tree.
+      const resourcesPath = AcpResources.installed(installation)
+        ? installation
+        : AcpResources.directory(path.join(installation, "extensions"));
 
       // Pin installed sources once per Main process. The projection itself
       // is checked afresh on every launch, including after a chat switch.

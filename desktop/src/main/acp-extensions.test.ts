@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { AcpExtensions } from "./acp-extensions";
 import { AcpProcess } from "./acp-process";
+import { AcpResources } from "./acp-resources";
 import { NativeDesktopTools } from "./native-desktop-tools";
 
 async function directory() {
@@ -35,6 +36,31 @@ async function fixture() {
 }
 
 describe.runIf(process.platform === "darwin")("Desktop command grants", () => {
+  it("projects installed commands out of the read-only resource root without a development subtree", async () => {
+    const { bundle, workspace } = await fixture();
+    const resources = path.join(bundle, "extensions");
+    const installed = vi
+      .spyOn(AcpResources, "installed")
+      .mockImplementation((candidate) => candidate === resources);
+    onTestFinished(() => {
+      installed.mockRestore();
+    });
+    await fs.chmod(resources, 0o555);
+    try {
+      const grant = (await AcpExtensions.prepare(resources, workspace))!;
+      const { bin } = AcpExtensions.programs(grant, resources, workspace);
+      expect(bin.startsWith(resources + path.sep)).toBe(false);
+      expect(await fs.readdir(bin)).toEqual(["grida-fx"]);
+      expect(await fs.readdir(resources)).toEqual([
+        "bundled-programs",
+        "native-agent",
+      ]);
+      grant.close();
+    } finally {
+      await fs.chmod(resources, 0o755);
+    }
+  });
+
   it("presents only qualified, enabled skills through the read-only Desktop tool", async () => {
     const { root, workspace, bundle } = await fixture();
     const grant = (await AcpExtensions.prepare(bundle, workspace))!;

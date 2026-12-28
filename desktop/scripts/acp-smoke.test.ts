@@ -1,7 +1,11 @@
 // Opt-in. Uses real local sign-ins and may consume plan credits.
 // Only synthetic markers, in a disposable empty project. No Electron windows.
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import {
+  accessSync,
+  constants,
+  lstatSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -9,11 +13,72 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { AcpResources } from "../src/main/acp-resources";
 import { AcpWorkspace } from "../src/main/acp-workspace";
 import { buildAcpAdapters } from "./build-acp-adapters.mjs";
+import { verifyLocalAgents } from "./bundled-local-agents.mjs";
+
+// The optional installed fixture is read-only. Only a disposable sibling
+// of the project may be populated with a developer build.
+async function adapters(temporary: string) {
+  const app = process.env.GRIDA_DESKTOP_TEST_ACP_APP;
+  if (app === undefined) {
+    const bundle = join(temporary, "application");
+    await buildAcpAdapters(join(bundle, "adapters"));
+    return bundle;
+  }
+  if (!isAbsolute(app) || !app.endsWith(".app"))
+    throw new Error("Expected an absolute path to a Grida app");
+  const contents = AcpResources.directory(
+    join(AcpResources.directory(app), "Contents")
+  );
+  const field = (key: string) =>
+    execFileSync(
+      "/usr/bin/plutil",
+      ["-extract", key, "raw", "-o", "-", join(contents, "Info.plist")],
+      { encoding: "utf8", env: {} }
+    ).trim();
+  const name = field("CFBundleExecutable");
+  if (
+    !["co.grida.desktop", "co.grida.insiders"].includes(
+      field("CFBundleIdentifier")
+    ) ||
+    !["Grida", "Grida Insiders"].includes(name)
+  )
+    throw new Error("Expected a Grida application bundle");
+  const execPath = join(AcpResources.directory(join(contents, "MacOS")), name);
+  const stat = lstatSync(execPath);
+  if (
+    !stat.isFile() ||
+    stat.nlink !== 1 ||
+    stat.mode & 0o6022 ||
+    (stat.uid !== process.getuid?.() && stat.uid !== 0)
+  )
+    throw new Error("Invalid application executable");
+  accessSync(execPath, constants.X_OK);
+  execFileSync("/usr/bin/lipo", [execPath, "-verify_arch", "arm64"], {
+    env: {},
+  });
+  const resourcesPath = AcpResources.directory(join(contents, "Resources"));
+  AcpResources.directory(join(resourcesPath, "adapters"));
+  AcpResources.preload(resourcesPath);
+  if (!verifyLocalAgents(resourcesPath, process.platform, process.arch))
+    throw new Error("Expected the Apple silicon local agent resources");
+  vi.stubGlobal(
+    "process",
+    Object.create(process, {
+      execPath: { value: execPath },
+      resourcesPath: { value: resourcesPath },
+    })
+  );
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  return resourcesPath;
+}
 
 async function idle(workspace: AcpWorkspace, count: number) {
   const deadline = Date.now() + 90000;
@@ -45,14 +110,14 @@ it
   .each(["claude", "codex"] as const)(
   "%s edits in place across reopen and forks only on request",
   async (agent) => {
-    const bundle = mkdtempSync(join(realpathSync(tmpdir()), "grida-acp-"));
-    const root = join(bundle, "project");
-    const file = join(bundle, "chats.json");
+    const temporary = mkdtempSync(join(realpathSync(tmpdir()), "grida-acp-"));
+    onTestFinished(() => rmSync(temporary, { recursive: true, force: true }));
+    const root = join(temporary, "project");
+    const file = join(temporary, "chats.json");
     const peer = (): string =>
       JSON.parse(readFileSync(file, "utf8")).chats[0].peer;
-    onTestFinished(() => rmSync(bundle, { recursive: true, force: true }));
     mkdirSync(root);
-    await buildAcpAdapters(join(bundle, "adapters"));
+    const bundle = await adapters(temporary);
     const open = () =>
       new AcpWorkspace({
         root,

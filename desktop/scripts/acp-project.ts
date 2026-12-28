@@ -1,12 +1,12 @@
 // GRIDA-SEC-004 — one registered directory and one owner per chat host.
 import { BrowserWindow, clipboard, dialog } from "electron";
-import path from "node:path";
 import { workspaceWindowPath } from "../src/window";
 import { installWindowContextMenu } from "../src/main/window-context-menu";
 import { BUNDLED_RENDERER_BASE_URL } from "../src/main/bundled-renderer-origin";
 import { AcpWorkspace, type HomeChat } from "../src/main/acp-workspace";
 import { AcpSelectionHost } from "../src/main/acp-selection-host";
 import { AcpExtensions } from "../src/main/acp-extensions";
+import { AcpResources } from "../src/main/acp-resources";
 import { ClientError } from "../src/main/acp-client";
 import type { DesktopBrowserTools } from "../src/main/desktop-browser-tools";
 import type { WorkspaceFileWorkers } from "../src/main/workspace-file-worker";
@@ -215,7 +215,7 @@ export function createChatSession(scope: Scope, initial: Binding) {
           trafficLightPosition: { x: 14, y: 16 },
           webPreferences: {
             session: contents.session,
-            preload: path.join(bundle, "chat-preload.js"),
+            preload: AcpResources.preload(bundle),
             sandbox: true,
             contextIsolation: true,
             nodeIntegration: false,

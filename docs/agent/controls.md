@@ -18,22 +18,23 @@ and **Goal** badges, and model and effort picker. Available actions depend on
 what your installed Desktop and selected connection support. Home has no running
 turn or waiting queue to control.
 
-With Claude or Codex, you can browse the previous model list while the agent
+On a Mac with Apple silicon, [choose Claude or Codex](./desktop-settings.md#agents)
+to use your local installation. Browse the previous model list while the agent
 checks which models are available. The picker shows the last known selection
 and updates automatically. You can type and send during the check. To change
 models, wait for the current options to arrive.
 
 Choose the destination workspace on Home, write a request, and send. The
 workspace opens with a new chat using the model, effort and intents you chose.
-Drop an image, file or folder anywhere on Home to stage it in the composer;
-the shared **Drop to attach** overlay covers the whole Home window.
+With Grida, drop an image, file or folder anywhere on Home to stage it in
+the composer. The **Drop to attach** overlay covers the whole Home window.
 An attached image or file travels with the request. If the connection cannot
 accept it, Grida keeps the attachment and request in the composer for you to
 resolve; it does not send the text alone. Reloading before that first send can
 lose the original selected file. Its card then asks you to attach it again;
 remove or replace it before sending.
 
-Home also offers reference galleries and slide templates. References become
+Home's reference galleries and slide templates use Grida. References become
 links in the first message. A template is copied into the destination workspace,
 and the message identifies the copy to adapt. **Slides** and **Images** describe
 the requested outcome; they do not change the agent's permissions or make an
@@ -60,7 +61,7 @@ editing the deck. Clicking **Send** or pressing Enter uses your **Follow-up
 behavior** preference under **Settings → Personalization**. The default is
 **Queue**.
 
-In the Desktop development preview, Claude and Codex both accept **Steer**.
+Claude and Codex both accept **Steer**.
 The agent may pick up the correction at its next tool call or just after
 the current reply. If the agent declines the correction before accepting it,
 the message stays in the queue for review. You can queue more messages
@@ -335,7 +336,7 @@ A table on its own appears as readable text. Open the chat for the full
 reply. If the chat has no title, the agent's name appears instead. If the
 reply has no preview text, it shows **Turn completed**.
 
-In the Desktop development preview this works with Grida, Claude and Codex.
+Notifications work with Grida, Claude and Codex.
 Click a notification to return to its conversation, even if another agent
 is open. You can also reopen a closed project this way while Grida is still
 running. Approval requests can notify you when the project is out of focus.

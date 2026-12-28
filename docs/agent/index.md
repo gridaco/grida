@@ -18,6 +18,9 @@ Ask the agent about a project, plan a change, or have it carry out a task.
   Grida account model, your own OpenRouter or Vercel AI Gateway key, or an
   approved endpoint.
   [Choose models and understand usage](./models-and-usage.md)
+- **Macs with Apple silicon** also support installed Claude and Codex
+  command-line agents. [Choose a default agent](./desktop-settings.md#agents)
+  to use its existing sign-in for new chats.
 - **Grida Desktop on Windows** opens files and media, but agent chat is not
   available.
 - **From a script or another app.** Build the `grida-agent` host from source
@@ -32,8 +35,8 @@ Ask the agent about a project, plan a change, or have it carry out a task.
    example “Summarize @README.md and list the open TODOs.” To investigate
    without changing anything, type `/plan` first.
    [Start a task with files and folders](./getting-started.md)
-3. Send. The agent reads and edits files in the project and runs commands
-   there in a sandbox; other folders and the internet are off.
+3. Send. Grida runs commands in a sandbox by default. Claude and Codex
+   use their own permission settings.
    [Understand agent permissions](./permissions.md)
 
 For example, with the **Plan** badge on, ask “Compare the two drafts and
@@ -45,9 +48,10 @@ send a message describing the change you want.
 
 A message you send while the agent works joins the queue above the composer
 and runs next. When shown, choose **Steer** on it to change the current
-turn's direction instead. The composer's main button pauses the agent; choose
-▶ to resume the same turn, or send a new message to end the paused turn and
-run yours next. Answer the agent's questions in their cards.
+turn's direction instead. In a Grida chat, use the composer's main button to
+pause and ▶ to resume the same turn, or send a new message to end the paused
+turn and run yours next. In a Claude or Codex chat, the square button stops
+the turn. Answer the agent's questions in their cards.
 [Guide and interrupt work](./controls.md)
 
 ## Continue later

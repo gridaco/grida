@@ -12,6 +12,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { AcpExtensions } from "./acp-extensions";
+import { AcpResources } from "./acp-resources";
 import type { AcpAgent } from "../acp-contract";
 import { AcpClient, ClientError, type AcpClientEvent } from "./acp-client";
 
@@ -70,7 +71,7 @@ export type AcpInstall = {
   identity: string;
 };
 
-/** Development only. The renderer supplies neither commands nor paths. */
+/** The renderer supplies neither commands nor paths. */
 export namespace AcpProcess {
   export function discover(
     agent: AcpAgent,
@@ -80,15 +81,16 @@ export namespace AcpProcess {
   ): AcpInstall | undefined {
     if (process.platform !== "darwin") return;
     if (!Object.hasOwn(agents, agent)) return;
+    const installed = AcpResources.installed(bundle);
     let root: string;
     let adapter: ReturnType<typeof verified>;
     try {
       root = realpathSync.native(workspace);
-      const expected = path.join(
-        realpathSync.native(bundle),
-        "adapters",
-        agent + ".mjs"
-      );
+      if (installed) AcpResources.requirePackage(bundle);
+      AcpResources.directory(bundle);
+      if (inWorkspace(root, bundle) || inWorkspace(bundle, root)) return;
+      const directory = AcpResources.directory(path.join(bundle, "adapters"));
+      const expected = path.join(directory, agent + ".mjs");
       adapter = verified(expected, constants.R_OK);
       // A link to another adapter in this same directory is not this agent.
       if (adapter.file !== expected || inWorkspace(root, adapter.file)) return;
@@ -96,9 +98,11 @@ export namespace AcpProcess {
       return;
     }
     const spec = agents[agent];
-    const override = env[spec.override];
+    // Development fixtures may pin a CLI. An installed app finds the CLI in
+    // known installation locations even when launched from a project shell.
+    const override = installed ? undefined : env[spec.override];
     const dirs = [
-      ...(env.PATH?.split(path.delimiter) ?? []),
+      ...(installed ? [] : (env.PATH?.split(path.delimiter) ?? [])),
       ...[".local/bin", "Library/pnpm", ".volta/bin", ".npm-global/bin"].map(
         (dir) => path.join(homedir(), dir)
       ),

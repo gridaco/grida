@@ -19,52 +19,13 @@ import { build } from "vite";
 import { stageBundledPython } from "../python/product/bundle.mjs";
 import { stageBundledFilm } from "./bundled-film.mjs";
 import { stageBundledPrograms } from "./bundled-programs.mjs";
-import { buildAcpAdapters } from "./build-acp-adapters.mjs";
+import { compileEntry, stageLocalAgents } from "./bundled-local-agents.mjs";
 import { verifyRendererBundle } from "./verify-renderer-bundle.mjs";
 
 const desktop = path.resolve(import.meta.dirname, "..");
 const output = path.join(desktop, ".acp-dev");
 const usage =
   "Usage: pnpm --dir desktop dev:acp [--build-only | --no-build] [--acp-folder=/absolute/workspace]";
-
-async function compileEntry(destination, name, source) {
-  await build({
-    root: desktop,
-    configFile: path.join(
-      desktop,
-      name === "services-sidecar"
-        ? "vite.services-sidecar.config.ts"
-        : name === "main"
-          ? "vite.main.config.ts"
-          : "vite.preload.config.ts"
-    ),
-    mode: "production",
-    logLevel: "warn",
-    // Resolve the same Node exports as Forge and bench-chat-startup.mjs.
-    resolve:
-      name === "main" || name === "services-sidecar"
-        ? {
-            conditions: ["node"],
-            mainFields: ["module", "jsnext:main", "jsnext"],
-          }
-        : undefined,
-    build: {
-      target: "esnext",
-      outDir: destination,
-      emptyOutDir: false,
-      copyPublicDir: false,
-      lib: {
-        entry: path.join(desktop, "scripts", source),
-        formats: ["cjs"],
-        fileName: () => `${name}.js`,
-      },
-      rollupOptions: {
-        external: [/^node:/, "electron", "electron/main", "electron/renderer"],
-        output: { codeSplitting: false },
-      },
-    },
-  });
-}
 
 function buildStandaloneHost() {
   const workspace = path.resolve(desktop, "..");
@@ -157,8 +118,7 @@ export async function prepareDesktopAgents({ standalone = false } = {}) {
       : "Preparing local agents for Desktop…"
   );
   await stageNativeResources(destination, standalone);
-  await buildAcpAdapters(path.join(destination, "adapters"));
-  await compileEntry(destination, "chat-preload", "acp-chat-preload.ts");
+  await stageLocalAgents(destination);
   if (!standalone) return;
   await compileEntry(destination, "main", "acp-electron.ts");
   await compileEntry(

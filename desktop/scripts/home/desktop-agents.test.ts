@@ -11,7 +11,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Workspace } from "@grida/daemon";
-import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from "electron";
+import {
+  app,
+  type BrowserWindow,
+  type IpcMainInvokeEvent,
+  type WebContents,
+} from "electron";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AcpIndex, AcpView } from "../../src/acp-contract";
 import type { AcpClient, AcpClientEvent } from "../../src/main/acp-client";
@@ -226,10 +231,35 @@ function setup() {
   return { host, account, root, id, url, open, send, workspace };
 }
 
-// The development launcher requires a private POSIX profile directory.
+// The local agent host requires a private POSIX profile directory.
 describe.skipIf(process.platform === "win32")(
   "Desktop local chat lifetime",
   () => {
+    it("launches packaged project chats using only Electron's resource root", async () => {
+      const resourcesPath = realpathSync(
+        mkdtempSync(join(tmpdir(), "grida-installed-"))
+      );
+      vi.stubGlobal("process", {
+        ...process,
+        platform: "darwin",
+        arch: "arm64",
+        resourcesPath,
+      });
+      Object.assign(app, { isPackaged: true });
+      onTestFinished(() => {
+        Object.assign(app, { isPackaged: false });
+        vi.unstubAllGlobals();
+        rmSync(resourcesPath, { recursive: true, force: true });
+      });
+      const { send, root } = setup();
+      const first = await send();
+      expect(vi.mocked(AcpProcess.launch).mock.calls[0].slice(1, 3)).toEqual([
+        resourcesPath,
+        root,
+      ]);
+      first.finish();
+    });
+
     it("stays silent in view and stages background clicks for the exact local or native owner", async () => {
       const { host, send } = setup();
       const first = await send();

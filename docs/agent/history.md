@@ -31,9 +31,9 @@ search palette for the current page, or choose **Older chats** to browse more. C
 at the top of the list to open a blank draft. The chat is created when you
 send its first message. Each chat keeps its own draft when you switch, even
 while a send is being confirmed.
-Desktop also restores each chat's open tabs and their order. In the development
-app, switching agents restores the destination's tabs even while the model
-connection is starting. Files opened during that time stay with the chat.
+Desktop also restores each chat's open tabs and their order. When you switch
+agents, the destination's tabs open even while the model connection is
+starting. Files opened during that time stay with the chat.
 If Grida history is temporarily unavailable in a local chat, the list
 retries once automatically. You can still browse the local entries.
 Unsaved document edits stay in the workspace window when you switch chats. Browser tabs reopen
@@ -321,7 +321,7 @@ With **Grida** you can revise the current chat or start a separate one.
   Earlier turns keep their messages and tool activity when you reopen
   the chat. Use the file's editor to undo earlier file changes.
 
-With **Claude or Codex** in the Desktop development preview, the chat list
+With [Claude or Codex](./desktop-settings.md#agents), the chat list
 shows the agent’s title when available. A name you choose yourself takes
 priority. To revise the conversation or make a copy, wait for the reply
 to finish and the queue to empty.

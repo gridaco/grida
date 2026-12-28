@@ -8,6 +8,7 @@ import { resolveFilmPackage } from "../film-extension.mjs";
 import { resolveBundledProgramSource } from "./bundled-programs.mjs";
 import { runForge } from "./forge-cli.mjs";
 import { buildNativeAgentArtifacts } from "./native-agent-package.mjs";
+import { supportsLocalAgents } from "../src/main/native-chat-launch.mjs";
 
 export function forgeInvocation(command, args) {
   assert(command === "package" || command === "make", "Invalid Forge command");
@@ -40,6 +41,15 @@ function buildDesktop(command, args) {
   const invocation = forgeInvocation(command, args);
   if (!invocation.target) return runForge(invocation.args);
   const { platform, arch } = invocation.target;
+  // Derive the Main, preload and renderer build from the installer target.
+  // Never inherit the development launcher's choice or its staging directory.
+  const packageApp = (artifacts) =>
+    runForge(invocation.args, {
+      GRIDA_DESKTOP_NATIVE_ARTIFACTS: artifacts,
+      GRIDA_DESKTOP_LOCAL_AGENTS: supportsLocalAgents(platform, arch)
+        ? "packaged"
+        : "0",
+    });
   resolveBundledProgramSource(platform, arch);
   resolveFilmPackage(platform, arch);
   const override = process.env.GRIDA_DESKTOP_NATIVE_ARTIFACTS;
@@ -48,16 +58,14 @@ function buildDesktop(command, args) {
       path.isAbsolute(override),
       "Native agent artifact root must be absolute"
     );
-    return runForge(invocation.args, {
-      GRIDA_DESKTOP_NATIVE_ARTIFACTS: override,
-    });
+    return packageApp(override);
   }
   const artifacts = fs.mkdtempSync(
     path.join(os.tmpdir(), "grida-desktop-agent-")
   );
   try {
     buildNativeAgentArtifacts(artifacts, platform, arch);
-    runForge(invocation.args, { GRIDA_DESKTOP_NATIVE_ARTIFACTS: artifacts });
+    packageApp(artifacts);
   } finally {
     fs.rmSync(artifacts, { recursive: true, force: true });
   }

@@ -20,6 +20,10 @@ format: md
 Available in Grida Desktop on macOS and Linux, and from a source-built
 headless host. Windows Desktop has no agent chat.
 
+On a Mac with Apple silicon, you can also [choose Claude or Codex](./desktop-settings.md#agents)
+for Home and new project chats. Use **+ → Files** to include project
+paths. Image attachments and gallery workflows use Grida.
+
 ## Start from Welcome
 
 Describe what you want in the Welcome composer and press **Send**. The composer
@@ -162,8 +166,8 @@ preview is unavailable.
 
 ## Use project files with Claude or Codex
 
-In the Desktop development preview, drop a file or folder from your
-project onto the chat pane. Its path appears in the draft. You can also
+Drop a file or folder from your project onto the docked chat pane.
+Its path appears in the draft. You can also
 type `@` or choose **+ → Files**, including in a pop-out. To share a file
 from outside the project, copy it into the project first.
 

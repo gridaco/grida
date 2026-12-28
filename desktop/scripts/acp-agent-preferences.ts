@@ -1,7 +1,8 @@
-// GRIDA-SEC-004 / GRIDA-SEC-005 — preference access in the two development entries.
+// GRIDA-SEC-004 / GRIDA-SEC-005 — preference access from admitted Desktop windows.
 import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import type { AgentPreferenceSnapshot, ChatAgent } from "../src/acp-contract";
 import { AcpWorkspace } from "../src/main/acp-workspace";
+import { AcpResources } from "../src/main/acp-resources";
 import { isBundledRendererUrl } from "../src/main/bundled-renderer-origin";
 import type { DesktopPreferences } from "../src/main/desktop-preferences";
 
@@ -14,7 +15,7 @@ export function registerAgentPreferences(host: {
   role(window: BrowserWindow): Role | undefined;
   open(): void | Promise<void>;
 }) {
-  if (app.isPackaged) throw new Error("Local development only");
+  if (app.isPackaged) AcpResources.requirePackage(host.bundle);
 
   function surface(owner: BrowserWindow) {
     if (owner.isDestroyed() || owner.webContents.isDestroyed()) return;

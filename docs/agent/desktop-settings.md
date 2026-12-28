@@ -1,7 +1,8 @@
 ---
 title: Desktop settings
-description: Find account and provider settings, inspect global hooks, and restore archived chats in Grida Desktop.
-keywords: [Grida Desktop, settings, hooks, archived chats, providers]
+description: Choose Grida, Claude or Codex for new chats, manage model connections, inspect global hooks and restore archived chats in Grida Desktop.
+keywords:
+  [Grida Desktop, settings, Claude, Codex, hooks, archived chats, providers]
 format: md
 ---
 
@@ -16,7 +17,7 @@ Select a category in its sidebar:
 | Account         | Your Grida account and sign-out action.                                                                      |
 | Appearance      | Light, Dark or System theme, remembered on this device.                                                      |
 | Personalization | Suggested prompts and web search.                                                                            |
-| Agents          | Default agent and Grida model connections in the Apple silicon development preview.                          |
+| Agents          | Default agent for new chats on Macs with Apple silicon.                                                      |
 | LLM Providers   | ChatGPT subscription, API-key providers and compatible text-model endpoints.                                 |
 | Media Providers | Connections for image, video, audio and 3D generation.                                                       |
 | Voice           | Dictation key, microphone, language, and voice dictionary.                                                   |
@@ -29,18 +30,36 @@ Select a category in its sidebar:
 
 ## Agents
 
-In the Apple silicon development preview, choose **Agent settings…** from
-the model menu to set Grida, Claude or Codex as the default for new chats.
-When you have a local agent installed, click the large icon or name in an
-empty workspace chat or pop-out to choose between Grida and installed
-agents. A checkmark identifies your default when it’s available. With only
-Grida available, the icon stays static.
+On a Mac with Apple silicon, open **Settings → Agents** or choose
+**Agent settings…** from the model menu. Choose **Grida**, **Claude** or
+**Codex** for Home and new chats in workspaces, Videos and pop-outs.
+Grida is the default. The Agents page is unavailable on Intel Macs,
+Linux and Windows.
 
-In **Settings → Agents**, choose **Set up ↗** beside an agent marked
-**Not installed** to open its official installation guide. Grida checks
-again when you return. If your default is missing, it stays selected.
-Reinstall it to keep using it, or choose another default. Existing
-conversations and unsent drafts stay with their agent.
+Desktop uses your existing command-line sign-in. If your agent is marked
+**Not installed**, follow these steps to connect it.
+
+1. Choose **Set up ↗**. Use the [native Claude installer](https://code.claude.com/docs/en/quickstart)
+   or the [standalone Codex installer](https://learn.chatgpt.com/docs/codex/cli).
+   Install outside your project. Desktop skips executables inside
+   `node_modules`, including global npm installs. Claude requires the
+   official signed executable.
+2. Run `claude` or `codex` in Terminal and sign in if prompted.
+3. Return to Grida. Desktop checks again automatically. Select the agent.
+
+If the agent still appears as **Not installed**, check where it was
+installed. Desktop checks standard locations such as `~/.local/bin`,
+`/opt/homebrew/bin` and `/usr/local/bin`. It ignores custom shell paths.
+
+With at least one local agent installed, you can also change the default
+by clicking the large icon or name in an empty workspace chat or pop-out.
+The picker lists installed agents and marks the current choice with a check.
+With only Grida available, the icon stays static.
+
+If your default goes missing, Desktop keeps it selected. Reinstall it or
+choose another default. Existing conversations and unsent drafts stay with
+their agent. [Review local agent permissions](./permissions.md#local-agent-permissions)
+before starting work in a new project.
 
 Choose **LLM Providers** below the list in **Settings → Agents** to
 manage Grida's model connections without changing your default. Claude and

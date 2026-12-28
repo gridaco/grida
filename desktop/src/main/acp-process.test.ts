@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { AcpProcess } from "./acp-process";
+import { AcpResources } from "./acp-resources";
 
 // Never invoke a CLI or rely on the developer's installed agents. Every lookup
 // has an explicit override or a matching fixture before any system fallbacks.
@@ -54,6 +55,45 @@ function fixture() {
 }
 
 describe.runIf(process.platform === "darwin")("AcpProcess.discover", () => {
+  it("binds installed agents and pop-outs to the read-only application payload", () => {
+    const p = fixture();
+    vi.stubGlobal("process", {
+      ...process,
+      arch: "arm64",
+      resourcesPath: p.bundle,
+    });
+    vi.stubEnv("HOME", p.root);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    });
+    const installed = p.file(join(p.root, ".local", "bin", "codex"));
+    const preload = p.file(join(p.bundle, "chat-preload.js"), 0o444);
+    chmodSync(p.adapter, 0o444);
+    chmodSync(p.bundle, 0o555);
+    try {
+      expect(p.discover(p.claude)?.cli).toBe(installed);
+      expect(AcpResources.preload(p.bundle)).toBe(preload);
+      expect(
+        AcpProcess.discover("codex", p.bundle, dirname(p.adapter))
+      ).toBeUndefined();
+    } finally {
+      chmodSync(p.bundle, 0o755);
+    }
+    renameSync(preload, join(p.workspace, "preload.js"));
+    symlinkSync(join(p.workspace, "preload.js"), preload);
+    expect(() => AcpResources.preload(p.bundle)).toThrow(
+      "Unsafe local chat preload"
+    );
+    const linked = join(p.root, "linked");
+    symlinkSync(p.bundle, linked);
+    expect(
+      AcpProcess.discover("codex", linked, p.workspace, { CODEX_PATH: p.codex })
+    ).toBeUndefined();
+    chmodSync(dirname(p.adapter), 0o772);
+    expect(p.discover()).toBeUndefined();
+  });
+
   it("pairs each command with its own bundled adapter and canonicalizes executable links", () => {
     const p = fixture();
     const links = join(p.root, "links");

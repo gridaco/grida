@@ -105,7 +105,8 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => {
     plugins: [react(), tailwindcss(), workbenchAssets(libraryOrigin)],
     define: {
       "import.meta.env.GRIDA_DESKTOP_LOCAL_AGENTS": JSON.stringify(
-        mode === "development" && process.env.GRIDA_DESKTOP_LOCAL_AGENTS === "1"
+        process.env.GRIDA_DESKTOP_LOCAL_AGENTS ===
+          (mode === "development" ? "1" : "packaged")
       ),
       ...Object.fromEntries(
         [

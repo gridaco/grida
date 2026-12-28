@@ -19,6 +19,7 @@ import {
   verifyNativeAgentRuntime,
 } from "./scripts/native-agent-package.mjs";
 import { verifyRendererBundle } from "./scripts/verify-renderer-bundle.mjs";
+import { verifyLocalAgents } from "./scripts/bundled-local-agents.mjs";
 import { runtimePackageFilter } from "./scripts/runtime-packages.mjs";
 
 // The installer guard below builds a synthetic foreign package offline.
@@ -521,6 +522,38 @@ describe("Desktop native agent package", () => {
     }
   );
 });
+
+it.skipIf(process.platform === "win32")(
+  "requires the staged adapters and popup preload only on Apple silicon",
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "grida-local-agents-"));
+    try {
+      expect(verifyLocalAgents(root, "darwin", "x64")).toBe(false);
+      expect(() => verifyLocalAgents(root, "darwin", "arm64")).toThrow(
+        "ENOENT"
+      );
+      const directory = path.join(root, "adapters");
+      fs.mkdirSync(directory);
+      for (const name of ["claude", "codex"])
+        fs.writeFileSync(path.join(directory, name + ".mjs"), "export {};");
+      fs.writeFileSync(
+        path.join(directory, "NOTICES.txt"),
+        "@agentclientprotocol/claude-agent-acp@1\n@agentclientprotocol/codex-acp@1"
+      );
+      fs.writeFileSync(path.join(root, "chat-preload.js"), "void 0;");
+      expect(() => verifyLocalAgents(root, "linux", "arm64")).toThrow(
+        "Unexpected local agent resources"
+      );
+      expect(verifyLocalAgents(root, "darwin", "arm64")).toBe(true);
+      fs.chmodSync(path.join(directory, "codex.mjs"), 0o666);
+      expect(() => verifyLocalAgents(root, "darwin", "arm64")).toThrow(
+        "Invalid local agent resource"
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+);
 
 it("rejects packaging a development Home launch", async () => {
   vi.stubEnv("GRIDA_DESKTOP_LOCAL_AGENTS", "1");
