@@ -205,6 +205,7 @@ function useAgentHistory(placement: Listing | undefined) {
     others,
     refresh,
     changing,
+    preferenceReady: preference.ready,
     newChatBlocked: !preference.ready || !!preferenceError,
     preferred:
       preference.enabled && preference.ready && !preferenceError
@@ -285,6 +286,7 @@ export function useWorkspaceAgents(
   const {
     route,
     error,
+    preferenceReady,
     navigate,
     others,
     refresh,
@@ -431,5 +433,11 @@ export function useWorkspaceAgents(
       historyError,
     ]
   );
-  return { error, session: route?.session, host };
+  // The initial index can arrive before the saved default. Don't mount a
+  // provisional workspace composer with the preference store's fallback.
+  return {
+    error,
+    session: route?.session,
+    host: preferenceReady ? host : undefined,
+  };
 }

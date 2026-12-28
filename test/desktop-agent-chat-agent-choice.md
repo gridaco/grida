@@ -83,8 +83,11 @@ project's chats. A fresh composer has no saved conversation selected.
 2. From Home, send a Grida message to a workspace previously used with a
    local agent. Check the Grida thread. Reopen the local conversation and
    confirm it received no additional message.
-3. Open an empty workspace chat with no Grida model connected. With the
-   sidebar narrow and then wide, click the centered icon or name. The menu
+3. With Codex or Claude as the default, open a new workspace from Home.
+   The first agent shown should be the default. No other agent's name,
+   icon or editable composer should flash while the chat opens.
+   Repeat with no Grida model connected. With the sidebar narrow and
+   then wide, click the centered icon or name. The menu
    should have just the agent rows, with a trailing check beside the default.
    Press Escape and confirm nothing changes. Switch from Grida to Claude
    to Codex and back. Check the saved choice in Settings and change it

@@ -28,6 +28,7 @@ import type { NativeComposerPrediction } from "@/lib/agent-chat/native-composer-
 import { GoalIcon, ImagesIcon, XIcon } from "lucide-react";
 import {
   ChatComposerSkeleton,
+  ChatPaneSkeleton,
   ChatPaneLayout,
   ChatPrompts,
   ChatSurface,
@@ -1359,7 +1360,7 @@ function NativeChatPane({
     !state.messages.length &&
     !state.outgoing.length &&
     !running;
-  const retryDefault = usePreferredDraft("grida", () => {
+  const { opening, retryDefault } = usePreferredDraft("grida", () => {
     if (
       !empty ||
       (initialSession && !controller.windowDraftId) ||
@@ -1972,7 +1973,7 @@ function NativeChatPane({
           controller.answerPermissionModeReview(confirmed)
         }
       />
-      {chatContent}
+      {empty && opening ? <ChatPaneSkeleton /> : chatContent}
     </ChatSurface>
   );
 }

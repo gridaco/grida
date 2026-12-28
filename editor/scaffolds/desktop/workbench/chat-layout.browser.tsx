@@ -151,24 +151,99 @@ it("keeps the previous check on a failed save and disables missing agents", asyn
   expect(retry).not.toHaveBeenCalled();
 });
 
+async function renderProject(
+  { workspace, native }: ReturnType<typeof projectBridge>,
+  bridge: AcpBridge,
+  width: number
+) {
+  vi.stubGlobal("grida", {
+    protocol: DESKTOP_BRIDGE_PROTOCOL,
+    caps: { native: {} },
+    window: {},
+    nativeChat: native,
+    workspaces: { list: async () => [workspace] },
+  });
+  const props: AgentPaneProps = {
+    workspace,
+    initialSession: null,
+    allowChatWindow: true,
+    sideChatPlacement: { present() {}, withdraw() {} },
+  };
+  function Project() {
+    const { host } = useWorkspaceAgents(props, bridge);
+    if (!host) return null;
+    return (
+      <ChatAgents value={host}>
+        {host.index.grida ? (
+          <GridaAgentPane {...props} nativeOnly />
+        ) : (
+          <AcpChatPane bridge={bridge} />
+        )}
+      </ChatAgents>
+    );
+  }
+  await page.viewport(920, 800);
+  const container = document.createElement("div");
+  container.style.cssText =
+    "height:640px;--chat-content-end-inset:20px;width:" + width + "px";
+  document.body.append(container);
+  root = createRoot(container);
+  root.render(<Project />);
+  return container;
+}
+
+it("shows the saved default as the first agent in a new workspace", async () => {
+  const project = projectBridge();
+  preferences("codex");
+  const draft: AcpView = {
+    workspace: project.workspace.name,
+    agent: "codex",
+    chatId: "new",
+    agents: [{ agent: "codex", available: true }],
+    chats: [],
+    draft: "",
+    messages: [],
+    status: "idle",
+    permissions: [],
+  };
+  const opening = Promise.withResolvers<AcpIndex>();
+  const handoff = vi.fn<(target: AcpHandoff) => Promise<AcpIndex>>(
+    () => opening.promise
+  );
+  const bridge: AcpBridge = {
+    window: {
+      role: "workspace",
+      index: async () => ({ ...draft, grida: true }),
+      handoff,
+      popOut: async () => {},
+      getWindowState: async () => ({ poppedOut: false, canReturn: false }),
+      onWindowStateChange: () => () => {},
+    },
+    subscribe: () => () => {},
+    read: async () => draft,
+    dispatch: async () => {},
+  };
+  await renderProject(project, bridge, 360);
+  await vi.waitFor(() =>
+    expect(handoff).toHaveBeenCalledExactlyOnceWith({
+      type: "draft",
+      agent: "codex",
+    })
+  );
+  await expect
+    .element(page.getByRole("status", { name: "Loading composer" }))
+    .toBeVisible();
+  expect(heading.query()).toBeNull();
+  expect(input.query()).toBeNull();
+  opening.resolve({ ...draft, grida: false });
+  await expectProjectIdentity("Codex");
+});
+
 it.each([320, 860])(
   "keeps the workspace chat layout steady across agents at %ipx",
   async (width) => {
     const { workspace, native } = projectBridge();
     const prefer = preferences("grida");
-    vi.stubGlobal("grida", {
-      protocol: DESKTOP_BRIDGE_PROTOCOL,
-      caps: { native: {} },
-      window: {},
-      nativeChat: native,
-      workspaces: { list: async () => [workspace] },
-    });
-    const props: AgentPaneProps = {
-      workspace,
-      initialSession: null,
-      allowChatWindow: true,
-      sideChatPlacement: { present() {}, withdraw() {} },
-    };
     let grida = true;
     let view: AcpView = {
       workspace: workspace.name,
@@ -221,26 +296,7 @@ it.each([320, 860])(
         }
       },
     };
-    function Project() {
-      const { host } = useWorkspaceAgents(props, bridge);
-      if (!host) return null;
-      return (
-        <ChatAgents value={host}>
-          {host.index.grida ? (
-            <GridaAgentPane {...props} nativeOnly />
-          ) : (
-            <AcpChatPane bridge={bridge} />
-          )}
-        </ChatAgents>
-      );
-    }
-    await page.viewport(920, 800);
-    const container = document.createElement("div");
-    container.style.cssText =
-      "height:640px;--chat-content-end-inset:20px;width:" + width + "px";
-    document.body.append(container);
-    root = createRoot(container);
-    root.render(<Project />);
+    const container = await renderProject({ workspace, native }, bridge, width);
     const popOut = button("Pop out chat");
     function frame() {
       return {

@@ -43,6 +43,7 @@ import type { ChatPopOut } from "./chat-list-header";
 import { AcpChatHeader } from "./acp-chat-header";
 import {
   ChatComposerSkeleton,
+  ChatPaneSkeleton,
   ChatPaneLayout,
   ChatPrompts,
   ChatSurface,
@@ -260,7 +261,7 @@ function Chat({
     : undefined;
 
   const empty = !view || (!view.messages.length && status === "idle");
-  const retryDefault = usePreferredDraft(
+  const { opening, retryDefault } = usePreferredDraft(
     // While a selection is in flight the visible owner can still be stale.
     state.pending === "select" || state.pending === "new" ? undefined : agent,
     () => {
@@ -283,6 +284,7 @@ function Chat({
     },
     { id: chatId, select: (agent) => void dispatch({ type: "select", agent }) }
   );
+  if (empty && opening) return <ChatPaneSkeleton />;
   return (
     <ChatPaneLayout
       ref={pane}

@@ -73,6 +73,14 @@ export function ChatPaneLayout({
   );
 }
 
+export function ChatPaneSkeleton() {
+  return (
+    <ChatPaneLayout header={null} composer={<ChatComposerSkeleton />}>
+      <div className="flex-1" />
+    </ChatPaneLayout>
+  );
+}
+
 export function ChatComposerSkeleton() {
   return (
     <div

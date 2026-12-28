@@ -47,12 +47,25 @@ export function usePreferredDraft(
 ) {
   const host = useChatAgents();
   const [handled, setHandled] = useState<ChatAgent | "retry">();
+  // The initial route identifies the owner to check for saved work. Keep
+  // that owner's composer private until it is confirmed or handed off.
+  const [opening, setOpening] = useState(
+    !!host?.preferred &&
+      host.preferred !== owner &&
+      !host.returning &&
+      !host.detach
+  );
   useEffect(() => {
     const next = host?.preferred;
-    if (!next || !host || !owner || host.changing || next === handled) return;
+    if (!host || !owner || host.changing) return;
+    if (!next || next === handled) {
+      if (opening) setOpening(false);
+      return;
+    }
     const settle = (status: DraftStatus) => {
       if (status === "pending") return;
       setHandled(next);
+      if (status === "owned") setOpening(false);
       if (status === "empty") {
         if (local && next !== "grida") local.select(next);
         else host.open(next, null, local?.id);
@@ -77,10 +90,15 @@ export function usePreferredDraft(
     return () => {
       current = false;
     };
-  }, [host, owner, inspect, local, handled]);
+  }, [host, owner, inspect, local, handled, opening]);
 
-  if (host && owner && !host.changing && !host.newChatBlocked && !host.detach)
-    return () => setHandled("retry");
+  return {
+    opening,
+    retryDefault:
+      host && owner && !host.changing && !host.newChatBlocked && !host.detach
+        ? () => setHandled("retry")
+        : undefined,
+  };
 }
 
 /** Consume a window request once, and only for the intended chat. */
