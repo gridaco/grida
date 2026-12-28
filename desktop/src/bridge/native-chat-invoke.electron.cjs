@@ -1,6 +1,7 @@
 // GRIDA-SEC-004 — isolated transport fixture; never loads the Desktop application.
 const { app, BrowserWindow, ipcMain } = require("electron");
 const fs = require("node:fs");
+require("../../scripts/hidden-electron.cjs")(app);
 
 const [preload, resultPath, userData] = process.argv.slice(2);
 app.setPath("userData", userData);
@@ -18,7 +19,6 @@ for (const channel of [
 app
   .whenReady()
   .then(async () => {
-    app.dock?.hide();
     const window = new BrowserWindow({
       show: false,
       webPreferences: {

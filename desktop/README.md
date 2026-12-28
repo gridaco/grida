@@ -928,6 +928,20 @@ pnpm --dir desktop typecheck
 Use `@grida/ai-host` tests for retained-service behavior. Use desktop tests for Electron
 adapter behavior.
 
+For notification previews and click routing, use the mocked Electron tests.
+They capture the notification payload without starting an app or showing banners.
+
+```bash
+pnpm --dir desktop exec vitest run src/main/agent-notifications scripts/home/desktop-agents.test.ts
+```
+
+Keep `GRIDA_DESKTOP_TEST_ELECTRON` unset for routine checks. When testing a
+native integration, select the specific fixture you need. The full browser
+host and browser automation tests deliberately focus windows and can switch
+macOS Spaces. For hidden fixtures, call `configureHiddenElectron(app)` from
+`scripts/hidden-electron.cjs` before `app.whenReady()` and create windows with
+`show: false`.
+
 ### Chat startup benchmark
 
 ```sh
@@ -997,7 +1011,7 @@ Run the shared browser favicon fixtures in Electron and an installed Chrome
 from the repository root. Both use disposable profiles and a loopback server.
 
 ```bash
-GRIDA_DESKTOP_TEST_ELECTRON=1 pnpm --dir desktop exec vitest run src/main/browser-host.electron.test.ts
+GRIDA_DESKTOP_TEST_ELECTRON=1 pnpm --dir desktop exec vitest run src/main/browser-host.electron.test.ts -t 'favicon pixels'
 node desktop/scripts/verify-browser-favicons-chrome.cjs
 ```
 

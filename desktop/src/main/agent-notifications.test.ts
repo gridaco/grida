@@ -1090,7 +1090,10 @@ it("shows the chat title and a single-line response excerpt, even if one read is
   const nav = navigation();
   const readPreview = vi.fn<() => Promise<NativeChatCompletionPreview>>();
   readPreview
-    .mockResolvedValueOnce({ title: "Poster", text: "Ready.\n\n  Print it." })
+    .mockResolvedValueOnce({
+      title: "Poster",
+      text: '::browser-complete{title="Checked the poster"}\n**Ready.**\n\n  Print it.',
+    })
     .mockResolvedValueOnce({ title: null, text: "Still ready." })
     .mockResolvedValueOnce({ title: "Poster", text: "  \n" })
     .mockRejectedValueOnce(new Error("worker unavailable"));

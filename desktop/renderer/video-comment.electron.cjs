@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { setTimeout: delay } = require("node:timers/promises");
 const { app, BrowserWindow } = require("electron");
+require("../scripts/hidden-electron.cjs")(app);
 
 const [page, profile] = process.argv.slice(2);
 app.setPath("userData", profile);

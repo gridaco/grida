@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const path = require("node:path");
 const { app, BrowserWindow, protocol } = require("electron");
+require("../../scripts/hidden-electron.cjs")(app);
 
 const [handlerFile, bundle, profile] = process.argv.slice(2);
 const renderer = require(handlerFile);

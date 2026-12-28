@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { createServer } = require("node:http");
 const { writeFile } = require("node:fs/promises");
 const { app, BrowserWindow, protocol } = require("electron");
+require("../../scripts/hidden-electron.cjs")(app);
 
 const [
   migrationModule,

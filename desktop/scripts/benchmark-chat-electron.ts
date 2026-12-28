@@ -32,6 +32,9 @@ import {
   measureChatSwitch,
   type FixtureChat,
 } from "./benchmark-chat-renderer";
+import configureHiddenElectron from "./hidden-electron.cjs";
+
+configureHiddenElectron(app);
 
 const args = new Map(
   process.argv.slice(2).map((argument) => {
