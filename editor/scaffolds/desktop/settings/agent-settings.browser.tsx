@@ -68,6 +68,40 @@ function mount(content: ReactNode) {
 const choice = (name: string) => page.getByRole("radio", { name, exact: true });
 const next = page.getByRole("button", { name: "Continue", exact: true });
 
+it.each(["full", "standalone"])(
+  "groups the available providers immediately after Agents in %s Settings",
+  async (layout) => {
+    fixture();
+    location.hash = "agents";
+    mount(
+      layout === "full" ? (
+        <DesktopSettingsPage />
+      ) : (
+        <SettingsTabs
+          sections={["personalization", "agents", "models", "voice"]}
+        >
+          <TabsContent value="agents">
+            <AgentSettings />
+          </TabsContent>
+        </SettingsTabs>
+      )
+    );
+    await expect
+      .element(page.getByRole("tab", { name: "Agents" }))
+      .toBeVisible();
+    const tabs = page
+      .getByRole("tab")
+      .elements()
+      .map((tab) => tab.textContent);
+    const start = tabs.indexOf("Agents");
+    const group =
+      layout === "full"
+        ? ["Agents", "LLM Providers", "Media Providers"]
+        : ["Agents", "LLM Providers"];
+    expect(tabs.slice(start, start + group.length)).toEqual(group);
+  }
+);
+
 it("opens Agents directly, saves immediately and shows unavailable installations", async () => {
   const { set } = fixture(["claude"]);
   location.hash = "agents";
