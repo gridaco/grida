@@ -46,6 +46,26 @@ describe("tokens.render.any", () => {
     expect(result).toBe("Hello, John Doe! Welcome to New York.");
   });
 
+  it("should render null and missing values in a template as empty text", () => {
+    const templateExpression: tokens.TemplateExpression = {
+      kind: "TemplateExpression",
+      templateSpans: [
+        { kind: "StringLiteral", text: "[" },
+        { kind: "PropertyAccessExpression", expression: ["user", "name"] },
+        { kind: "PropertyAccessExpression", expression: ["user", "missing"] },
+        { kind: "StringLiteral", text: "] " },
+        { kind: "PropertyAccessExpression", expression: ["user", "visits"] },
+      ],
+    };
+
+    const result = render.any(
+      templateExpression,
+      { user: { name: null, visits: 0 } },
+      false
+    );
+    expect(result).toBe("[] 0");
+  });
+
   it("should handle a primitive value", () => {
     expect(render.any("Hello, World!", context, false)).toBe("Hello, World!");
     expect(render.any(42, context, false)).toBe(42);

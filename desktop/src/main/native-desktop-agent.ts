@@ -2422,7 +2422,12 @@ export class NativeDesktopAgent {
       provider.maxOutputTokens ??
       (provider.gatewayScope || provider.subscriptionScope || provider.wireModel
         ? undefined
-        : NativeChatProfiles.outputLimit(provider.model));
+        : NativeChatProfiles.outputLimit(
+            provider.model,
+            provider.configuredEndpointId !== undefined
+              ? provider.contextWindowTokens
+              : undefined
+          ));
     return {
       ...provider,
       ...(maxOutputTokens !== undefined && { maxOutputTokens }),

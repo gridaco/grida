@@ -6,9 +6,9 @@ import type { Metadata } from "next";
 
 // grida.co/
 export const metadata: Metadata = {
-  title: "An open canvas to design and create — Grida",
+  title: "Edit video with an agent — Grida",
   description:
-    "An open-source design canvas. Create images, slides, and designs with AI in Grida Desktop for macOS, Windows, and Linux.",
+    "Directed by you. Grida is an agentic video editor, from first sketch to final cut. Open source for macOS, Windows, and Linux.",
 };
 
 export default async function WWWIndex() {
