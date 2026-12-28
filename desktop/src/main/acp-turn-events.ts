@@ -247,6 +247,7 @@ export class AcpTurnEvents {
           typeof raw === "string" && raw.length <= 2048 && raw.startsWith("/")
             ? relative(cwd, raw)
             : raw;
+        const status = chunk ? undefined : u.status;
         const item: Picture = {
           kind: "image",
           id: old?.id ?? randomUUID(),
@@ -258,14 +259,16 @@ export class AcpTurnEvents {
                 ? "viewed"
                 : "attached"),
           status:
-            !chunk && (u.status === "failed" || u.status === "cancelled")
-              ? "failed"
-              : !chunk && u.status === "completed"
-                ? "unavailable"
-                : "running",
+            status === undefined
+              ? (old?.status ?? "running")
+              : status === "failed" || status === "cancelled"
+                ? "failed"
+                : status === "completed"
+                  ? "unavailable"
+                  : "running",
           ...(Activity.imagePath(path)
             ? { path }
-            : old?.path
+            : output === undefined && old?.path
               ? { path: old.path }
               : {}),
         };

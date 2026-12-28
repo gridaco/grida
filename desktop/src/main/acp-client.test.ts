@@ -2,6 +2,8 @@ import {
   ChildProcess,
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
+import type { AcpMessage } from "../acp-contract";
+import { applyReplyText } from "./acp-reply-text";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +13,7 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
   AcpClient,
+  PromptRejected,
   frameDigest,
   validTool,
   type AcpClientEvent,
@@ -106,8 +109,7 @@ function collaboration(currentValue: string) {
 // a CLI installation or using the user's account.
 function peer(
   agent: "claude" | "codex" = "codex",
-  beforeSession?: () => Promise<void>,
-  initializeMeta?: Record<string, unknown>
+  beforeSession?: () => Promise<void>
 ) {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
@@ -195,7 +197,6 @@ function peer(
       result: {
         protocolVersion: 2,
         info: { name: agent, version: "1.0.0" },
-        _meta: initializeMeta,
         capabilities: {
           ...(quota && { quota: {} }),
           session: {
@@ -247,140 +248,297 @@ function text(value: string) {
   };
 }
 
-describe("ACP steering", () => {
-  const supported = { steering: { supported: true } };
-
-  it("injects one correction into the observed Codex turn and ignores the echoed user message", async () => {
-    const p = peer("codex", undefined, supported);
+describe("ACP v2 steering", () => {
+  const busy = { sessionUpdate: "state_update", state: "running" };
+  const idle = {
+    sessionUpdate: "state_update",
+    state: "idle",
+    stopReason: "end_turn",
+  };
+  const echo = {
+    sessionUpdate: "user_message",
+    messageId: "correction",
+    content: [{ type: "text", text: "blue" }],
+  };
+  async function working(agent: "claude" | "codex" = "claude") {
+    const p = peer(agent);
     expect(p.client.supportsSteering).toBe(false);
     await p.start();
     expect(p.client.supportsSteering).toBe(true);
-    await expect(p.client.steer("idle", "u1")).rejects.toThrow("Cannot steer");
     const turn = p.client.prompt("edit", "u1");
-    const first = await p.read();
-    expect(first.method).toBe("session/prompt");
-    await expect(p.client.steer("stale", "u0")).rejects.toThrow("Cannot steer");
-    await expect(p.client.steer(" ", "u1")).rejects.toThrow("96 KiB");
-    await expect(p.client.steer("é".repeat(49_153), "u1")).rejects.toThrow(
-      "96 KiB"
+    const initial = await p.read();
+    p.send({ id: initial.id, result: { messageId: "original" } });
+    p.update(busy);
+    p.update(text("Started"));
+    await vi.waitFor(() =>
+      expect(p.events.some((e) => e.type === "text")).toBe(true)
     );
+    return { ...p, turn, initial };
+  }
 
-    const steer = p.client.steer("Keep the title", "u1");
-    const correction = await p.read();
-    expect(correction).toMatchObject({
-      method: "_session/steering",
-      params: {
-        sessionId,
-        prompt: [{ type: "text", text: "Keep the title" }],
-        _meta: { steering: { idleBehavior: "promptRequired" } },
-      },
-    });
-    await expect(p.client.steer("duplicate", "u1")).rejects.toThrow(
-      "Cannot steer"
-    );
-    p.update({
-      sessionUpdate: "user_message_chunk",
-      messageId: "echo",
-      content: { type: "text", text: "Keep the title" },
-    });
-    p.send({ id: correction.id, result: { outcome: "injected" } });
-    expect(await steer).toBe("injected");
-    p.update(text("Done"));
-    p.finish(first.id);
-    expect(await turn).toBe("completed");
-    expect(p.events.filter((event) => event.type === "text")).toEqual([
-      { type: "text", text: "Done" },
-    ]);
-    await expect(p.client.steer("late", "u1")).rejects.toThrow("Cannot steer");
-  });
-
-  it.each([undefined, false, "true"])(
-    "requires explicit steering support, got %s",
-    async (flag) => {
-      const p = peer(
-        "claude",
-        undefined,
-        flag === undefined ? undefined : { steering: { supported: flag } }
-      );
-      await p.start();
-      const turn = p.client.prompt("edit", "u1");
-      const first = await p.read();
-      expect(p.client.supportsSteering).toBe(false);
-      await expect(p.client.steer("unsupported", "u1")).rejects.toThrow(
+  it.each(["claude", "codex"] as const)(
+    "tracks one concurrent %s prompt through insertion without an extension",
+    async (agent) => {
+      const p = await working(agent);
+      await expect(p.client.steer("stale", "u0")).rejects.toThrow(
         "Cannot steer"
       );
-      p.finish(first.id);
-      await turn;
+      await expect(p.client.steer(" ", "u1")).rejects.toThrow("96 KiB");
+      await expect(p.client.steer("é".repeat(49153), "u1")).rejects.toThrow(
+        "96 KiB"
+      );
+      const steer = p.client.steer("blue", "u1");
+      const req = await p.read();
+      expect(req).toMatchObject({
+        method: "session/prompt",
+        params: {
+          sessionId,
+          idempotencyKey: expect.any(String),
+          prompt: [{ type: "text", text: "blue" }],
+        },
+      });
+      expect(
+        (req.params as { idempotencyKey: string }).idempotencyKey
+      ).not.toBe(
+        (p.initial.params as { idempotencyKey: string }).idempotencyKey
+      );
+      await expect(p.client.steer("duplicate", "u1")).rejects.toThrow(
+        "Cannot steer"
+      );
+      p.update(echo);
+      p.update(text("Done"));
+      p.update(idle);
+      p.send({ id: req.id, result: { messageId: "correction" } });
+      expect(await steer).toBe("injected");
+      expect(await p.turn).toBe("completed");
+      expect(
+        p.events.filter((e) => e.type === "text").map((e) => e.text)
+      ).toEqual(["Started", "Done"]);
+      await expect(p.client.steer("late", "u1")).rejects.toThrow(
+        "Cannot steer"
+      );
     }
   );
 
-  it("leaves a missed correction to the caller and guards the next prompt against a delayed receipt", async () => {
-    const p = peer("codex", undefined, supported);
+  it("keeps the session and Stop while a late insertion spans two foreground cycles", async () => {
+    const p = await working();
+    const steer = p.client.steer("blue", "u1");
+    const req = await p.read();
+    p.update(idle);
+    p.send({ id: req.id, result: { messageId: "correction" } });
+    expect(await steer).toBe("injected");
+    await expect(p.client.prompt("duplicate")).rejects.toThrow("busy");
+    p.update(echo);
+    p.update(busy);
+    p.update(text("Correction"));
+    await p.client.cancel();
+    expect(await p.read()).toMatchObject({ method: "session/cancel" });
+    p.update({ ...idle, stopReason: "cancelled" });
+    expect(await p.turn).toBe("cancelled");
+    expect(p.events).toContainEqual({ type: "text", text: "Correction" });
+  });
+
+  it("returns a refused insertion to its durable queue row and completes the original turn", async () => {
+    const p = await working();
+    const steer = p.client.steer("blue", "u1");
+    const req = await p.read();
+    p.update(idle);
+    p.send({ id: req.id, error: { code: -32800, message: "private" } });
+    expect(await steer).toBe("cancelled");
+    expect(await p.turn).toBe("completed");
+    expect(JSON.stringify(p.events)).not.toContain("private");
+  });
+
+  it("never retries an ambiguous receipt or starts another prompt", async () => {
+    const p = await working();
+    const steer = p.client.steer("blue", "u1");
+    const req = await p.read();
+    p.update(echo);
+    p.send({ id: req.id, result: { messageId: "other" } });
+    await Promise.all([
+      expect(steer).rejects.toThrow("Could not confirm steering"),
+      expect(p.turn).rejects.toThrow("Could not confirm steering"),
+    ]);
+    expect(p.client.supportsSteering).toBe(false);
+  });
+
+  it("never turns a fresh request into a steer for foreground work observed on resume", async () => {
+    const p = peer();
+    const resume = p.client.start(cwd, sessionId);
+    await p.handshake({ fork: true });
+    const req = await p.read();
+    p.update({ sessionUpdate: "replay_complete" });
+    p.update(busy);
+    p.send({ id: req.id, result: {} });
+    await resume;
+    await expect(p.client.prompt("fresh")).rejects.toThrow("already working");
+    await expect(p.client.fork()).rejects.toThrow("already working");
+    p.update(idle);
+    p.update({ sessionUpdate: "usage_update", used: 10, size: 100 });
+    await vi.waitFor(() => expect(p.events.at(-1)?.type).toBe("usage"));
+    const turn = p.client.prompt("fresh");
+    const prompt = await p.read();
+    p.finish(prompt.id);
+    await expect(turn).resolves.toBe("completed");
+  });
+
+  it("keeps a correction local before the first prompt starts", async () => {
+    const p = peer();
     await p.start();
     const turn = p.client.prompt("edit", "u1");
     const first = await p.read();
-    const steer = p.client.steer("blue", "u1");
-    const correction = await p.read();
+    expect(await p.client.steer("blue", "u1")).toBe("promptRequired");
     p.finish(first.id);
     await turn;
-    await expect(p.client.prompt("next", "u2")).rejects.toThrow("busy");
-    p.send({
-      id: correction.id,
-      result: { outcome: "promptRequired", reason: "noRunningTurn" },
-    });
-    expect(await steer).toBe("promptRequired");
-    const next = p.client.prompt("next", "u2");
-    const request = await p.read();
-    expect(request).toMatchObject({
-      method: "session/prompt",
-      params: { prompt: [{ type: "text", text: "next" }] },
-    });
-    await p.client.cancel();
-    await expect(p.client.steer("late", "u2")).rejects.toThrow("Cannot steer");
-    p.finish(request.id, "cancelled");
-    expect(await next).toBe("cancelled");
-  });
-
-  it.each(["failed", "startedNewTurn", "promptRequired"])(
-    "never replays uncertain delivery on %s",
-    async (outcome) => {
-      const p = peer("codex", undefined, supported);
-      await p.start();
-      const turn = p.client.prompt("edit", "u1");
-      await p.read();
-      const steer = p.client.steer("blue", "u1");
-      const correction = await p.read();
-      p.send({
-        id: correction.id,
-        result: { outcome, detail: "sensitive details" },
-      });
-      await Promise.all([
-        expect(steer).rejects.toThrow("Could not confirm steering"),
-        expect(turn).rejects.toThrow("Could not confirm steering"),
-      ]);
-      expect(p.client.supportsSteering).toBe(false);
-      expect(JSON.stringify(p.events)).not.toContain("sensitive details");
-    }
-  );
-
-  it("closes the session on a missing receipt before another turn can start", async () => {
-    const p = peer("codex", undefined, supported);
-    await p.start();
-    const turn = p.client.prompt("edit", "u1");
-    await p.read();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const steer = p.client.steer("blue", "u1");
-    await p.read();
-    await Promise.all([
-      expect(steer).rejects.toThrow("Could not confirm steering"),
-      expect(turn).rejects.toThrow("Could not confirm steering"),
-      vi.advanceTimersByTimeAsync(10_000),
-    ]);
-    expect(p.events.at(-1)).toMatchObject({ type: "disconnected" });
   });
 });
 
 describe("AcpClient", () => {
+  it.each([-32602, -32800])(
+    "distinguishes pre-insertion refusal %s from an uncertain turn",
+    async (code) => {
+      const p = peer();
+      await p.start();
+      const turn = p.client.prompt("draft");
+      const { id } = await p.read();
+      p.send({ id, error: { code, message: "sensitive detail" } });
+      const failure = await turn.catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PromptRejected);
+      expect(failure).toMatchObject({ cancelled: code === -32800 });
+      expect(String(failure)).not.toContain("sensitive detail");
+    }
+  );
+  it("applies v2 snapshots and chunks to their original messages including late clears", async () => {
+    const p = peer();
+    await p.start([]);
+    const turn = p.client.prompt("test");
+    const req = await p.read();
+    const message = (messageId: string, value: string | null) =>
+      p.update({
+        sessionUpdate: "agent_message",
+        messageId,
+        content: value === null ? null : [{ type: "text", text: value }],
+      });
+    p.update(text("Partial"));
+    message("reply", "Updated");
+    p.update({ sessionUpdate: "agent_message", messageId: "reply" });
+    message("next", "Final");
+    p.update(text("!"));
+    message("reply", null);
+    p.finish(req.id);
+    await turn;
+    const reply: AcpMessage = {
+      id: "a",
+      text: "",
+      tools: [],
+      role: "assistant",
+    };
+    for (const event of p.events)
+      if (event.type === "text") applyReplyText(reply, event);
+    expect(reply.text).toBe("Final");
+    expect(p.events.filter((e) => e.type === "text")).toHaveLength(5);
+  });
+
+  it("applies the approval's tool patch before asking and keeps its rationale ephemeral", async () => {
+    const p = peer("claude");
+    await p.start([]);
+    const turn = p.client.prompt("test");
+    const req = await p.read();
+    p.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t",
+      kind: "read",
+      name: "Read",
+    });
+    p.send({
+      id: 55,
+      method: "session/request_permission",
+      params: {
+        sessionId,
+        title: "Allow read?",
+        description: "Inspect the test fixture.",
+        options: [{ optionId: "no", name: "Decline", kind: "reject_once" }],
+        subject: {
+          type: "tool_call",
+          toolCall: {
+            toolCallId: "t",
+            locations: [{ path: cwd + "/one.ts" }],
+            rawInput: { file_path: cwd + "/one.ts" },
+          },
+        },
+      },
+    });
+    const approval = await p.permission();
+    expect(approval.description).toBe("Inspect the test fixture.");
+    const tools = p.events.filter((e) => e.type === "tool");
+    expect(tools).toHaveLength(2);
+    expect(tools[1].tool).toMatchObject({
+      id: tools[0].tool.id,
+      kind: "read",
+      locations: [{ path: "one.ts" }],
+      report: { kind: "file" },
+    });
+    expect(p.events.at(-1)?.type).toBe("permission");
+    expect(JSON.stringify(tools)).not.toContain("Inspect the test fixture.");
+    p.client.answer(approval.id, "no");
+    await p.read();
+    p.finish(req.id);
+    await turn;
+  });
+
+  it("keeps context patches per session and counts admitted child calls only once", async () => {
+    const p = peer();
+    await p.start([]);
+    const turn = p.client.prompt("test");
+    const req = await p.read();
+    const meter = { sessionUpdate: "usage_update" };
+    p.update({ ...meter, size: 200 });
+    p.update({ ...meter, used: 55 });
+    p.update({ ...meter, used: 0 });
+    p.update({ ...meter, size: null });
+    p.update({ ...meter, used: 22 });
+    p.update({ ...meter, size: 120 });
+    const count = { sessionUpdate: "token_usage", usage: { totalTokens: 7 } };
+    p.update(count, "unrelated");
+    p.update(count);
+    p.update({
+      sessionUpdate: "subagent_update",
+      sessionId: "child",
+      title: "Research",
+      cwd,
+      state: { state: "running" },
+    });
+    p.update(count, "child");
+    p.update({ ...meter, size: 999, used: 2 }, "child");
+    p.finish(req.id);
+    await turn;
+    expect(p.events.filter((e) => e.type.startsWith("usage"))).toEqual([
+      { type: "usage", used: 55, size: 200 },
+      { type: "usage", used: 0, size: 200 },
+      { type: "usageCleared" },
+      { type: "usage", used: 22, size: 120 },
+    ]);
+    expect(p.events.findLast((e) => e.type === "tokens")?.usage).toEqual({
+      total: 14,
+    });
+  });
+
+  it("ignores metadata-only session patches and isolates titles by session", async () => {
+    const p = peer();
+    await p.start([]);
+    const info = { sessionUpdate: "session_info_update" };
+    p.update({ ...info, title: "Ignore" }, "unrelated");
+    p.update({ ...info, title: "Project review" });
+    p.update({ ...info, _meta: { opaque: true } });
+    p.update({ ...info, title: "untrusted\u202e" });
+    p.update({ ...info, title: null });
+    await vi.waitFor(() =>
+      expect(
+        p.events.filter((e) => e.type === "title").map((e) => e.title)
+      ).toEqual(["Project review", null])
+    );
+  });
+
   it("sends a submitted frame as a separate image block only after negotiation", async () => {
     const p = peer();
     const data = "/9h7Lf/Z";
@@ -1703,6 +1861,7 @@ describe("AcpClient", () => {
 
   it.each([
     "matching",
+    "superseded",
     "mismatched",
     "incomplete",
     "missing frame",
@@ -1758,6 +1917,19 @@ describe("AcpClient", () => {
           sessionUpdate: "user_message_chunk",
           messageId: "second",
           content: { type: "text", text: value },
+        });
+      p.update({ sessionUpdate: "user_message", messageId: "first" });
+      if (history === "superseded")
+        p.update({
+          sessionUpdate: "user_message",
+          messageId: "second",
+          content: [{ type: "text", text: "changed" }],
+        });
+      if (history === "matching")
+        p.update({
+          sessionUpdate: "user_message",
+          messageId: "second",
+          content: [{ type: "text", text: "two" }],
         });
       p.update(point("second", "cursor"));
       if (history !== "missing replay end")

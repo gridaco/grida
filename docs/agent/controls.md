@@ -60,8 +60,10 @@ editing the deck. Clicking **Send** or pressing Enter uses your **Follow-up
 behavior** preference under **Settings → Personalization**. The default is
 **Queue**.
 
-In the Desktop development preview, Codex supports **Steer**. Claude
-queues follow-ups for the next turn, even when you prefer steering.
+In the Desktop development preview, Claude and Codex both accept **Steer**.
+The agent may pick up the correction at its next tool call or just after
+the current reply. If the agent declines the correction before accepting it,
+the message stays in the queue for review.
 
 **Steer** addresses the running turn you see and uses that turn's model,
 effort, and permissions. You can steer with Ultra selected. Steering an active

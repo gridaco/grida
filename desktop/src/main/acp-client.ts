@@ -12,6 +12,7 @@ import {
   ndJsonStream,
   PROTOCOL_VERSION,
   RequestError,
+  RequestPermissionSubject,
   type ClientConnection,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
@@ -36,6 +37,7 @@ import { AcpChildActivity } from "./acp-child-activity";
 import { AcpToolReport } from "./acp-tool-report";
 import { ToolReport } from "../../../editor/lib/agent-chat/tool-report";
 import { AcpTurnEvents, type TurnEvent } from "./acp-turn-events";
+import { AcpReplyText, type ReplyTextUpdate } from "./acp-reply-text";
 import { AcpQuota } from "./acp-quota";
 import { AcpMcp, type AcpMcpTools, type ToolRegistration } from "./acp-mcp";
 export type { AcpMcpTools } from "./acp-mcp";
@@ -44,7 +46,7 @@ export type AcpClientEvent =
   | TurnEvent
   | { type: "suggestions"; suggestions: string[] }
   | QuestionEvent
-  | { type: "text"; text: string }
+  | ReplyTextUpdate
   | { type: "tool"; tool: AcpTool }
   | { type: "permission"; permission: AcpPermission }
   | { type: "permissionClosed"; id: string }
@@ -52,6 +54,8 @@ export type AcpClientEvent =
   | ({ type: "models"; models: AcpModels } & AcpSettings.Snapshot)
   | { type: "quota"; quota: AccountQuota }
   | { type: "usage"; used: number; size: number }
+  | { type: "usageCleared" }
+  | { type: "title"; title: string | null }
   | { type: "commands"; commands: Command[] }
   | { type: "forkPoints"; points: ForkPoint[] }
   | { type: "rewindPoints"; points: ForkPoint[] }
@@ -99,7 +103,18 @@ const disconnected = "The local agent disconnected. Reconnect to continue.";
 
 // Only locally authored explanations may cross into the renderer.
 export class ClientError extends Error {}
-export class LoginRequired extends ClientError {}
+/** A v2 refusal before insertion. Replaying this text as retained history
+ * would prevent a future match with the agent's conversation. */
+export class PromptRejected extends ClientError {
+  constructor(
+    message: string,
+    readonly cancelled = false
+  ) {
+    super(message);
+  }
+}
+export class LoginRequired extends PromptRejected {}
+export class AgentBusy extends PromptRejected {}
 export class RewindUnconfirmed extends ClientError {}
 
 /** A peer receipt is distinct from a transport failure. Only locally
@@ -132,7 +147,7 @@ type ToolState = {
   diff?: { locations: ToolLocations; detail?: string };
   // Specific consent text stays in Main for the current turn only.
   reviewTitle?: string;
-  name?: string;
+  wireName?: string;
 };
 
 const toolTitles: Record<NonNullable<AcpTool["kind"]>, string> = {
@@ -246,18 +261,27 @@ function toolState(
   }
   // Some peers put a full command, search query or URL in the title. Keep
   // only known labels and names corresponding to locally advertised tools.
-  const reviewTitle = update.title ?? previous?.reviewTitle;
+  const reviewTitle =
+    update.title === undefined
+      ? previous?.reviewTitle
+      : (update.title ?? undefined);
+  const wireName =
+    update.name === undefined
+      ? previous?.wireName
+      : validId(update.name) && update.name.length <= 256
+        ? update.name
+        : undefined;
   let title = toolTitles[kind ?? "other"];
   if (reviewTitle && staticTitles.has(reviewTitle)) title = reviewTitle;
 
   const report = AcpToolReport.read(
     cwd,
-    update,
+    { ...update, name: wireName, kind },
     previous?.tool.report,
     terminal
   );
   const name =
-    gridaToolName(mcp, update.name ?? previous?.name) ??
+    gridaToolName(mcp, wireName) ??
     (report?.kind === "mcp" && report.server === "grida"
       ? gridaToolName(mcp, "mcp.grida." + report.name)
       : undefined);
@@ -283,7 +307,7 @@ function toolState(
     tool,
     locations,
     diff,
-    name,
+    wireName,
     reviewTitle:
       reviewTitle && reviewTitle.length <= 4096 ? reviewTitle : undefined,
   };
@@ -490,9 +514,10 @@ class SessionCursors {
   private readonly ids = new Map<string, string>();
   private replay?: {
     turns: readonly UserTurn[];
-    offset: number;
-    frameDigest?: string;
-    current?: string;
+    progress: Map<
+      string,
+      { expected: UserTurn; offset: number; frameDigest?: string }
+    >;
   };
   private complete = false;
 
@@ -502,7 +527,7 @@ class SessionCursors {
       turns.length <= 1024 &&
       new Set(turns.map((t) => t.id)).size === turns.length
     ) {
-      this.replay = { turns, offset: 0 };
+      this.replay = { turns, progress: new Map() };
     }
   }
 
@@ -516,53 +541,43 @@ class SessionCursors {
     return true;
   }
 
-  private matches() {
-    const replay = this.replay;
-    const expected = replay?.turns[this.ids.size - 1];
-    return (
-      !!expected &&
-      replay?.offset === expected.text.length &&
-      replay.frameDigest === expected.frameDigest
-    );
-  }
-
-  private read(messageId: string, blocks: ContentBlock[]) {
+  /** V2 sends an upsert or chunks for each retained user message. A later
+   * snapshot replaces those chunks. Check the final value of every message,
+   * including earlier IDs which were patched out of order. */
+  private read(messageId: string, blocks: ContentBlock[], replace = false) {
     const replay = this.replay;
     if (!replay) return;
-    if (messageId !== replay.current) {
-      const expected = replay.turns[this.ids.size];
-      if (
-        !expected ||
-        (this.ids.size && !this.matches()) ||
-        this.ids.has(messageId) ||
-        !this.bind(messageId, expected.id)
-      ) {
+    let state = replay.progress.get(messageId);
+    if (!state) {
+      const expected = replay.turns[replay.progress.size];
+      if (!expected || !this.bind(messageId, expected.id)) {
         this.replay = undefined;
         return;
       }
-      replay.current = messageId;
-      replay.offset = 0;
-      replay.frameDigest = undefined;
+      state = { expected, offset: 0 };
+      replay.progress.set(messageId, state);
     }
-    const expected = replay.turns[this.ids.size - 1];
+    if (replace) {
+      state.offset = 0;
+      state.frameDigest = undefined;
+    }
+    const { expected } = state;
     for (const content of blocks) {
+      if (state.offset < 0) break;
       if (
         ContentBlock.isImage(content) &&
         expected.frameDigest &&
-        !replay.frameDigest &&
+        !state.frameDigest &&
         content.mimeType === "image/jpeg" &&
         frameDigest(content.data) === expected.frameDigest
       ) {
-        replay.frameDigest = expected.frameDigest;
+        state.frameDigest = expected.frameDigest;
       } else if (
         ContentBlock.isText(content) &&
-        expected.text.startsWith(content.text, replay.offset)
+        expected.text.startsWith(content.text, state.offset)
       ) {
-        replay.offset += content.text.length;
-      } else {
-        this.replay = undefined;
-        return;
-      }
+        state.offset += content.text.length;
+      } else state.offset = -1;
     }
   }
 
@@ -571,7 +586,11 @@ class SessionCursors {
       !this.complete ||
       !this.replay ||
       this.ids.size !== this.replay.turns.length ||
-      !this.matches()
+      [...this.replay.progress.values()].some(
+        ({ expected, offset, frameDigest }) =>
+          expected.text.length !== offset ||
+          expected.frameDigest !== frameDigest
+      )
     ) {
       this.ids.clear();
       this.entries.clear();
@@ -589,7 +608,11 @@ class SessionCursors {
     else if (SessionUpdate.isUserMessageChunk(update))
       this.read(update.messageId, [update.content]);
     else if (SessionUpdate.isUserMessage(update))
-      this.read(update.messageId, update.content ?? []);
+      this.read(
+        update.messageId,
+        update.content ?? [],
+        update.content !== undefined
+      );
     return false;
   }
 
@@ -652,6 +675,49 @@ class SessionCursors {
   }
 }
 
+/** One submitted turn may span more than one foreground cycle. A v2
+ * correction can be inserted immediately or held until the next cycle.
+ * If idle wins the race with its receipt, only an earlier matching echo
+ * proves that the cycle which just ended included that correction. */
+class ForegroundTurn {
+  readonly done = Promise.withResolvers<AcpPromptReceipt | ClientError>();
+  messageId?: string;
+  echoed = false;
+  running = false;
+  correction?: {
+    echo?: string;
+    idle?: { outcome: AcpPromptReceipt | ClientError; echo?: string };
+  };
+
+  constructor(readonly userId?: string) {}
+
+  observe(id: string) {
+    this.echoed = true;
+    if (this.correction && id !== this.messageId && validId(id))
+      this.correction.echo ??= id;
+  }
+
+  start() {
+    this.running = true;
+    if (this.correction) this.correction.idle = undefined;
+  }
+
+  idle(outcome: AcpPromptReceipt | ClientError) {
+    if (!this.running) return;
+    this.running = false;
+    if (this.correction)
+      this.correction.idle = { outcome, echo: this.correction.echo };
+    else this.done.resolve(outcome);
+  }
+
+  finishCorrection(insertedId?: string) {
+    const idle = this.correction?.idle;
+    this.correction = undefined;
+    if (idle && (!insertedId || idle.echo === insertedId))
+      this.done.resolve(idle.outcome);
+  }
+}
+
 /** A single already-launched agent. Its owner manages process lifetime and workspace access. */
 export class AcpClient {
   private readonly connection: ClientConnection;
@@ -662,11 +728,10 @@ export class AcpClient {
   private readonly turnEvents = new AcpTurnEvents();
   private readonly tools = new Map<string, ToolState>();
   private pickers: AcpSettings.Snapshot = {};
+  private context: { used?: number; size?: number } = {};
   private quotaSupported = false;
-  private steeringSupported = false;
-  private steering = false;
   get supportsSteering(): boolean {
-    return this.steeringSupported && !this.closed;
+    return !!this.sessionId && !this.closed;
   }
   private acceptsImages = false;
   get supportsImages() {
@@ -682,16 +747,12 @@ export class AcpClient {
   private started = false;
   private configuring = false;
   private readonly questions = new AcpQuestions();
-  private activePrompt?: {
-    userId?: string;
-    running: boolean;
-    done: PromiseWithResolvers<AcpPromptReceipt | ClientError>;
-  };
+  private activePrompt?: ForegroundTurn;
+  private externalWork = false;
   private stopping?: NodeJS.Timeout;
   private closed?: ClientError;
   private outputBytes = 0;
-  private messageId?: string;
-  private emittedText = false;
+  private reply = new AcpReplyText();
 
   constructor(
     child: ChildProcessWithoutNullStreams,
@@ -766,34 +827,24 @@ export class AcpClient {
   }
 
   private async initialize() {
-    const {
-      protocolVersion,
-      capabilities: agentCapabilities,
-      _meta,
-    } = await this.connection.agent.request(methods.agent.initialize, {
-      protocolVersion: PROTOCOL_VERSION,
-      capabilities: {
-        session: { rewind: {}, promptSuggestions: {} },
-        elicitation: { form: {} },
-      },
-      info: {
-        name: "grida-desktop",
-        title: "Grida Desktop",
-        version: "0.0.0",
-      },
-    });
+    const { protocolVersion, capabilities: agentCapabilities } =
+      await this.connection.agent.request(methods.agent.initialize, {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: {
+          session: { rewind: {}, promptSuggestions: {} },
+          elicitation: { form: {} },
+        },
+        info: {
+          name: "grida-desktop",
+          title: "Grida Desktop",
+          version: "0.0.0",
+        },
+      });
     if (protocolVersion !== PROTOCOL_VERSION) {
       throw new ClientError(
         "This version of the agent is incompatible. Update the agent and try again."
       );
     }
-    // Only offer steering when the adapter supports injection without starting a new turn.
-    const steering = _meta?.steering;
-    this.steeringSupported =
-      !!steering &&
-      typeof steering === "object" &&
-      "supported" in steering &&
-      steering.supported === true;
     this.quotaSupported = advertised(agentCapabilities?.quota);
     this.acceptsImages = advertised(agentCapabilities?.session?.prompt?.image);
     return agentCapabilities;
@@ -1052,6 +1103,7 @@ export class AcpClient {
       if (this.closed || !pending.confirmed)
         throw new RewindUnconfirmed(uncertain);
       cursors.cut(cursorId);
+      this.context = {};
       this.childActivity.reset();
       this.publishPoints();
     } catch (error) {
@@ -1083,12 +1135,10 @@ export class AcpClient {
     validatePromptText(text);
     this.turnEvents.reset();
     this.childActivity.beginTurn();
-    const done = Promise.withResolvers<AcpPromptReceipt | ClientError>();
-    this.activePrompt = { userId, running: false, done };
+    const turn = (this.activePrompt = new ForegroundTurn(userId));
     this.mcp?.beginTurn();
     this.outputBytes = 0;
-    this.messageId = undefined;
-    this.emittedText = false;
+    this.reply = new AcpReplyText();
     const timer = setTimeout(
       () =>
         this.disconnect("The local agent did not finish within 30 minutes."),
@@ -1116,18 +1166,31 @@ export class AcpClient {
         this.cursors.hasAnchor(result.messageId)
       )
         this.publishPoints();
-      const receipt = await done.promise;
+      turn.messageId = result.messageId;
+      const receipt = await turn.done.promise;
       if (receipt instanceof ClientError) throw receipt;
       return receipt;
     } catch (error) {
       if (
-        this.stopping &&
+        !this.closed &&
         error instanceof RequestError &&
-        error.code === RequestError.requestCancelled().code
-      )
-        return "cancelled";
-      throw this.failure(
-        error,
+        !turn.messageId &&
+        !turn.echoed
+      ) {
+        if (error.code === RequestError.authRequired().code)
+          throw new LoginRequired(this.signInHint());
+        if (error.code === RequestError.requestCancelled().code)
+          throw new PromptRejected(
+            "The message was cancelled before it was sent.",
+            true
+          );
+        throw new PromptRejected(
+          "The agent declined this message before it was sent. Check the message and try again."
+        );
+      }
+      if (this.closed) throw this.closed;
+      if (error instanceof ClientError) throw error;
+      throw new ClientError(
         "The local agent could not finish this request. Check the CLI sign-in and connection."
       );
     } finally {
@@ -1141,54 +1204,63 @@ export class AcpClient {
     }
   }
 
-  /** Only the workspace can decide whether to queue a missed correction.
-   * No second prompt may start until the adapter answers for this session. */
+  /** In v2 a concurrent prompt is acknowledged only on insertion. The
+   * workspace keeps the durable queue row until that boundary. An older
+   * adapter-specific steering receipt may only acknowledge delivery. */
   async steer(
     text: string,
     activeUserId: string
-  ): Promise<"injected" | "promptRequired"> {
+  ): Promise<"injected" | "promptRequired" | "cancelled"> {
     const sessionId = this.sessionId;
+    const turn = this.activePrompt;
     if (
       !this.supportsSteering ||
       !sessionId ||
       !validId(activeUserId) ||
-      this.activePrompt?.userId !== activeUserId ||
-      this.steering ||
+      turn?.userId !== activeUserId ||
+      turn.correction ||
       this.stopping
-    ) {
+    )
       throw new ClientError("Cannot steer this turn.");
-    }
     validatePromptText(text);
+    if (!turn.running || !turn.messageId || this.reviews.size)
+      return "promptRequired";
 
     const uncertain =
       "Could not confirm steering. Check the chat before retrying.";
-    this.steering = true;
-    const timer = setTimeout(() => this.disconnect(uncertain), 10_000);
+    turn.correction = {};
     try {
-      const receipt = await this.connection.agent.request("_session/steering", {
-        sessionId,
-        prompt: [{ type: "text", text }],
-        // Without this option, an idle adapter can start an untracked turn.
-        _meta: { steering: { idleBehavior: "promptRequired" } },
-      });
+      // The original turn deadline and Stop also cover a held prompt. A
+      // slow tool may legitimately delay insertion until its next boundary.
+      const { messageId } = await this.connection.agent.request(
+        session.prompt,
+        {
+          sessionId,
+          idempotencyKey: randomUUID(),
+          prompt: [{ type: "text", text }],
+        }
+      );
       if (this.closed) throw this.closed;
-      if (receipt && typeof receipt === "object" && "outcome" in receipt) {
-        if (receipt.outcome === "injected") return "injected";
-        if (
-          receipt.outcome === "promptRequired" &&
-          "reason" in receipt &&
-          receipt.reason === "noRunningTurn"
-        )
-          return "promptRequired";
+      if (
+        !validId(messageId) ||
+        messageId === turn.messageId ||
+        (turn.correction.echo && turn.correction.echo !== messageId)
+      )
+        throw new ClientError(uncertain);
+      turn.finishCorrection(messageId);
+      return "injected";
+    } catch (error) {
+      if (
+        !this.closed &&
+        !turn.correction?.echo &&
+        error instanceof RequestError
+      ) {
+        // A prompt error guarantees no insertion. Preserve the queue row.
+        turn.finishCorrection();
+        return "cancelled";
       }
-      // A legacy fallback could have left an untracked turn running.
       this.disconnect(uncertain);
       throw new ClientError(uncertain);
-    } catch (error) {
-      throw this.failure(error, uncertain);
-    } finally {
-      clearTimeout(timer);
-      this.steering = false;
     }
   }
 
@@ -1278,8 +1350,12 @@ export class AcpClient {
   private idleSession(): string {
     if (this.closed || !this.sessionId)
       throw new ClientError("Connect to the local agent first.");
-    if (this.activePrompt || this.steering || this.configuring)
+    if (this.activePrompt || this.configuring)
       throw new ClientError("The local agent is busy.");
+    if (this.externalWork)
+      throw new AgentBusy(
+        "The agent is already working in this session. Wait for it to finish and try again."
+      );
     return this.sessionId;
   }
 
@@ -1333,6 +1409,16 @@ export class AcpClient {
       ) {
         return;
       }
+      // Per-call token counts exclude child sessions in v2. Include each
+      // admitted child once, without adding its separate context window.
+      if (
+        sessionId !== this.sessionId &&
+        this.childActivity.owner(sessionId) &&
+        SessionUpdate.isTokenUsage(update)
+      ) {
+        this.turnEvents.consume(update, this.workspaceRoot!, this.onEvent);
+        return;
+      }
       const routed = this.childActivity.route(this.sessionId, {
         sessionId,
         update,
@@ -1355,30 +1441,42 @@ export class AcpClient {
       return;
     }
     if (this.cursors?.observe(update) && this.sessionId) this.publishPoints();
+    if (
+      SessionUpdate.isUserMessage(update) ||
+      SessionUpdate.isUserMessageChunk(update)
+    ) {
+      this.activePrompt?.observe(update.messageId);
+      return;
+    }
     if (SessionUpdate.isStateUpdate(update)) {
       const turn = this.activePrompt;
-      if (!turn) return;
+      if (!turn) {
+        // A resumed session can already be busy. A new user request must
+        // never become a correction to work Grida didn't submit.
+        this.externalWork = !StateUpdate.isIdle(update);
+        return;
+      }
       if (StateUpdate.isRunning(update) || StateUpdate.isRequiresAction(update))
-        turn.running = true;
+        turn.start();
       if (turn.running && StateUpdate.isIdle(update)) {
         switch (update.stopReason) {
           case "end_turn":
-            turn.done.resolve("completed");
+            turn.idle("completed");
             break;
           case "cancelled":
-            turn.done.resolve("cancelled");
+            turn.idle("cancelled");
             break;
           case "max_tokens":
-            turn.done.resolve({ failed: "The agent reached its token limit." });
+            turn.idle({ failed: "The agent reached its token limit." });
             break;
           case "max_turn_requests":
-            turn.done.resolve({ failed: "The agent reached its turn limit." });
+            turn.idle({ failed: "The agent reached its turn limit." });
             break;
           case "refusal":
-            turn.done.resolve({ failed: "The agent declined this request." });
+            turn.idle({ failed: "The agent declined this request." });
             break;
           case "error":
-            turn.done.resolve({
+            turn.idle({
               failed:
                 update.error?.code === RequestError.authRequired().code
                   ? this.signInHint()
@@ -1386,7 +1484,7 @@ export class AcpClient {
             });
             break;
           default:
-            turn.done.resolve(
+            turn.idle(
               new ClientError("The agent did not confirm the outcome.")
             );
         }
@@ -1394,17 +1492,31 @@ export class AcpClient {
       return;
     }
     if (SessionUpdate.isUsageUpdate(update)) {
-      const { used, size } = update;
+      if (update.used === undefined && update.size === undefined) return;
+      const used = update.used === undefined ? this.context.used : update.used;
+      const size = update.size === undefined ? this.context.size : update.size;
       if (
-        typeof used === "number" &&
-        typeof size === "number" &&
-        Number.isSafeInteger(used) &&
-        used >= 0 &&
-        Number.isSafeInteger(size) &&
-        size > 0 &&
-        used <= size
+        (used != null && (!Number.isSafeInteger(used) || used < 0)) ||
+        (size != null && (!Number.isSafeInteger(size) || size < 1))
       )
+        return;
+      this.context = { used: used ?? undefined, size: size ?? undefined };
+      if (used != null && size != null && used <= size)
         this.onEvent({ type: "usage", used, size });
+      else if (used === null || size === null)
+        this.onEvent({ type: "usageCleared" });
+      return;
+    }
+    if (SessionUpdate.isSessionInfoUpdate(update)) {
+      // A title belongs to the provider session. A local rename always wins.
+      const title = update.title;
+      if (title === null) this.onEvent({ type: "title", title: null });
+      else if (
+        validId(title) &&
+        title.length <= 256 &&
+        !/\p{Bidi_Control}/u.test(title)
+      )
+        this.onEvent({ type: "title", title: title.trim() });
       return;
     }
     if (SessionUpdate.isAvailableCommandsUpdate(update)) {
@@ -1449,20 +1561,15 @@ export class AcpClient {
       SessionUpdate.isAgentMessageChunk(update) ||
       SessionUpdate.isAgentMessage(update)
     ) {
-      const blocks = SessionUpdate.isAgentMessageChunk(update)
-        ? [update.content]
-        : (update.content ?? []);
-      for (const content of blocks) {
-        if (!ContentBlock.isText(content) || !content.text) continue;
-        const separate =
-          this.emittedText && this.messageId !== update.messageId;
-        this.onEvent({
-          type: "text",
-          text: (separate ? "\n\n" : "") + content.text,
-        });
-        this.messageId = update.messageId;
-        this.emittedText = true;
-      }
+      if (!validId(update.messageId) || update.content === undefined) return;
+      const chunk = SessionUpdate.isAgentMessageChunk(update);
+      const blocks = chunk ? [update.content] : (update.content ?? []);
+      const text = blocks
+        .filter(ContentBlock.isText)
+        .map((block) => block.text)
+        .join("");
+      const patch = this.reply.write(update.messageId, text, chunk);
+      if (patch) this.onEvent(patch);
       return;
     }
     if (SessionUpdate.isToolCallUpdate(update)) {
@@ -1504,6 +1611,8 @@ export class AcpClient {
   private models(options?: SessionConfigOption[] | null): void {
     const previous = this.pickers;
     const choices = this.choices(options);
+    if (previous.models && previous.models.selected !== choices.models.selected)
+      this.context = {};
     if (
       this.agent === "claude" &&
       choices.mode?.selected === "plan" &&
@@ -1568,6 +1677,39 @@ export class AcpClient {
         return cancelled;
     }
 
+    // A v2 approval may carry the only update for this tool. Apply it
+    // using the same filters and ID as streamed tool activity, before
+    // showing the decision. The explanation stays in the pending review.
+    const { subject } = request;
+    const details = [request.description];
+    if (subject && RequestPermissionSubject.isToolCall(subject)) {
+      const update = subject.toolCall;
+      this.update({
+        sessionId: request.sessionId,
+        update: { ...update, sessionUpdate: "tool_call_update" },
+      });
+      const input = update.rawInput;
+      if (input && typeof input === "object" && "command" in input) {
+        const command = ToolReport.text(input.command, 2048);
+        if (command) details.push(command);
+      }
+    } else if (subject && RequestPermissionSubject.isCommand(subject)) {
+      details.push(subject.command);
+    }
+    const description = [
+      ...new Set(
+        details.filter(
+          (part): part is string =>
+            typeof part === "string" &&
+            !!part.trim() &&
+            part !== title &&
+            part.length <= 4096 &&
+            !part.includes("\0") &&
+            !/\p{Bidi_Control}/u.test(part)
+        )
+      ),
+    ].join("\n");
+
     return new Promise((resolve) => {
       const abort = () => complete(cancelled);
       const complete = (outcome: RequestPermissionResponse) => {
@@ -1588,6 +1730,7 @@ export class AcpClient {
               : this.childActivity.owner(request.sessionId)!.name +
                 " · " +
                 title,
+          ...(description && { description }),
           options,
         },
       });

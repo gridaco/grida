@@ -52,10 +52,11 @@ options. A cached selection never changes the session or the next message.
 For **Queueing**, **Steering** and **Permissions**, Claude and Codex let you
 change settings during a reply. Each [waiting message](./controls.md#queue-work-for-later)
 keeps its model, access and other choices across edits, moves and reloads.
-Steering uses the active turn’s settings when the adapter supports it.
-Codex accepts live corrections. Claude queues follow-ups. An unavailable
-explicit choice holds the message for review. A saved message cannot grant
-elevated access on a new connection.
+Claude and Codex accept corrections with the active turn’s settings.
+The queue keeps the correction until the agent confirms insertion. If the
+agent declines it, the queue pauses for review. An unavailable explicit
+choice also holds the message. A saved message cannot grant elevated
+access on a new connection.
 
 For **Task input** and **Saved chats**, pressing Send in a Claude or Codex
 workspace chat immediately moves the message into the transcript. You can
@@ -69,7 +70,10 @@ running when you switch chats, reload a window or close and reopen the same
 workspace while the app stays open. Claude and Codex can work concurrently.
 The chat list shows running, input needed and unread states. Returning shows
 the latest transcript and pending requests without resending the prompt.
-Stop, approvals and queued follow-ups belong to their original chat.
+The chat list uses the agent’s title when available. Renaming a chat takes
+precedence. Approvals show the agent’s explanation when provided, alongside
+the relevant tool activity. Stop, approvals and queued follow-ups belong
+to their original chat.
 Window-specific editor and browser access expires with the view. Quitting,
 signing out or forgetting the workspace ends the live session.
 

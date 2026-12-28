@@ -123,12 +123,61 @@ describe("ACP tool disclosures", () => {
       ],
     });
     expect(read({ status: "completed" }, web)).toEqual(web);
+    expect(read({ content: null }, web)).toEqual(start);
+    expect(read({ content: [], rawInput: null }, web)).toEqual({
+      kind: "web",
+      action: "search",
+    });
     expect(
       read({
         name: "WebFetch",
         rawInput: { url: "https://grida.co", prompt: "private" },
       })
     ).toEqual({ kind: "web", action: "open", url: "https://grida.co/" });
+  });
+  it("labels local image reads without opening resource links or keeping stale paths", () => {
+    const image = read({
+      name: "view_image",
+      kind: "read",
+      rawInput: { path: "/project/frames/poster.png" },
+      content: [
+        {
+          type: "content",
+          content: {
+            type: "resource_link",
+            name: "private",
+            uri: "file:///other/private.png",
+          },
+        },
+      ],
+    });
+    expect(image).toEqual({
+      kind: "file",
+      action: "read",
+      path: "frames/poster.png",
+    });
+    expect(read({ status: "completed" }, image)).toEqual(image);
+    expect(read({ rawInput: null }, image)).toBeUndefined();
+    expect(
+      read({ rawInput: { path: "/outside/photo.png" } }, image)
+    ).toBeUndefined();
+  });
+  it("drops the previous output when the command or its terminal is replaced", () => {
+    const first = read(
+      { name: "Bash", rawInput: { command: "pwd" } },
+      undefined,
+      { output: "studio", exitCode: 0 }
+    );
+    expect(read({ status: "completed" }, first)).toEqual(first);
+    expect(read({ rawInput: { command: "ls" } }, first)).toEqual({
+      kind: "command",
+      command: "ls",
+    });
+    expect(read({ content: null }, first)).toEqual({
+      kind: "command",
+      command: "pwd",
+    });
+    expect(read({ rawInput: null }, first)).toBeUndefined();
   });
   it("accepts complete bounded command transcripts, never isolated chunks, titles or raw payloads", () => {
     const start = read({
@@ -267,9 +316,14 @@ describe("ACP tool disclosures", () => {
     expect(
       read({ name: "mcp__docs__lookup", rawOutput: { data: "private" } })
     ).toEqual(named);
-    expect(
-      read({ _meta: { mcp_output_delta: { data: "Almost done" } } }, start)
-    ).toEqual({ ...named, progress: "Almost done" });
+    const progress = read(
+      { _meta: { mcp_output_delta: { data: "Almost done" } } },
+      start
+    );
+    expect(progress).toEqual({ ...named, progress: "Almost done" });
+    expect(read({ _meta: { mcp_output_delta: null } }, progress)).toEqual(
+      named
+    );
     expect(read({ name: "Skill", rawInput: { skill: "video" } })).toEqual({
       kind: "skill",
       name: "video",

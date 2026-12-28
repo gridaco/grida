@@ -131,12 +131,18 @@ function web(
     ? action.queries.slice(0, 8).map(label).filter(Boolean).join(", ")
     : undefined;
   const query =
-    label(action.pattern ?? action.query ?? queries) ??
-    label(input.query) ??
-    prior?.query;
-  const url = ToolReport.link(action.url ?? input.url) ?? prior?.url;
-  const hits = [...(prior?.hits ?? [])];
-  let truncated = prior?.truncated;
+    update.rawInput === undefined
+      ? prior?.query
+      : (label(action.pattern ?? action.query ?? queries) ??
+        label(input.query));
+  const url =
+    update.rawInput === undefined
+      ? prior?.url
+      : ToolReport.link(action.url ?? input.url);
+  // v2 replaces the complete contents of a tool. Keep sources across
+  // status-only updates and drop them on a replacement or withdrawal.
+  const hits = update.content === undefined ? [...(prior?.hits ?? [])] : [];
+  let truncated = update.content === undefined ? prior?.truncated : undefined;
   function add(rawTitle: unknown, rawUrl: unknown) {
     const url = ToolReport.link(rawUrl);
     if (!url || hits.some((hit) => hit.url === url)) return;
@@ -187,12 +193,20 @@ function command(
   prior?: Extract<ToolReport, { kind: "command" }>
 ): ToolReport | undefined {
   const command =
-    input.command == null ? prior?.command : commandLabel(input.command);
+    update.rawInput === undefined
+      ? prior?.command
+      : commandLabel(input.command);
+  const previous =
+    command && command === prior?.command && update.content === undefined
+      ? prior
+      : undefined;
   const exit = terminal?.exitCode ?? record(update.rawOutput).exit_code;
   const exitCode =
     typeof exit === "number" && Number.isSafeInteger(exit)
       ? exit
-      : prior?.exitCode;
+      : update.rawOutput === undefined
+        ? previous?.exitCode
+        : undefined;
   if (!command && exitCode === undefined) return;
   const block = update.content?.length === 1 ? update.content[0] : undefined;
   const text =
@@ -207,13 +221,16 @@ function command(
       : undefined;
   const raw = consoleText ?? terminal?.output;
   const output =
-    command && raw !== undefined ? ToolReport.text(raw, 65536) : prior?.output;
+    command && raw !== undefined
+      ? ToolReport.text(raw, 65536)
+      : previous?.output;
   return {
     kind: "command",
     ...(command && { command }),
     ...(exitCode !== undefined && { exitCode }),
     ...(output && { output: output.slice(0, 4096) }),
-    ...(((output && output.length > 4096) || prior?.truncated) && {
+    ...(((output && output.length > 4096) ||
+      (raw === undefined && previous?.truncated)) && {
       truncated: true,
     }),
   };
@@ -292,7 +309,9 @@ function project(
     prior?.kind === "tools"
   ) {
     const query =
-      label(input.query) ?? (prior?.kind === "tools" ? prior.query : undefined);
+      update.rawInput === undefined && prior?.kind === "tools"
+        ? prior.query
+        : label(input.query);
     return { kind: "tools", ...(query && { query }) };
   }
   const mcp =
@@ -306,13 +325,21 @@ function project(
     );
     if (skill) return { kind: "skill", name: skill };
   }
-  if (prior?.kind === "skill") return prior;
+  if (prior?.kind === "skill")
+    return update.rawInput === undefined ? prior : undefined;
   if (
     (server && tool && (mcp || meta.is_mcp_tool_call === true)) ||
     prior?.kind === "mcp"
   ) {
     const progress = ToolReport.text(record(meta.mcp_output_delta).data, 512);
-    if (prior?.kind === "mcp") return progress ? { ...prior, progress } : prior;
+    if (prior?.kind === "mcp") {
+      if (progress) return { ...prior, progress };
+      if (meta.mcp_output_delta === null || update._meta === null) {
+        const { progress: _progress, ...rest } = prior;
+        return rest;
+      }
+      return prior;
+    }
     if (tool)
       return {
         kind: "mcp",
@@ -342,6 +369,7 @@ function project(
   const folder = /^Search in '([^']+)'$/.exec(title);
   if (
     name === "Read" ||
+    name === "view_image" ||
     name === "Grep" ||
     name === "Glob" ||
     (update.kind === "read" && (list || read)) ||
@@ -356,18 +384,19 @@ function project(
         : name === "Grep" || search || folder
           ? "search"
           : "read");
+    // Codex's view_image supplies a path and a resource link only. Retain
+    // the workspace label, without dereferencing the link or reading a file.
     const path =
-      pathLabel(
-        cwd,
-        input.file_path ??
-          input.path ??
-          list?.[1] ??
-          read?.[1] ??
-          search?.[2] ??
-          folder?.[1]
-      ) ?? previous?.path;
+      update.rawInput === undefined
+        ? (pathLabel(
+            cwd,
+            list?.[1] ?? read?.[1] ?? search?.[2] ?? folder?.[1]
+          ) ?? previous?.path)
+        : pathLabel(cwd, input.file_path ?? input.path);
     const query =
-      label(input.pattern ?? input.query ?? search?.[1]) ?? previous?.query;
+      update.rawInput === undefined
+        ? (label(search?.[1]) ?? previous?.query)
+        : label(input.pattern ?? input.query);
     if (path || query || action === "list")
       return {
         kind: "file",
@@ -377,7 +406,7 @@ function project(
       };
     return;
   }
-  if (prior) return prior;
+  if (prior && update.rawInput !== null) return prior;
   if (
     name &&
     !/^(?:Edit|Write|MultiEdit|NotebookEdit|Skill|Task|Agent|AskUserQuestion|TodoWrite|ExitPlanMode|EnterPlanMode|image_generation|apply_patch|shell|exec_command|mcp__.*)$/.test(

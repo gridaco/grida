@@ -761,14 +761,15 @@ While a reply is running, press Enter or click Send to queue a follow-up.
 You can edit, reorder or remove waiting messages above the composer. Use
 **Steer** on a row to give that message to the current turn. To make Send
 steer by default, choose **Settings → Personalization → Follow-up behavior**
-with **⌘,**. Both windows use this preference. Codex supports steering.
-Claude currently queues follow-ups for the next turn.
+with **⌘,**. Both windows use this preference. Claude and Codex support
+steering through a concurrent ACP v2 prompt. The adapter can hold that
+prompt until it finishes the current work.
 
 A waiting message runs after the previous turn finishes normally. **Stop**
 pauses the queue until you choose **Resume**. Opening a saved project never
 resends an unfinished turn. Check the transcript before retrying a message
-marked unconfirmed. An agent that reports the turn has already finished
-leaves the correction in the queue for a separate turn.
+marked unconfirmed. A correction stays in the queue until the agent confirms
+it entered the conversation. An explicit refusal pauses the queue for review.
 
 For Claude and Codex, follow-ups accept text and inline workspace file
 references. Clear an active editor selection before sending a follow-up.

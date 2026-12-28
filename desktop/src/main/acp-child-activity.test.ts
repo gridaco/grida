@@ -71,6 +71,32 @@ describe("Per-connection child activity", () => {
     expect(activity.owner(first)).toBeUndefined();
   });
 
+  it("admits new children in long chats without evicting parents or current work", () => {
+    const { send, start, activity } = fixture();
+    const parent = start();
+    start(nested, first);
+    const finish = (sessionId: string) =>
+      send(root, {
+        sessionUpdate: "subagent_update",
+        sessionId,
+        state: { state: "idle", stopReason: "end_turn" },
+      });
+    finish(first);
+    for (let i = 2; i < ChildActivity.limits.children; i++) {
+      start(String(i));
+      finish(String(i));
+    }
+    expect(start("over-limit")).toBeUndefined();
+    activity.beginTurn();
+    const resumed = start("2");
+    expect(start("new")).toMatchObject({ status: "running" });
+    expect(activity.owner(first)?.id).toBe(parent.id);
+    expect(activity.owner(nested)).toBeDefined();
+    expect(activity.owner("2")?.id).toBe(resumed.id);
+    expect(activity.owner("3")).toBeUndefined();
+    expect(send("3", text("stale")).child).toBeUndefined();
+  });
+
   it("applies partial labels, waiting, clear, resumed work, and explicit terminal outcomes", () => {
     const { send, start } = fixture();
     const id = start().id;
@@ -204,13 +230,21 @@ describe("Per-connection child activity", () => {
         content: [{ type: "text", text: value }],
       }).child;
     expect(replace("One")?.text).toBe("One\n\nOne");
-    send(first, { sessionUpdate: "tool_call_update", toolCallId: "tool" });
+    const prior = send(first, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tool",
+    }).child!;
     expect(replace("Two!")?.tools[0].textOffset).toBe(9);
+    expect(send(first, text("!")).child).toMatchObject({
+      text: "One!\n\nTwo!",
+      tools: [{ textOffset: 10 }],
+    });
     expect(send(first, snapshot)).toEqual({ handled: true });
     expect(send(first, { ...snapshot, content: null }).child).toMatchObject({
-      text: "One",
-      tools: [{ textOffset: 3 }],
+      text: "One!",
+      tools: [{ textOffset: 4 }],
     });
+    expect(prior.tools[0].textOffset).toBe(8);
   });
 
   it("joins chunked session messages even when sender information arrives late", () => {

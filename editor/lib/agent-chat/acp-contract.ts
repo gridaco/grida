@@ -21,6 +21,7 @@ export type AcpQuestion = {
 export type AcpPermission = {
   id: string;
   title: string;
+  description?: string;
   options: { id: string; label: string; kind: string }[];
 };
 export type AcpModels = {
@@ -86,6 +87,8 @@ export type AcpMessage = TranscriptActivity.Record & {
   role: "user" | "assistant";
   tools: AcpTool[];
   selectionLabel?: string;
+  /** Locally retained refusal that never entered the agent’s history. */
+  notInserted?: true;
   /** Passive editor context, separate from the visible note. No image bytes. */
   messageContext?: NativeChatMessageContext;
   guidance?: string;
@@ -100,6 +103,7 @@ export type AcpMessage = TranscriptActivity.Record & {
 export function canReviseAcpMessage(message: AcpMessage | undefined) {
   return (
     message?.role === "user" &&
+    !message.notInserted &&
     message.messageContext === undefined &&
     message.selectionLabel === undefined
   );

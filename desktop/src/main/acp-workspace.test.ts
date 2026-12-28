@@ -18,6 +18,7 @@ import type { AcpAction, AcpView } from "../acp-contract";
 import {
   ClientError,
   LoginRequired,
+  PromptRejected,
   RewindUnconfirmed,
   type AcpClient,
   type AcpClientEvent,
@@ -989,27 +990,112 @@ describe("local follow-ups", () => {
     expect(other.view().queue).toBeUndefined();
   });
 
+  it("keeps generated titles until renamed and retains tool positions after a text replacement", async () => {
+    const { w, open } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    await send(w, "hello");
+    const id = w.view().chatId;
+    peer.emit({ type: "title", title: "First title" });
+    expect(w.view().chats[0].title).toBe("First title");
+    peer.emit({ type: "title", title: null });
+    expect(w.view().chats[0].title).toBe("hello");
+    await w.dispatch({ type: "rename", id, title: "My title" });
+    peer.emit({ type: "title", title: "Automatic" });
+    peer.emit({ type: "text", text: "First draft" });
+    peer.emit({
+      type: "tool",
+      tool: { id: "read", title: "Read file", status: "completed" },
+    });
+    peer.emit({ type: "text", text: "Final answer" });
+    peer.emit({ type: "text", text: "New", replace: { from: 0, to: 11 } });
+    turn.resolve("completed");
+    await setImmediate();
+    await w.close();
+    const saved = open().view();
+    expect(saved.chats[0].title).toBe("My title");
+    expect(saved.messages[1]).toMatchObject({
+      text: "NewFinal answer",
+      timeline: [{ at: 3 }],
+      tools: [{ textOffset: 3 }],
+    });
+  });
+
   it("steers the exact observed turn and shows the correction between assistant chunks without another prompt", async () => {
     const { w, open } = fixture();
     const peer = agent();
     const turn = peer.pending();
+    const receipt = Promise.withResolvers<"injected">();
+    peer.steer.mockReturnValueOnce(receipt.promise);
     await send(w, "start");
     const turnId = w.view().turnId;
     peer.emit({ type: "text", text: "before" });
-    await enqueue(w, "correction", "steer");
+    const pending = enqueue(w, "correction", "steer");
+    await setImmediate();
     expect(peer.steer).toHaveBeenCalledExactlyOnceWith("correction", turnId);
-    expect(w.view().queue).toBeUndefined();
+    const correctionId = w.view().queue!.steeringId!;
     peer.emit({ type: "text", text: "after" });
+    expect(TranscriptActivity.project(w.view().messages[1])).toHaveLength(1);
+    receipt.resolve("injected");
+    await pending;
+    expect(w.view().queue).toBeUndefined();
     turn.resolve("completed");
     await setImmediate();
     expect(peer.prompt).toHaveBeenCalledTimes(1);
     await w.close();
-    const reply = open().view().messages.at(-1)!;
+    const restored = open();
+    const reply = restored.view().messages.at(-1)!;
     expect(TranscriptActivity.project(reply)).toMatchObject([
       { message: { role: "assistant", text: "before" } },
       { message: { role: "user", text: "correction" } },
       { message: { role: "assistant", text: "after" } },
     ]);
+    const resumed = agent();
+    await send(restored, "next");
+    expect(resumed.start.mock.calls[0][2]).toEqual([
+      { id: turnId, text: "start" },
+      { id: correctionId, text: "correction" },
+    ]);
+    const next = restored.view().messages[2].id;
+    const points = [
+      { before: correctionId, cursorId: "nested" },
+      { before: next, cursorId: "next" },
+    ];
+    resumed.emit({ type: "rewindPoints", points });
+    resumed.emit({ type: "forkPoints", points });
+    expect(restored.view().reviseBefore).toEqual([next]);
+    expect(restored.view().forkBefore).toEqual([next]);
+  });
+
+  it("holds an explicitly cancelled correction for manual resume even if the original prompt completed", async () => {
+    const { w, open } = fixture();
+    const peer = agent();
+    const turn = peer.pending();
+    const receipt = Promise.withResolvers<"cancelled">();
+    peer.steer.mockReturnValueOnce(receipt.promise);
+    await send(w, "start");
+    const pending = enqueue(w, "correction", "steer");
+    await setImmediate();
+    const id = w.view().queue!.steeringId;
+    turn.resolve("completed");
+    receipt.resolve("cancelled");
+    await pending;
+    await setImmediate();
+    expect(peer.prompt).toHaveBeenCalledTimes(1);
+    expect(w.view().queueNotice).toMatch(/wasn’t sent/);
+    await w.close();
+    const restored = open();
+    expect(restored.view().queue).toMatchObject({
+      held: true,
+      items: [{ id, text: "correction" }],
+    });
+    expect(restored.view().queue?.steeringId).toBeUndefined();
+    expect(restored.view().messages[1].timeline).toEqual([]);
+    const resumed = agent();
+    await changeQueue(restored, { type: "resume" });
+    await setImmediate();
+    expect(resumed.start.mock.calls[0][2]).toHaveLength(1);
+    expect(resumed.prompt).toHaveBeenCalledExactlyOnceWith("correction", id);
   });
 
   it("waits for the steer receipt before normal queue handoff and never double-sends", async () => {
@@ -1278,6 +1364,34 @@ describe("AcpWorkspace", () => {
       expect.any(String)
     );
     expect(codex.start.mock.calls[0]?.[1]).toBeUndefined();
+  });
+
+  it("excludes declined text from the next session replay without losing a newer draft", async () => {
+    const { w, open } = fixture();
+    const peer = agent();
+    await send(w, "inserted");
+    const first = w.view().messages[0];
+    const pending = peer.pending();
+    await send(w, "refused");
+    await draft(w, "newer draft");
+    pending.reject(new PromptRejected("Declined"));
+    await setImmediate();
+    await w.close();
+    const restored = open();
+    const owner = agent();
+    await restored.dispatch({
+      type: "prepare",
+      chatId: restored.view().chatId,
+    });
+    await setImmediate();
+    expect(restored.view()).toMatchObject({
+      status: "idle",
+      draft: "newer draft",
+    });
+    expect(owner.start.mock.calls[0][2]).toEqual([
+      { id: first.id, text: "inserted" },
+    ]);
+    expect(owner.prompt).not.toHaveBeenCalled();
   });
 
   it("keeps both the refused prompt and a newer draft typed while awaiting sign-in", async () => {
@@ -2838,13 +2952,16 @@ describe("local chat branches and transcript", () => {
     });
   });
 
-  it.each(["present", "prepare", "send"])(
+  it.each(["present", "prepare", "send", "restore", "reinstall"])(
     "learns fresh edit points on %s for a chat saved without them",
     async (action) => {
       const { w, open, edit, messageId, host } = await source();
       await w.close();
       const saved = JSON.parse(readFileSync(host.file, "utf8"));
       delete saved.chats[0].reviseBefore;
+      if (action === "restore") saved.chats[0].archived = true;
+      if (action === "reinstall")
+        vi.mocked(AcpProcess.discover).mockReturnValueOnce(undefined);
       writeFileSync(host.file, JSON.stringify(saved));
       const restored = open();
       const resumed = agent();
@@ -2859,8 +2976,15 @@ describe("local chat branches and transcript", () => {
       if (action === "present") restored.present();
       else if (action === "prepare")
         await restored.dispatch({ type: "prepare", chatId: edit.chatId });
-      else await send(restored, "another turn");
+      else if (action === "restore" || action === "reinstall") {
+        restored.present();
+        await setImmediate();
+        if (action === "restore")
+          await restored.dispatch({ type: "restore", id: edit.chatId });
+        else await restored.dispatch({ type: "refresh" });
+      } else await send(restored, "another turn");
       await setImmediate();
+      expect(resumed.start).toHaveBeenCalledOnce();
       expect(restored.view().reviseBefore).toEqual([messageId]);
       await restored.dispatch(edit);
       expect(resumed.rewind).toHaveBeenCalledExactlyOnceWith("live-only");
@@ -2871,6 +2995,70 @@ describe("local chat branches and transcript", () => {
       expect(resumed.fork).not.toHaveBeenCalled();
     }
   );
+
+  it("retries discovery after an interrupted replay without accepting partial cursor hints", async () => {
+    const { w, open, host, messageId, chatId } = await source();
+    await w.close();
+    const saved = JSON.parse(readFileSync(host.file, "utf8"));
+    delete saved.chats[0].reviseBefore;
+    writeFileSync(host.file, JSON.stringify(saved));
+    const restored = open();
+    const failed = agent();
+    failed.start.mockImplementationOnce(async () => {
+      failed.emit({ type: "forkPoints", points: [] });
+      failed.emit({ type: "rewindPoints", points: [] });
+      throw new LoginRequired(signIn);
+    });
+    restored.present();
+    await setImmediate();
+    expect(restored.view().error).toBe(signIn);
+    expect(restored.view().reviseBefore).toBeUndefined();
+    expect(restored.view().forkBefore).toEqual([messageId]);
+    await restored.close();
+    const retry = open();
+    const paused = agent();
+    const start = Promise.withResolvers<string>();
+    paused.start.mockReturnValueOnce(start.promise);
+    retry.present();
+    await setImmediate();
+    expect(retry.view().preparing).toBe(true);
+    retry.openHome("grida");
+    start.resolve("session");
+    await setImmediate();
+    const resumed = agent();
+    await retry.handoff({ type: "open", id: chatId });
+    retry.present();
+    await setImmediate();
+    expect(resumed.start).toHaveBeenCalledOnce();
+    expect(resumed.prompt).not.toHaveBeenCalled();
+    expect(retry.view().reviseBefore).toEqual([]);
+    expect(retry.view().forkBefore).toEqual([]);
+  });
+
+  it("keeps a refused replacement out of provider replay after a confirmed cut", async () => {
+    const { w, open, peer, messages, edit } = await source();
+    await draft(w, "a different draft");
+    peer.prompt.mockRejectedValueOnce(new LoginRequired(signIn));
+    await w.dispatch(edit);
+    await setImmediate();
+    expect(w.view().error).toBe(signIn);
+    await w.close();
+    const restored = open();
+    expect(restored.view()).toMatchObject({
+      draft: "a different draft",
+      messages: messages.slice(0, 2),
+      status: "idle",
+      outgoing: [{ status: "failed", text: edit.text }],
+    });
+    const resumed = agent();
+    await restored.dispatch({ type: "prepare", chatId: edit.chatId });
+    await setImmediate();
+    expect(resumed.start.mock.calls[0].slice(1)).toEqual([
+      "session",
+      [{ id: messages[0].id, text: "first" }],
+    ]);
+    expect(resumed.prompt).not.toHaveBeenCalled();
+  });
 
   it("can retry a refused edit, and the original session owns the replacement through a reload", async () => {
     const { w, peer, chatId, messages, edit } = await source();

@@ -6,6 +6,7 @@ import {
   type ToolKind,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { ChildActivity } from "../../../editor/lib/agent-chat/child-activity";
+import { AcpReplyText, applyReplyText } from "./acp-reply-text";
 
 const { limits } = ChildActivity;
 type Routed = { handled: boolean; child?: ChildActivity };
@@ -103,9 +104,11 @@ class Child {
   handbackSource?: Delivery;
   text = "";
   status: ChildActivity["status"] = "uncertain";
+  private idle = false;
+  dormant = false;
   waiting = false;
   truncated = false;
-  private readonly messages = new Map<string, string>();
+  private messages = new AcpReplyText(limits.text, 256);
   readonly tools = new Map<string, ChildActivity.Tool>();
 
   constructor(readonly parent: Child | undefined) {}
@@ -115,8 +118,9 @@ class Child {
   }
 
   beginTurn() {
+    this.dormant = this.idle;
     this.assignment = undefined;
-    this.messages.clear();
+    this.messages = new AcpReplyText(limits.text, 256);
     this.assignmentSource = this.handbackSource = undefined;
     this.text = this.handback = "";
     this.tools.clear();
@@ -156,6 +160,7 @@ class Child {
   }
 
   patch(update: Event<"subagent_update">) {
+    this.dormant = false;
     if (update.title !== undefined)
       this.title = label(update.title, limits.name, update.sessionId);
     if (update.description !== undefined)
@@ -165,6 +170,7 @@ class Child {
         update.sessionId
       );
     if (update.state !== undefined) {
+      this.idle = update.state?.state === "idle";
       this.status = outcome(update.state);
       this.waiting = update.state?.state === "requires_action";
     }
@@ -180,47 +186,23 @@ class Child {
         ? update.content.text
         : ""
       : snapshot(update.content);
-    const prior = this.messages.get(messageId) ?? "";
-    if (!text && (chunk || !prior)) return consumed;
-    const separator = !prior && this.text ? 2 : 0;
-    const room =
-      limits.text - this.text.length - separator + (chunk ? 0 : prior.length);
-    if (text && (room <= 0 || (!prior && this.messages.size >= 256))) {
-      if (this.truncated) return consumed;
+    const event = this.messages.write(messageId, text, chunk);
+    if (!event) {
+      if (!text || this.truncated) return consumed;
       this.truncated = true;
       return this.report();
     }
-    if (text.length > room) this.truncated = true;
-    const next = (chunk ? prior : "") + text.slice(0, room);
-    let start = 0;
-    if (prior && !chunk) {
-      for (const [id, value] of this.messages) {
-        if (id === messageId) break;
-        start += value.length + 2;
-      }
+    // Earlier reports own their tool positions. Copy only when a patch
+    // can move them, never for a normal streamed append.
+    if (event.replace) {
+      for (const [key, tool] of this.tools) this.tools.set(key, { ...tool });
     }
-    if (next) this.messages.set(messageId, next);
-    else this.messages.delete(messageId);
-    const before = this.text.length;
-    this.text = [...this.messages.values()].join("\n\n");
-    // A complete message replaces earlier chunks. Keep later tool positions
-    // attached to the text they followed, including after a message clears.
-    if (prior && !chunk && this.text.length !== before) {
-      const delta = this.text.length - before;
-      const end = start + prior.length;
-      for (const [key, tool] of this.tools) {
-        const offset = tool.textOffset;
-        if (offset === undefined || offset <= Math.min(start, end + delta))
-          continue;
-        this.tools.set(key, {
-          ...tool,
-          textOffset: Math.max(
-            0,
-            offset >= end ? offset + delta : Math.min(offset, end + delta)
-          ),
-        });
-      }
-    }
+    const reply = {
+      text: this.text,
+      tools: event.replace ? [...this.tools.values()] : undefined,
+    };
+    if (!applyReplyText(reply, event, limits.text)) this.truncated = true;
+    this.text = reply.text;
     return this.report();
   }
 
@@ -288,6 +270,24 @@ export class AcpChildActivity {
     if (child) return { id: child.id, name: child.name };
   }
 
+  // Long chats can outlive the display budget. Reuse a slot only after its
+  // agent reported idle in an earlier turn and no child still depends on it.
+  // A retired ID requires a fresh announcement to receive traffic again.
+  private reserveChild() {
+    if (this.sessions.size + this.delegations.size < limits.children)
+      return true;
+    const parents = new Set(
+      Array.from(this.sessions.values(), (child) => child.parent)
+    );
+    for (const [id, child] of this.sessions) {
+      if (child.dormant && !parents.has(child)) {
+        this.sessions.delete(id);
+        return true;
+      }
+    }
+    return false;
+  }
+
   route(
     root: string,
     { sessionId, update }: UpdateSessionNotification
@@ -299,13 +299,13 @@ export class AcpChildActivity {
     const session = this.sessions.get(sessionId);
     if (sessionId !== root && !session) return pass;
     if (SessionUpdate.isCustom(update)) return consumed;
+    if (session) session.dormant = false;
     if (update.sessionUpdate === "subagent_update") {
       const id = update.sessionId;
       if (!identifier(id) || id === root) return consumed;
       let child = this.sessions.get(id);
       if (!child) {
-        if (this.sessions.size + this.delegations.size >= limits.children)
-          return consumed;
+        if (!this.reserveChild()) return consumed;
         child = new Child(session);
         this.sessions.set(id, child);
       }
@@ -368,7 +368,7 @@ export class AcpChildActivity {
     if (!identifier(id)) return;
     const existing = this.delegations.get(id);
     if (existing) return existing;
-    if (this.sessions.size + this.delegations.size >= limits.children) return;
+    if (!this.reserveChild()) return;
     const child = new Child(parent ?? this.delegatedCalls.get(id));
     child.status = "running";
     this.delegations.set(id, child);
@@ -427,6 +427,7 @@ export class AcpChildActivity {
       return consumed;
 
     if (recipient && recipient.parent === sender) {
+      recipient.dormant = false;
       const assignment = label(text, limits.assignment, from, to);
       if (
         assignment === recipient.assignment ||
@@ -438,6 +439,7 @@ export class AcpChildActivity {
       return recipient.report();
     }
     if (sender && sender.parent === recipient && sender.handback !== text) {
+      sender.dormant = false;
       if (!text && sender.handbackSource !== delivery) return consumed;
       sender.handbackSource = delivery;
       const wasVisible = !sender.text.endsWith(sender.handback);

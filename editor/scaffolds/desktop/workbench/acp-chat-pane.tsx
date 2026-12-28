@@ -387,6 +387,7 @@ function Chat({
           )}
           {permission && (
             <AgentPromptCard
+              key={permission.id}
               role="group"
               aria-label="Permission request"
               className="min-w-0 shrink-0 p-3"
@@ -401,9 +402,14 @@ function Chat({
                   <span>· {view.permissions.length} pending</span>
                 )}
               </div>
-              <p className="max-h-32 overflow-y-auto wrap-anywhere whitespace-pre-wrap">
-                {permission.title}
-              </p>
+              <div className="max-h-32 space-y-1 overflow-y-auto wrap-anywhere whitespace-pre-wrap">
+                <p>{permission.title}</p>
+                {permission.description && (
+                  <p className="text-xs text-muted-foreground">
+                    {permission.description}
+                  </p>
+                )}
+              </div>
               <div className="flex flex-wrap justify-end gap-1.5">
                 {permission.options.map((option) => (
                   <Button

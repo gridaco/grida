@@ -287,6 +287,7 @@ it("sends with Enter and accepts only the active agent's permission choices", as
       {
         id: "check",
         title: "Read README?",
+        description: "Check the setup instructions before editing.",
         options: [{ id: "allow", label: "Allow once", kind: "allow_once" }],
       },
     ],
@@ -303,6 +304,8 @@ it("sends with Enter and accepts only the active agent's permission choices", as
   await expect.element(modelPicker).toBeDisabled();
   await expect.element(button("Open chat list")).toBeEnabled();
   await expect.element(page.getByText("Input needed")).toBeVisible();
+  const reason = page.getByText("Check the setup instructions before editing.");
+  await expect.element(reason).toBeVisible();
   expect(container.innerText).not.toContain("Needs approval");
   await expect
     .element(page.getByText("Sending message"))
@@ -322,6 +325,20 @@ it("sends with Enter and accepts only the active agent's permission choices", as
     id: "check",
     option: "allow",
   });
+  update({
+    agent: "claude",
+    status: "running",
+    permissions: [
+      {
+        id: "write",
+        title: "Edit README?",
+        options: [{ id: "allow", label: "Allow once", kind: "allow_once" }],
+      },
+    ],
+  });
+  await expect.element(page.getByText("Edit README?")).toBeVisible();
+  await expect.element(reason).not.toBeInTheDocument();
+  await expect.element(button("Allow once")).not.toHaveFocus();
   expect(container.scrollWidth).toBe(container.clientWidth);
   await button("Stop").click();
   expect(dispatch).toHaveBeenLastCalledWith({

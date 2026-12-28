@@ -243,4 +243,28 @@ describe("display facts for a single live turn", () => {
     }
     expect(JSON.stringify(events)).not.toContain("private");
   });
+  it("keeps an image failure terminal across metadata patches and honors withdrawn paths", () => {
+    const { events, receive } = harness();
+    const update = {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "image",
+    } as const;
+    receive({
+      ...update,
+      title: "Image generation",
+      status: "failed",
+      rawOutput: { savedPath: "/studio/result.png" },
+    });
+    receive({ ...update, _meta: { extra: true } });
+    expect(events.at(-1)).toMatchObject({
+      type: "activity",
+      item: { status: "failed", path: "result.png" },
+    });
+    receive({ ...update, rawOutput: null });
+    expect(events.at(-1)).toMatchObject({
+      type: "activity",
+      item: { status: "failed" },
+    });
+    expect(events.at(-1)).not.toHaveProperty("item.path");
+  });
 });

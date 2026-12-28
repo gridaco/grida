@@ -321,8 +321,10 @@ With **Grida** you can revise the current chat or start a separate one.
   Earlier turns keep their messages and tool activity when you reopen
   the chat. Use the file's editor to undo earlier file changes.
 
-With **Claude or Codex** in the Desktop development preview, wait for the
-reply to finish and the queue to empty.
+With **Claude or Codex** in the Desktop development preview, the chat list
+shows the agent’s title when available. A name you choose yourself takes
+priority. To revise the conversation or make a copy, wait for the reply
+to finish and the queue to empty.
 
 - Hover over a sent text message and choose **Edit and resubmit**. Check
   how many later messages will be replaced. **Cancel** leaves the chat

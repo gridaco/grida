@@ -27,9 +27,10 @@ import type {
   AcpView,
 } from "../acp-contract";
 import {
+  AgentBusy,
   ClientError,
   frameDigest,
-  LoginRequired,
+  PromptRejected,
   RewindUnconfirmed,
   validTool,
   type AcpClientEvent,
@@ -37,6 +38,7 @@ import {
 import { AcpOutgoing } from "../../../editor/lib/agent-chat/acp-outgoing";
 import { AcpFollowUps } from "../../../editor/lib/agent-chat/acp-follow-ups";
 import { AcpTurnSettings } from "./acp-turn-settings";
+import { applyReplyText } from "./acp-reply-text";
 import { AcpQuota } from "./acp-quota";
 import { AcpProcess, type AcpInstall } from "./acp-process";
 import { AcpDesktopTools } from "./acp-desktop-tools";
@@ -61,6 +63,7 @@ type Chat = {
   parentChatId?: string;
   outstanding?: boolean;
   title?: string;
+  agentTitle?: string;
   updatedAtMs?: number;
   archived?: boolean;
   unread?: boolean;
@@ -106,6 +109,7 @@ const editUnconfirmed =
 
 function chatTitle(chat: Chat) {
   if (chat.title) return chat.title;
+  if (chat.agentTitle && chat.messages.length) return chat.agentTitle;
   const first = chat.messages[0];
   const text = (
     first?.text ||
@@ -163,6 +167,8 @@ function validMessage(message: AcpMessage) {
       (message.messageContext !== undefined &&
         typeof message.frameDigest === "string" &&
         /^[0-9a-f]{64}$/.test(message.frameDigest))) &&
+    (message.notInserted === undefined ||
+      (message.role === "user" && message.notInserted === true)) &&
     (message.selectionLabel === undefined ||
       typeof message.selectionLabel === "string") &&
     validTime(message.createdAtMs) &&
@@ -184,27 +190,45 @@ function validMessage(message: AcpMessage) {
     )
   );
 }
-function finishSteer(
-  chat: Chat,
-  outcome: "injected" | "promptRequired" | "uncertain"
-) {
+// The adapter can stream the rest of its reply before acknowledging a
+// correction. Reserve its position at submission, including across a crash.
+function markSteer(chat: Chat, state: "pending" | "injected" | "remove") {
   const queue = chat.queue;
   const row = queue?.items.find((item) => item.id === queue.steeringId);
-  if (!queue || !row) return;
-  if (outcome === "promptRequired") {
-    chat.queue = { ...queue, steeringId: undefined, revision: randomUUID() };
+  const reply = chat.messages.at(-1);
+  if (!row || reply?.role !== "assistant") return;
+  const marker = reply.timeline?.find(({ item }) => item.id === row.id)?.item;
+  if (state === "remove") {
+    if (marker?.kind === "steering")
+      reply.timeline = reply.timeline?.filter(({ item }) => item !== marker);
     return;
   }
-  const reply = chat.messages.at(-1);
-  if (reply?.role === "assistant")
-    TranscriptActivity.apply(reply, {
-      kind: "steering",
-      id: row.id,
-      text: row.text,
-      createdAtMs: Date.now(),
-      ...(outcome === "uncertain" && { uncertain: true }),
-    });
-  chat.queue = AcpFollowUps.take(queue, row.id);
+  TranscriptActivity.apply(reply, {
+    kind: "steering",
+    id: row.id,
+    text: row.text,
+    createdAtMs: marker?.kind === "steering" ? marker.createdAtMs : Date.now(),
+    ...(state === "pending" && { uncertain: true }),
+  });
+}
+function finishSteer(
+  chat: Chat,
+  outcome: "injected" | "promptRequired" | "cancelled" | "uncertain"
+) {
+  const queue = chat.queue;
+  if (!queue?.steeringId) return;
+  if (outcome === "promptRequired" || outcome === "cancelled") {
+    markSteer(chat, "remove");
+    chat.queue = {
+      ...queue,
+      held: queue.held || outcome === "cancelled",
+      steeringId: undefined,
+      revision: randomUUID(),
+    };
+    return;
+  }
+  markSteer(chat, outcome === "uncertain" ? "pending" : "injected");
+  chat.queue = AcpFollowUps.take(queue, queue.steeringId);
   if (outcome === "uncertain" && chat.queue) chat.queue.held = true;
 }
 
@@ -232,6 +256,10 @@ function load(file: string): { chats: Chat[]; grida?: boolean } {
         AcpTurnSettings.valid(c.nextSettings, c.agent) &&
         (c.title === undefined ||
           (typeof c.title === "string" && Array.from(c.title).length <= 256)) &&
+        (c.agentTitle === undefined ||
+          (typeof c.agentTitle === "string" &&
+            c.agentTitle.length <= 256 &&
+            !/[\p{Cc}\p{Bidi_Control}]/u.test(c.agentTitle))) &&
         validTime(c.updatedAtMs) &&
         (c.parentChatId === undefined || typeof c.parentChatId === "string") &&
         (c.canFork === undefined || typeof c.canFork === "boolean") &&
@@ -941,7 +969,11 @@ class ChatSession {
         home.text.trim() ? home.text : undefined,
         { homeChoices: home.choices }
       );
-    } else if (
+    } else this.preparePresentedChat();
+  }
+  private preparePresentedChat() {
+    if (!this.presented) return;
+    if (
       this.chat.peer &&
       this.chat.messages.length > 0 &&
       this.chat.reviseBefore === undefined &&
@@ -973,6 +1005,7 @@ class ChatSession {
       this.generation++;
       this.disconnect();
       this.status = this.chat.outstanding ? "uncertain" : "idle";
+      this.preparing = false;
       this.forking = false;
       this.completedTurn = undefined;
       this.followUpSettings = undefined;
@@ -984,7 +1017,7 @@ class ChatSession {
       this.preview = undefined;
       this.setQuota();
     } else if (this.connection) void this.connection.client.refreshQuota();
-    else void this.previewModels();
+    else this.preparePresentedChat();
   }
   private review(title: string, signal: AbortSignal): Promise<boolean> {
     if (signal.aborted || this.status !== "running" || this.reviews.size >= 8)
@@ -1078,8 +1111,8 @@ class ChatSession {
       this.quotaCheckedAt = Date.now();
       void this.connection.client.refreshQuota();
     }
-    if (changed || retry || (due && !this.connection))
-      void this.previewModels();
+    if (changed && !this.connection) this.preparePresentedChat();
+    else if (retry || (due && !this.connection)) void this.previewModels();
     if (availabilityChanged || changed || this.probe !== pending)
       this.publish();
   }
@@ -1216,6 +1249,9 @@ class ChatSession {
 
   view(): AcpView {
     const { id: chatId, agent, draft, messages, queue } = this.chat;
+    // Pending corrections still belong to the queue until acknowledged.
+    const pending = queue?.steeringId;
+    const reply = messages.at(-1);
     const composer = this.composerSettings();
     const plan =
       composer.plan?.selected === "plan" || composer.mode?.selected === "plan";
@@ -1256,7 +1292,15 @@ class ChatSession {
             ]
           : this.chat.outgoing,
       restoredDraftId: this.restoredDraftId,
-      messages,
+      messages:
+        pending && reply
+          ? messages.with(-1, {
+              ...reply,
+              timeline: reply.timeline?.filter(
+                ({ item }) => item.id !== pending
+              ),
+            })
+          : messages,
       chats: this.control.rows(),
       agents: this.availableAgents,
       status: this.status,
@@ -1377,21 +1421,33 @@ class ChatSession {
         if (this.chat.archived) return;
         this.setQuota(event.quota);
         break;
+      case "title":
+        if (this.chat.agentTitle === (event.title ?? undefined)) return;
+        this.chat.agentTitle = event.title ?? undefined;
+        this.control.draftChanged();
+        return;
+      case "usageCleared":
+        this.usage = undefined;
+        break;
       case "usage":
         this.usage = { used: event.used, size: event.size };
         break;
       case "forkPoints":
-        this.cursors.clear();
+      case "rewindPoints": {
+        // Replayed corrections have IDs but are nested in a reply. Only
+        // complete turns can be cut or copied by the workspace.
+        const turns = new Set(
+          this.chat.messages.filter((m) => m.role === "user").map((m) => m.id)
+        );
+        const fork = event.type === "forkPoints";
+        const points = fork ? this.cursors : this.rewinds;
+        points.clear();
         for (const { before, cursorId } of event.points)
-          this.cursors.set(before, cursorId);
-        this.chat.forkBefore = [...this.cursors.keys()];
+          if (turns.has(before)) points.set(before, cursorId);
+        if (this.sessionId)
+          this.chat[fork ? "forkBefore" : "reviseBefore"] = [...points.keys()];
         break;
-      case "rewindPoints":
-        this.rewinds.clear();
-        for (const { before, cursorId } of event.points)
-          this.rewinds.set(before, cursorId);
-        this.chat.reviseBefore = [...this.rewinds.keys()];
-        break;
+      }
       case "planStarted":
         this.desktop?.restrict("plan");
         return;
@@ -1468,9 +1524,7 @@ class ChatSession {
       case "text": {
         if (!this.chat.outstanding || last?.role !== "assistant") return;
         if (event.type === "text") {
-          const room = 512 * 1024 - last.text.length;
-          last.text += event.text.slice(0, room);
-          if (event.text.length > room)
+          if (!applyReplyText(last, event))
             this.error =
               "The transcript reached its text limit. The reply is truncated.";
         } else {
@@ -1614,7 +1668,9 @@ class ChatSession {
     }
     // Admission precedes all external work. If persistence fails, neither the
     // original draft nor the original position of a queued row may be lost.
+    if (next?.steeringId) markSteer(chat, "pending");
     if (!this.save()) {
+      if (next?.steeringId) markSteer(chat, "remove");
       chat.queue = previous;
       chat.draft = draft;
       this.publish();
@@ -1635,6 +1691,9 @@ class ChatSession {
         if (outcome === "promptRequired")
           this.queueNotice =
             "The turn finished before the correction arrived. Your message was queued.";
+        if (outcome === "cancelled")
+          this.queueNotice =
+            "The correction wasn’t sent. Resume the queue to send it.";
         if (outcome === "uncertain")
           this.queueNotice =
             "Couldn’t confirm delivery. Check the reply before resending.";
@@ -2080,24 +2139,24 @@ class ChatSession {
         throw error;
       }
       this.connection = owner;
-      chat.forkBefore = [];
-      chat.reviseBefore = [];
       const history = chat.messages.flatMap((message) =>
-        message.role === "user"
-          ? [
-              {
-                id: message.id,
-                text: AcpEditorInput.prompt(message),
-                ...(message.frameDigest && {
-                  frameDigest: message.frameDigest,
-                }),
-              },
-            ]
-          : (message.timeline ?? []).flatMap(({ item }) =>
-              item.kind === "steering" && !item.uncertain
-                ? [{ id: item.id, text: item.text }]
-                : []
-            )
+        message.notInserted
+          ? []
+          : message.role === "user"
+            ? [
+                {
+                  id: message.id,
+                  text: AcpEditorInput.prompt(message),
+                  ...(message.frameDigest && {
+                    frameDigest: message.frameDigest,
+                  }),
+                },
+              ]
+            : (message.timeline ?? []).flatMap(({ item }) =>
+                item.kind === "steering" && !item.uncertain
+                  ? [{ id: item.id, text: item.text }]
+                  : []
+              )
       );
       const session = await owner.client.start(
         this.host.root,
@@ -2105,12 +2164,18 @@ class ChatSession {
         history,
         ...(this.desktop.tools.length ? [this.desktop] : [])
       );
+      await this.host.check();
       if (!current() || this.connection !== owner) return;
       this.sessionId = session;
+      // A failed replay must not turn an undiscovered chat into one known
+      // to have no edit points, or replace its last confirmed hints.
+      chat.forkBefore = [...this.cursors.keys()];
+      chat.reviseBefore = [...this.rewinds.keys()];
       if (owner.client.supportsQuota) this.quotaCheckedAt = Date.now();
       this.preview = undefined;
       this.settings.models ??= { selected: "", options: [] };
       chat.canFork = owner.client.canFork;
+      return;
     }
     await this.host.check();
   }
@@ -2526,29 +2591,54 @@ class ChatSession {
       }
     } catch (error) {
       if (!current()) return;
-      this.disconnect();
+      if (!(error instanceof AgentBusy)) this.disconnect();
       this.error =
         error instanceof ClientError
           ? error.message
           : "Could not connect to the agent.";
-      // ACP authentication rejection is a confirmed refusal before execution.
+      // A v2 prompt error means no insertion. A transport failure or evidence
+      // of activity still requires inspection before retrying.
       const reply = chat.messages.at(-1);
       if (
         text !== undefined &&
         chat.outstanding &&
-        error instanceof LoginRequired &&
+        error instanceof PromptRejected &&
         reply?.role === "assistant" &&
         !reply.text &&
         !reply.tools.length
       ) {
         chat.outstanding = false;
-        if (chat.draft || comment || edit) reply.text = this.error;
-        else {
+        if (error.cancelled) {
+          confirmed = "cancelled";
+          this.error = undefined;
+        }
+        if (
+          edit &&
+          this.accepted &&
+          (!chat.queue || chat.messages.length > 2)
+        ) {
+          // The cut is confirmed, but this text never reached the session.
+          // Keeping it in replay history would invalidate every later cursor.
+          chat.messages.splice(-2);
+          chat.outgoing = [
+            ...(chat.outgoing ?? []),
+            { id: this.accepted.turnId, text, status: "failed" },
+          ];
+        } else if (chat.draft || comment || chat.queue) {
+          // Keep local evidence for the original comment or queued input
+          // without including it in future provider replay checks.
+          chat.messages.at(-2)!.notInserted = true;
+          reply.text = error.message;
+        } else {
           this.restoredDraftId = chat.messages.at(-2)?.id;
           chat.messages.splice(-2);
           chat.draft = text;
         }
-        if (!chat.messages.length) chat.peer = undefined;
+        if (
+          !edit &&
+          !chat.messages.some((m) => m.role === "user" && !m.notInserted)
+        )
+          chat.peer = undefined;
       }
     } finally {
       if (this.steering) await this.steering;
