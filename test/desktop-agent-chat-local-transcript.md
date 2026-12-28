@@ -20,6 +20,7 @@ covered_by:
   - editor/scaffolds/desktop/workbench/chat-layout.browser.tsx
   - editor/kits/agent-chat/reply-images.test.tsx
   - desktop/src/main/workspace-media-protocol.test.ts
+  - desktop/src/main/window-context-menu.test.ts
 ---
 
 ## Behavior
@@ -44,8 +45,10 @@ turn's details are collapsed. Reopening never runs the commands a second time.
    other agent. Record unavailable capabilities separately.
 5. In Videos, have each agent include an existing project GIF in its reply
    using a relative Markdown image path. Check the inline image and open
-   it fullscreen. Repeat after reloading, popping out and returning the chat.
-   A path outside the project should remain unavailable.
+   it fullscreen. In both views, right-click the image. Use **Copy Image**
+   and paste into an image editor. Reveal the file and check that the OS
+   selects the original GIF. Repeat after reloading, popping out and returning
+   the chat. A path outside the project should remain unavailable.
 
 ## Notes
 

@@ -85,6 +85,9 @@ vi.mock("electron", () => ({
 vi.mock("./main/ipc-handlers", () => ({
   attachNavigationEvents: vi.fn<() => void>(),
 }));
+vi.mock("./main/services-sidecar-client", () => ({
+  servicesSidecarClient: {},
+}));
 vi.mock("./branding", () => ({
   RUNTIME_APP_ICON: { png: "icon.png", ico: "icon.ico" },
 }));

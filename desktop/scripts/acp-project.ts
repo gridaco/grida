@@ -2,6 +2,7 @@
 import { BrowserWindow, clipboard, dialog } from "electron";
 import path from "node:path";
 import { workspaceWindowPath } from "../src/window";
+import { installWindowContextMenu } from "../src/main/window-context-menu";
 import { BUNDLED_RENDERER_BASE_URL } from "../src/main/bundled-renderer-origin";
 import { AcpWorkspace, type HomeChat } from "../src/main/acp-workspace";
 import { AcpSelectionHost } from "../src/main/acp-selection-host";
@@ -223,6 +224,7 @@ export function createChatSession(scope: Scope, initial: Binding) {
             webviewTag: false,
           },
         });
+        installWindowContextMenu(popup);
         popup.center();
         return { window: popup, url: target };
       },

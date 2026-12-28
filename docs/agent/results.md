@@ -64,6 +64,10 @@ a relative link to a GIF in the project's exports folder can appear as an
 inline animation. Select the image to open it fullscreen. Relative image
 paths also work in a popped-out chat.
 
+Right-click the image inline or fullscreen to **Copy Image**. To locate the
+original file, choose **Reveal in Finder** on macOS or **Show in File Manager**
+on Linux. Only images backed by a project file offer this shortcut.
+
 The preview reads the current file. If you move or delete it, the chat can
 show **Image unavailable**. Restore it at the same path and reopen the chat.
 
