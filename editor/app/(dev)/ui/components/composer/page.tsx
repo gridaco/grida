@@ -5,6 +5,7 @@ import {
   CompactionProgress,
 } from "@/kits/agent-chat/message";
 import { DesktopComposerDemo } from "./desktop-demo";
+import { ChatGptRecoveryDemo } from "./chatgpt-recovery-demo";
 import { ComposerDemoVoice } from "./demo-voice";
 import { DictateDemo } from "./dictate-demo";
 import { ComposerKitDemo } from "./kit-demo";
@@ -59,6 +60,13 @@ function ComposerExamples() {
       </Example>
       <Example id="chat-composer" title="Chat composer">
         <DesktopComposerDemo />
+      </Example>
+      <Example id="chatgpt-recovery" title="ChatGPT reconnection">
+        <p className="text-sm text-muted-foreground">
+          Type a draft, then reconnect here or from the model picker. Sign-in
+          and sending are simulated. Reset signs you out and keeps your draft.
+        </p>
+        <ChatGptRecoveryDemo />
       </Example>
       <Example id="file-mentions" title="File mentions">
         <p className="text-sm text-muted-foreground">

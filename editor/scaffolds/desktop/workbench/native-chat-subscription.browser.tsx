@@ -484,7 +484,7 @@ async function reconnectFromSettings(account: string, offerSol = true) {
     name: "Reconnect ChatGPT",
     exact: true,
   });
-  const progress = page.getByText(/finish signing in in your browser/i);
+  const progress = page.getByText("Continue in your browser");
   const checking = page.getByText(/checking models/i);
   const offer = page.getByRole("option", { name: newlyOffered.model });
 
@@ -789,6 +789,50 @@ it("offers reconnect when the catalog loads before a saved subscription selectio
   expectNoWork(f, editor);
 });
 
+it.for([
+  { surface: "Home", home: true },
+  { surface: "workspace chat", home: false },
+])(
+  "keeps picker recovery available after dismissing the $surface banner and clears success automatically",
+  async ({ home }, { onTestFinished }) => {
+    const f = fixture({ retireAttachment: true });
+    const editor = await mountComposer(f, home);
+    const reconnect = page.getByRole("button", { name: "Reconnect ChatGPT" });
+    await click("Dismiss notification");
+    await expect.element(reconnect).not.toBeInTheDocument();
+    await expect.element(send).toBeDisabled();
+    await openModels();
+    await reconnect.click();
+    f.checking();
+    if (!home) {
+      // Reloading the saved chat can take longer than the confirmation lasts.
+      const load = vi.mocked(f.native.load);
+      const original = load.getMockImplementation()!;
+      const now = Date.now;
+      load.mockImplementationOnce(async (id) => {
+        const clock = vi
+          .spyOn(Date, "now")
+          .mockImplementation(() => now() + 5000);
+        onTestFinished(() => {
+          clock.mockRestore();
+        });
+        return original(id);
+      });
+    }
+    f.complete(originalAccount);
+    await expect.element(success).toBeVisible();
+    expect(success.elements()).toHaveLength(1);
+    await expect.element(success, { timeout: 5000 }).not.toBeInTheDocument();
+    await expect.element(send).toBeEnabled();
+    expectNoWork(f, editor);
+
+    await userEvent.keyboard("{Escape}");
+    await f.subscription.sign_out();
+    await expect.element(reconnect).toBeVisible();
+    await expect.element(send).toBeDisabled();
+  }
+);
+
 it.each([
   { name: "a current bridge", legacy: false },
   { name: "an older bridge", legacy: true },
@@ -803,7 +847,7 @@ it.each([
   });
   await reconnect.last().click();
   await expect
-    .element(page.getByText(/finish signing in in your browser/i).first())
+    .element(page.getByText("Continue in your browser").first())
     .toBeVisible();
   const cancel = page.getByRole("button", { name: "Cancel", exact: true });
   await cancel.last().click();
@@ -832,7 +876,7 @@ it("keeps an older Home model choice and draft on a different sign-in", async ()
   });
   await reconnect.last().click();
   await expect
-    .element(page.getByText(/finish signing in in your browser/i).first())
+    .element(page.getByText("Continue in your browser").first())
     .toBeVisible();
   f.checking();
   await expect
@@ -1265,7 +1309,7 @@ it("keeps Grida's subscription warning out of local Home composers", async () =>
     name: "Reconnect ChatGPT",
     exact: true,
   });
-  const warning = page.getByText(/Your ChatGPT subscription/);
+  const warning = page.getByText("ChatGPT signed out", { exact: true });
   await f.subscription.sign_out();
   await expect.element(reconnect).toBeVisible();
   await expect.element(warning).toBeVisible();

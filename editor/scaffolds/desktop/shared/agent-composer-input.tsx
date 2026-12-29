@@ -202,6 +202,8 @@ export type AgentComposerInputProps = {
    * Hosts that give an empty submission its own action should describe it here.
    */
   emptySubmitLabel?: string;
+  /** Keep notices in the frame, outside the draft and the attachment strip. */
+  banner?: { placement: "above" | "below"; content: ReactNode };
   /** Attachments the host stages itself, shown above the editor. */
   attachments?: ReactNode;
   /** A live editor selection eligible to go with the next message. */
@@ -285,6 +287,7 @@ function AgentComposerInner({
   onAttachmentTransfer,
   allowEmptySubmit = false,
   emptySubmitLabel,
+  banner,
   attachments,
   selectionLabel,
   onClearSelection,
@@ -709,6 +712,7 @@ function AgentComposerInner({
       <ComposerTriggerMenu
         renderFileIcon={(path) => <WorkspaceFileIcon relPath={path} />}
       />
+      {banner?.placement === "above" && banner.content}
       {(attachments || selectionLabel) && (
         <ComposerAttachmentStrip>
           {attachments}
@@ -888,6 +892,7 @@ function AgentComposerInner({
           </span>
         </div>
       </div>
+      {banner?.placement === "below" && banner.content}
     </ComposerMenuAnchor>
   );
 }

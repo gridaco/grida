@@ -737,7 +737,7 @@ export function NativeModelPicker({
   subscription?: {
     notice?: ChatGptSubscriptionRecovery.Notice;
     progress?: ChatGptSubscriptionRecovery.Progress;
-    reconnected?: boolean;
+    reconnectedAt?: number;
     onReconnect?: () => void;
     onCancel?: () => void;
   };

@@ -51,44 +51,42 @@ export function AgentComposer({
   };
   const subscriptionFeedback = subscription || model.subscription;
 
-  const notice = (subscriptionFeedback?.notice ||
-    subscriptionFeedback?.reconnected) && (
-    <div className="px-1 pb-1">
-      <ChatGptRecoveryNotice
-        {...subscriptionFeedback}
-        disabled={model.busy}
-        onRetry={model.onRefresh}
-      />
-    </div>
-  );
   return (
-    <>
-      {noticePlacement === "above" && notice}
-      <AgentComposerLayout
-        {...input}
-        commandActions={commands.map((command) => ({
-          ...command,
-          title: command.id,
-          description: COMMAND_DESCRIPTIONS[command.id],
-          standalone: true,
-        }))}
-        onCommandSelect={(selected) => {
-          const command = commands.find(
-            (candidate) => candidate.id === selected.id
-          );
-          if (!command || !IMMEDIATE_COMMANDS.has(command.id)) return false;
-          void Promise.resolve(command.run()).catch(() => {});
-          return true;
-        }}
-        actions={actions}
-        access={access}
-        intents={intents}
-        modelPicker={
-          <NativeModelPicker {...model} subscription={subscriptionFeedback} />
-        }
-      />
-      {noticePlacement === "below" && notice}
-    </>
+    <AgentComposerLayout
+      {...input}
+      banner={{
+        placement: noticePlacement,
+        content: (
+          <ChatGptRecoveryNotice
+            key={input.submissionScope}
+            {...subscriptionFeedback}
+            placement={noticePlacement}
+            disabled={model.busy}
+            onRetry={model.onRefresh}
+          />
+        ),
+      }}
+      commandActions={commands.map((command) => ({
+        ...command,
+        title: command.id,
+        description: COMMAND_DESCRIPTIONS[command.id],
+        standalone: true,
+      }))}
+      onCommandSelect={(selected) => {
+        const command = commands.find(
+          (candidate) => candidate.id === selected.id
+        );
+        if (!command || !IMMEDIATE_COMMANDS.has(command.id)) return false;
+        void Promise.resolve(command.run()).catch(() => {});
+        return true;
+      }}
+      actions={actions}
+      access={access}
+      intents={intents}
+      modelPicker={
+        <NativeModelPicker {...model} subscription={subscriptionFeedback} />
+      }
+    />
   );
 }
 
@@ -293,6 +291,7 @@ export namespace AgentComposer {
   }>;
   export type Props = Omit<
     AgentComposerInputProps,
+    | "banner"
     | "toolbarStart"
     | "toolbarEnd"
     | "commandActions"

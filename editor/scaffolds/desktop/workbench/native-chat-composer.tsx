@@ -669,8 +669,9 @@ export function NativeChatComposerPane({
             subscription: {
               notice: controller.subscriptionRecovery,
               progress: state.subscriptionProgress,
-              reconnected:
-                state.subscriptionReconnected && !state.connectionRecovery,
+              reconnectedAt: state.connectionRecovery
+                ? undefined
+                : state.subscriptionReconnectedAt,
             },
           }),
           profiles: state.profiles,

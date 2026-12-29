@@ -10,6 +10,12 @@ the document captured at Send to the caller so a late acknowledgment can
 retire that draft while a newer one stays editable. The binding, submission,
 and attachment recovery tests run headlessly.
 
+`ComposerBanner` shows a status and optional action above or below the draft.
+Give each event a stable React key. Set `dismissible` for a close button and
+`expiresAt` for automatic dismissal at a Unix timestamp in milliseconds.
+Closing the banner only hides the row. The host owns the underlying condition
+and decides whether the draft can be sent.
+
 Hosts that retain the authored prompt as Markdown can bind `ComposerContent`
 through `prompt` and `onPromptChange`. Restoring a draft preserves inline file
 references and does not report a new edit. Only the host clears a submitted

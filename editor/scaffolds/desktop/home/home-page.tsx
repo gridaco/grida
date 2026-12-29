@@ -618,7 +618,7 @@ function WelcomeSurface({
     error: profileReadError,
     subscriptionProgress,
     subscriptionRecovery,
-    subscriptionReconnected,
+    subscriptionReconnectedAt,
   } = useSyncExternalStore(
     modelSelection.subscribe,
     modelSelection.read,
@@ -1261,7 +1261,7 @@ function WelcomeSurface({
                         subscription: {
                           notice: subscriptionRecovery,
                           progress: subscriptionProgress,
-                          reconnected: subscriptionReconnected,
+                          reconnectedAt: subscriptionReconnectedAt,
                         },
                         loading: awaitingProfiles,
                         initialError: awaitingProfiles
