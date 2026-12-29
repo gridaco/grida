@@ -21,21 +21,11 @@ import {
 } from "@app/ui/components/drawer";
 import { sitemap } from "./data/sitemap";
 import { cn } from "@app/ui/lib/utils";
-import {
-  ResourceTypeIcon,
-  ResourceTypeIconName,
-} from "@/components/resource-type-icon";
-import Link from "next/link";
+import { ResourceTypeIcon } from "@/components/resource-type-icon";
+import Link from "./site-link";
 import HeaderCTA from "./header-cta";
 
-type Item = {
-  icon?: ResourceTypeIconName;
-  title: string;
-  href: string;
-  description?: string;
-};
-
-const features: Item[] = [
+const features: sitemap.Item[] = [
   sitemap.items.canvas,
   sitemap.items.fx,
   sitemap.items.ai_gateway,
@@ -46,7 +36,7 @@ const features: Item[] = [
   // sitemap.items.west,
 ];
 
-const resources: Item[] = [
+const resources: sitemap.Item[] = [
   sitemap.items.library,
   sitemap.items.examples,
   sitemap.items.fonts,
@@ -202,11 +192,9 @@ export default function Header({ className }: { className?: string }) {
                     <span className="font-normal">Features</span>
                   </span>
                   <div className="grid gap-2">
-                    {features.map((component, i) => (
-                      <Link key={i} href={component.href}>
-                        <span className="text-muted-foreground">
-                          {component.title}
-                        </span>
+                    {features.map(({ href, title }) => (
+                      <Link key={href} href={href}>
+                        <span className="text-muted-foreground">{title}</span>
                       </Link>
                     ))}
                   </div>
@@ -216,16 +204,11 @@ export default function Header({ className }: { className?: string }) {
                     <span className="font-normal">Resources</span>
                   </span>
                   <div className="grid gap-2">
-                    {resources.map(({ href, title }) => {
-                      // Examples runs in a separate Next.js app.
-                      const ResourceLink =
-                        href === sitemap.links.examples ? "a" : Link;
-                      return (
-                        <ResourceLink key={href} href={href}>
-                          <span className="text-muted-foreground">{title}</span>
-                        </ResourceLink>
-                      );
-                    })}
+                    {resources.map(({ href, title }) => (
+                      <Link key={href} href={href}>
+                        <span className="text-muted-foreground">{title}</span>
+                      </Link>
+                    ))}
                   </div>
                 </section>
               </div>
@@ -255,14 +238,14 @@ export default function Header({ className }: { className?: string }) {
 
 const ListItem = React.forwardRef<
   React.ElementRef<"a">,
-  React.ComponentPropsWithoutRef<"a"> & {
+  React.ComponentPropsWithoutRef<typeof Link> & {
     icon?: React.ReactNode;
   }
 >(({ className, icon, title, children, ...props }, ref) => {
   return (
     <li>
       <NavigationMenuLink asChild>
-        <a
+        <Link
           ref={ref}
           className={cn(
             "block select-none font-normal space-y-1 rounded-md p-3 leading-none no-underline outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground",
@@ -277,7 +260,7 @@ const ListItem = React.forwardRef<
           <p className="line-clamp-2 leading-snug text-muted-foreground text-xs">
             {children}
           </p>
-        </a>
+        </Link>
       </NavigationMenuLink>
     </li>
   );
