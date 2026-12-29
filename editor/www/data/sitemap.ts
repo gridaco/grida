@@ -14,6 +14,7 @@ export namespace sitemap {
     sdk: "/sdk",
     tools: "/tools",
     library: "/library",
+    examples: "/examples",
     brand: "/brand",
     releases_latest: "https://github.com/gridaco/grida/releases/latest",
     issues_new: "https://github.com/gridaco/grida/issues/new/choose",
@@ -145,6 +146,11 @@ export namespace sitemap {
       title: "Library",
       href: links.library,
       description: "Free hand picked design resources",
+    } satisfies Item,
+    examples: {
+      title: "Examples",
+      href: links.examples,
+      description: "Explore and download editable projects",
     } satisfies Item,
     fonts: {
       title: "Fonts",

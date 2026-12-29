@@ -101,6 +101,12 @@ export default function Footer({ className }: { className?: string }) {
                 >
                   Library
                 </Link>
+                <a
+                  href={sitemap.items.examples.href}
+                  className="text-xs md:text-sm text-muted-foreground"
+                >
+                  {sitemap.items.examples.title}
+                </a>
                 <Link
                   href={sitemap.links.tools}
                   className="text-xs md:text-sm text-muted-foreground"

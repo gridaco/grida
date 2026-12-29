@@ -48,6 +48,7 @@ const features: Item[] = [
 
 const resources: Item[] = [
   sitemap.items.library,
+  sitemap.items.examples,
   sitemap.items.fonts,
   sitemap.items.icons,
   sitemap.items.tools,
@@ -104,7 +105,7 @@ export default function Header({ className }: { className?: string }) {
                   Resources
                 </NavigationMenuTrigger>
                 <NavigationMenuContent>
-                  <ul className="flex flex-col w-[320px] p-3">
+                  <ul className="flex max-h-[calc(100dvh-7rem)] w-[320px] flex-col overflow-y-auto overscroll-contain p-3">
                     {resources.map((component) => (
                       <ListItem
                         key={component.title}
@@ -215,13 +216,16 @@ export default function Header({ className }: { className?: string }) {
                     <span className="font-normal">Resources</span>
                   </span>
                   <div className="grid gap-2">
-                    {resources.map((component, i) => (
-                      <Link key={i} href={component.href}>
-                        <span className="text-muted-foreground">
-                          {component.title}
-                        </span>
-                      </Link>
-                    ))}
+                    {resources.map(({ href, title }) => {
+                      // Examples runs in a separate Next.js app.
+                      const ResourceLink =
+                        href === sitemap.links.examples ? "a" : Link;
+                      return (
+                        <ResourceLink key={href} href={href}>
+                          <span className="text-muted-foreground">{title}</span>
+                        </ResourceLink>
+                      );
+                    })}
                   </div>
                 </section>
               </div>
