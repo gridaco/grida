@@ -6,13 +6,13 @@ format: md
 
 # Desktop video development
 
-Nothing powers film editing and playback in Grida Desktop. Desktop pins `@nothing-sdk/editor@0.9.10` and uses the platform runtime selected by `libnothing@0.9.10`. Videos is available on Apple Silicon macOS, Linux x64 with glibc 2.35 or newer and a Vulkan driver, and Windows x64 with Direct3D 12 and the [x64 Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Native Desktop Chat is currently unavailable on Windows.
+Nothing powers film editing and playback in Grida Desktop. Desktop pins `@nothing-sdk/editor@0.9.11` and uses the platform runtime selected by `libnothing@0.9.11`. Videos is available on Apple Silicon macOS, Linux x64 with glibc 2.35 or newer and a Vulkan driver, and Windows x64 with Direct3D 12 and the [x64 Microsoft Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Native Desktop Chat is currently unavailable on Windows.
 
 Install Desktop dependencies with `pnpm --dir desktop install` and [set up local Grida sign-in](https://github.com/gridaco/grida/blob/main/CONTRIBUTING.md#authenticated-local-development). Run `just desktop` and open **Videos** on Desktop Home. Use `just desktop hot` to reload the renderer on save.
 
 ## Use a local Nothing checkout
 
-For a matching source build, use a separate [Nothing v0.9.10 checkout](https://github.com/gridaco/nothing/releases/tag/v0.9.10) next to Grida. The examples assume the checkout is named `nothing`. Install the [native build prerequisites](https://github.com/gridaco/nothing/blob/main/runtime/RELEASING.md#build-a-candidate), then run these commands from the Grida root on macOS or Linux.
+For a matching source build, use a separate [Nothing v0.9.11 checkout](https://github.com/gridaco/nothing/releases/tag/v0.9.11) next to Grida. The examples assume the checkout is named `nothing`. Install the [native build prerequisites](https://github.com/gridaco/nothing/blob/main/runtime/RELEASING.md#build-a-candidate), then run these commands from the Grida root on macOS or Linux.
 
 ```sh
 nothing_workspace="$(cd ../nothing/runtime && pwd -P)" &&
