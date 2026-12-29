@@ -23,6 +23,26 @@ const withMDX = createMDX({
   // Add markdown plugins here, as desired
 });
 
+// These static Next.js exports use the same base path here and upstream.
+function staticExportRewrites(basePath: string, origin: string) {
+  const destination = `${origin}${basePath}`;
+  return [
+    // Vercel appends a server output suffix to requests with an `rsc` header.
+    // Strip it so the static site receives the original navigation file path.
+    {
+      source: `${basePath}/:path(.*)\\.segments/:segment(.*)\\.segment\\.rsc`,
+      destination: `${destination}/:path`,
+    },
+    {
+      source: `${basePath}/:path(.*)\\.rsc`,
+      destination: `${destination}/:path`,
+    },
+    // An empty wildcard would add a trailing slash to the upstream root.
+    { source: basePath, destination },
+    { source: `${basePath}/:path*`, destination: `${destination}/:path*` },
+  ];
+}
+
 const nextConfig: NextConfig = {
   // GRIDA-SEC-012 — API errors must reach the machine boundary without a
   // framework redirect. The explicit web-only rule below retains web behavior.
@@ -216,29 +236,9 @@ const nextConfig: NextConfig = {
         source: "/bundle/:path*",
         destination: `https://the-bundle-web.vercel.app/bundle/:path*`,
       },
-      // Grida FX — source: https://github.com/gridaco/fx (www/), a static
-      // export built with basePath "/fx" and no trailing slashes.
-      //
-      // For requests with an `rsc` header, Vercel appends the name of a Next.js
-      // server output (`.rsc`, or `.segments/<segment>.segment.rsc`) to the path
-      // and passes it on to external rewrites. A static export has only the file
-      // that was asked for, so take the suffix off first.
-      {
-        source: "/fx/:path(.*)\\.segments/:segment(.*)\\.segment\\.rsc",
-        destination: `https://grida-fx.vercel.app/fx/:path`,
-      },
-      {
-        source: "/fx/:path(.*)\\.rsc",
-        destination: `https://grida-fx.vercel.app/fx/:path`,
-      },
-      {
-        source: "/fx",
-        destination: `https://grida-fx.vercel.app/fx`,
-      },
-      {
-        source: "/fx/:path*",
-        destination: `https://grida-fx.vercel.app/fx/:path*`,
-      },
+      ...staticExportRewrites("/fx", "https://grida-fx.vercel.app"),
+      // Array rewrites run after the local files in public/examples/canvas.
+      ...staticExportRewrites("/examples", "https://grida-examples.vercel.app"),
     ];
   },
   headers: async () => {
@@ -276,9 +276,9 @@ const nextConfig: NextConfig = {
         ],
       },
 
-      // static files (under //public)
+      // Canvas downloads served from public/examples/canvas.
       {
-        source: "/examples/:path*",
+        source: "/examples/canvas/:name.grida1",
         headers: [
           {
             key: "Access-Control-Allow-Origin",
