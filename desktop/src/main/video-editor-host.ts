@@ -238,6 +238,7 @@ export class VideoEditorHost {
           project: grant.target.path,
           rendererURL: url,
           editor: true,
+          shaders: { allowed: true, ask: async () => true },
           chooseExportPath,
           async chooseExportDestination(filename: string) {
             const selectedPath = await chooseExportPath(filename);
