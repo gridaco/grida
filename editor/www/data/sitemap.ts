@@ -1,7 +1,26 @@
 import type { ResourceTypeIconName } from "@/components/resource-type-icon";
 
 export namespace sitemap {
+  // These apps own their entire path prefix on grida.co (see next.config.ts).
+  const mountedSites = {
+    blog: "/blog",
+    docs: "/docs",
+    examples: "/examples",
+    fx: "/fx",
+    thebundle: "/bundle",
+  };
+
+  // Only these exact paths redirect to another site.
+  const outboundRedirects = {
+    slack: "/join-slack",
+    privacy: "/privacy",
+    toc: "/terms",
+    cookies: "/cookies-policy",
+  };
+
   export const links = {
+    ...mountedSites,
+    ...outboundRedirects,
     x: "https://x.com/grida_co",
     github: "https://github.com/gridaco",
     github_grida: "https://github.com/gridaco/grida",
@@ -14,23 +33,17 @@ export namespace sitemap {
     sdk: "/sdk",
     tools: "/tools",
     library: "/library",
-    examples: "/examples",
     brand: "/brand",
     releases_latest: "https://github.com/gridaco/grida/releases/latest",
     issues_new: "https://github.com/gridaco/grida/issues/new/choose",
     pricing: "/pricing",
-    slack: "/join-slack",
-    docs: "/docs",
     // TODO:
     docs_canvas_sdk: "/docs/canvas/sdk",
     contact: "/contact",
     database: "/database",
-    privacy: "/privacy",
-    toc: "/terms",
     forms: "/forms",
     forms_ai: "/forms/ai",
     canvas: "/canvas",
-    fx: "/fx",
     slides: "/canvas/slides",
     svg: "/svg",
     svg_editor: "/svg/examples/default",
@@ -43,10 +56,8 @@ export namespace sitemap {
       "https://github.com/gridaco/nothing/blob/main/docs/wg/format/canvas.md",
     schema_dotcanvas_v1: "https://grida.co/schema/dotcanvas/v1.json",
     west: "/west",
-    cookies: "/cookies-policy",
     signin: "/sign-in",
     cta: "/dashboard/new?plan=free",
-    thebundle: "/bundle",
     playground: "/playground",
     playground_forms: "/playground/forms",
     figma_assistant: "/figma/assistant",
@@ -55,13 +66,25 @@ export namespace sitemap {
     book30: "https://cal.com/universe-from-grida/30min",
     studio: "https://grida.studio",
     corssh: "https://cors.sh",
-    blog: "/blog",
     fonts: "https://fonts.grida.co",
     icons: "https://icons.grida.co",
     changelog: "https://x.com/univ___erse",
   };
 
-  type Item = {
+  const roots = Object.values(mountedSites);
+  const redirects = new Set(Object.values(outboundRedirects));
+
+  /** Only root-relative pages owned by this app use the Next.js router. */
+  export function usesAppRouter(href: string): boolean {
+    if (!href.startsWith("/") || href.startsWith("//")) return false;
+    const path = href.split(/[?#]/, 1)[0].replace(/\/+$/, "");
+    return (
+      !redirects.has(path) &&
+      !roots.some((root) => path === root || path.startsWith(root + "/"))
+    );
+  }
+
+  export type Item = {
     icon?: ResourceTypeIconName;
     title: string;
     href: string;

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { NextConfig } from "next";
 import { createRequire } from "node:module";
+import { sitemap } from "./www/data/sitemap";
 
 // Exercise Vercel's compiled routes: an empty wildcard retains its preceding slash.
 const { convertHeaders, convertRewrites } = createRequire(import.meta.url)(
@@ -33,6 +34,25 @@ function upstream(path: string) {
   expect(route).toBeDefined();
   return path.replace(new RegExp(route.src), route.dest);
 }
+
+it("keeps links to other deployments out of the website's app router", async () => {
+  const external = routes
+    .filter(({ dest }) => /^https?:\/\//.test(dest))
+    .map(({ src }) => new RegExp(src));
+  const redirects = await config.redirects!();
+  const localLinks = Object.values(sitemap.links).filter(sitemap.usesAppRouter);
+  const conflicts = localLinks.filter((href) => {
+    const [path] = href.split(/[?#]/);
+    // Include exact aliases such as /terms → /docs/support/terms-and-conditions.
+    const alias = redirects.find(({ source }) => source === path);
+    const destination = alias?.destination ?? path;
+    return (
+      !/^\/(?!\/)/.test(destination) ||
+      external.some((route) => route.test(destination))
+    );
+  });
+  expect(conflicts).toEqual([]);
+});
 
 describe("Standalone blog routing", () => {
   it.each([
