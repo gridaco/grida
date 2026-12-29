@@ -45,9 +45,17 @@ type CommentTarget =
 
 export type VideoCommentSurface = "preview" | "timeline" | "media";
 
+/** A half-open interval on the project frame clock, including in nested timelines. */
+export type TimelineCommentRange = {
+  startFrame: number;
+  endFrameExclusive: number;
+};
+
 export type CommentAnchor =
   | {
       at: CommentPoint;
+      timelineRange?: TimelineCommentRange;
+      backward?: boolean;
       pictureSize?: never;
       point?: never;
       region?: never;
@@ -55,6 +63,8 @@ export type CommentAnchor =
     }
   | {
       at: CommentPoint;
+      timelineRange?: never;
+      backward?: never;
       pictureSize: CommentPoint;
       point: CommentPoint;
       region?: never;
@@ -62,6 +72,8 @@ export type CommentAnchor =
     }
   | {
       at: CommentPoint;
+      timelineRange?: never;
+      backward?: never;
       pictureSize: CommentPoint;
       point: CommentPoint;
       region: CommentRegion;
@@ -81,6 +93,7 @@ type CommentDetail = {
   region?: CommentRegion;
   point?: CommentPoint;
   timelineFrame?: number;
+  timelineRange?: TimelineCommentRange;
 };
 
 type CommentContext = CommentDetail & {
@@ -106,6 +119,10 @@ type TimelineCommentTarget =
       frame?: undefined;
     };
 
+function isTimelinePosition(hit: TimelineCommentTarget["hit"]) {
+  return hit?.kind === "clip" || hit?.kind === "edge" || hit?.kind === "time";
+}
+
 export function timelineCommentAt(
   inspect: Pick<EditorViewInspection, "timelineAt" | "document">,
   start: CommentPoint,
@@ -124,8 +141,7 @@ export function timelineCommentAt(
   const at = inspect.timelineAt(start);
   if (at) {
     const { hit } = at;
-    if (hit.kind === "clip" || hit.kind === "edge" || hit.kind === "time")
-      return at;
+    if (isTimelinePosition(hit)) return at;
     if (
       sidebar &&
       hit.kind === "row" &&
@@ -243,8 +259,11 @@ function commentLabel({
   region,
   point,
   timelineFrame,
+  timelineRange,
   projectFrame,
 }: CommentContext) {
+  if (timelineRange)
+    return `Timeline · Frames ${timelineRange.startFrame}–${timelineRange.endFrameExclusive - 1}`;
   const [target] = targets;
   const targetName = target?.name?.trim().slice(0, 160);
   if (surface === "media") {
@@ -285,6 +304,7 @@ export async function captureVideoComment({
   background,
   timelineSidebar = false,
   timelineTarget,
+  timelineRange,
 }: {
   inspect: EditorViewInspection;
   timeline: Pick<TimelineController, "describeTarget">;
@@ -300,6 +320,7 @@ export async function captureVideoComment({
   background?: string;
   timelineSidebar?: boolean;
   timelineTarget?: TimelineCommentTarget;
+  timelineRange?: TimelineCommentRange;
 }): Promise<CapturedVideoComment | undefined> {
   let snapshot: EditorViewSnapshot | undefined;
   let detail: CommentDetail | undefined;
@@ -358,7 +379,16 @@ export async function captureVideoComment({
     if (!at) return;
     snapshot = at.document;
     const hit = at.hit;
-    if (!hit) {
+    if (timelineRange) {
+      if (timelineSidebar || !isTimelinePosition(hit)) return;
+      // A range can cross clips and tracks, even when it starts on a selection.
+      detail = { timelineRange };
+      anchor = {
+        at: end ?? start,
+        timelineRange,
+        backward: end ? end[0] < start[0] : false,
+      };
+    } else if (!hit) {
       const file = scopeFile(inspection, snapshot.scope, projectEntry);
       targets = [
         { kind: "timeline", name: file?.split("/").at(-1) || "Timeline", file },

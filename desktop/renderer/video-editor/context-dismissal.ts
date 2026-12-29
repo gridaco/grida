@@ -74,12 +74,22 @@ export class VideoContextDismissal {
     event: MouseEvent,
     input: VideoContextRetarget["input"]
   ): boolean {
-    const at: Point = [event.clientX, event.clientY];
+    const intent = this.prepareRetarget([event.clientX, event.clientY], input);
+    if (!intent) return false;
+    for (const handler of this.handlers) if (handler(intent)) return true;
+    return false;
+  }
+
+  /** A drag can address the underlying surface before the backdrop's click. */
+  prepareRetarget(
+    at: Point,
+    input: VideoContextRetarget["input"]
+  ): VideoContextRetarget | undefined {
     const target = this.hitTest(at);
     const from = this.active();
     const id = ++this.retargetId;
-    if (!target || !from) return false;
-    const intent: VideoContextRetarget = {
+    if (!target || !from) return;
+    return {
       target,
       at,
       input,
@@ -93,8 +103,6 @@ export class VideoContextDismissal {
         return true;
       },
     };
-    for (const handler of this.handlers) if (handler(intent)) return true;
-    return false;
   }
 
   owns(target: EventTarget | null): boolean {

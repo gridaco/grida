@@ -11,6 +11,8 @@ updated: 2026-12-29
 automatable: true
 covered_by:
   - desktop/renderer/video-editor/comments.test.ts
+  - desktop/renderer/video-editor/comment-capture.test.ts
+  - desktop/renderer/video-editor/comment-overlay.test.ts
   - desktop/renderer/video-workspace-controller.test.ts
   - desktop/renderer/video-comment-submission.test.ts
   - desktop/renderer/video-comment-window.test.ts
@@ -21,8 +23,8 @@ covered_by:
 
 ## Behavior
 
-A video comment identifies the frame or clip that was visible when the
-user wrote it. It belongs to the selected chat, even when that chat is in
+A video comment identifies the frame, time range or clip the user chose.
+It belongs to the selected chat, even when that chat is in
 another window. An edit saved to the targeted scene appears in the open
 viewer without a reload. A follow-up sent while the agent works keeps its
 own target. The composer draft and other clips stay intact.
@@ -47,6 +49,14 @@ own target. The composer draft and other clips stay intact.
    refresh. Compare the files to check the other scene and timeline are unchanged.
 5. While chat is detached, send a new frame comment without text during a
    running turn. Confirm its target appears once in that chat.
-6. Return chat to the project. Confirm the targets and the unsent draft
+6. Press **C** and drag across the cut between clips. Check that the blue
+   band spans all tracks and the chip shows the first and last frames.
+   Pan and zoom over the ruler with the draft open. Check that the band
+   stays on those frames. Type a note, start a second drag and press **Esc**
+   before releasing. Confirm the original range, note and text focus remain.
+   Drag backwards on the ruler and confirm the note survives. Send and verify the final range
+   appears once in the detached chat. Check that the highlight clears and
+   the playhead, markers and clips stayed in place.
+7. Return chat to the project. Confirm the targets and the unsent draft
    survive the move. Reopen the folder and check again.
-7. Repeat with the other local agent on a fresh copy of the project.
+8. Repeat with the other local agent on a fresh copy of the project.

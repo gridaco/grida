@@ -73,6 +73,12 @@ export function VideoEditorSurface({
         data-role="comment-overlay"
         popover="manual"
       >
+        <canvas
+          className="absolute"
+          data-role="comment-time-range"
+          aria-hidden="true"
+          hidden
+        />
         <div
           className="comment-region"
           data-role="comment-region"

@@ -2,7 +2,7 @@
 title: Send video comments to Chat
 sidebar_label: Comments
 sidebar_position: 1
-description: Point to a frame, clip, track, or media item in Grida Videos and send that context to the agent with an optional note.
+description: Comment on a frame, time range, clip, track, or media item in Grida Videos and send that context to the agent with an optional note.
 keywords: [Grida video comments, frame feedback, video editing agent]
 tags: [user-facing, desktop]
 format: md
@@ -26,6 +26,16 @@ To move an open draft, right-click the new target or click it with **Comment**
 active. Grida carries your note to the new target. When you're not recording,
 press **Esc** to cancel a draft or **V** to return to **Select**.
 
+## Comment on a time range
+
+Press **C**, then drag left or right on the ruler or across clips. The blue
+highlight spans all tracks. Release to open the comment box. The chip shows
+the first and last project frames included, for example **Timeline · Frames 48–119**.
+
+Drag again to change the range and keep your note. Press **Esc** during
+that drag to keep the original range. Sending or cancelling the comment
+clears the highlight. Clips, markers and the playhead stay in place.
+
 ## Dictate a note
 
 After you [set up Voice](../../agent/desktop-settings.md#voice-dictation),
@@ -45,6 +55,7 @@ the draft stays open for review.
 | A point or region in the preview    | The displayed frame and the point or region. The comment can include a still.                                                |
 | The margin around the preview       | The whole displayed frame.                                                                                                   |
 | A clip or time on the timeline      | The time you pointed to, plus the clip when you point at one.                                                                |
+| A time range on the timeline        | The highlighted interval in project frames, across all tracks.                                                               |
 | A track header                      | That track.                                                                                                                  |
 | Empty space below the track headers | The timeline file.                                                                                                           |
 | A Media item                        | The item and its source frame when you skim it. If the item belongs to a selection, the comment can refer to that selection. |
@@ -56,7 +67,7 @@ Comments go to the current project chat, including when that chat is
 [open in its own window](../../agent/history.md#open-a-chat-in-its-own-window).
 You can send another comment while the agent works. By default, the comment
 [waits above the chat composer](../../agent/controls.md#queue-work-for-later)
-with its original target. Moving the playhead won’t change the frame you sent.
+with its original target. Moving the playhead won’t change the frame or range you sent.
 Any draft in the chat composer stays in place.
 
 In Claude and Codex chats, choosing **Steer** under **Settings →

@@ -1,3 +1,7 @@
+import {
+  TimelineController,
+  type Inspection,
+} from "@nothing-sdk/editor/timeline";
 import { afterEach, expect, test, vi } from "vitest";
 import { VideoCommentSubmission } from "../video-comment-submission";
 import { mountCommentOverlay } from "./comment-overlay";
@@ -21,18 +25,26 @@ class ElementFixture extends EventTarget {
   readonly setAttribute = vi.fn<Element["setAttribute"]>();
   readonly toggleAttribute = vi.fn<Element["toggleAttribute"]>();
   readonly focus = vi.fn<HTMLElement["focus"]>();
-  readonly setPointerCapture = vi.fn<Element["setPointerCapture"]>();
-  readonly releasePointerCapture = vi.fn<Element["releasePointerCapture"]>();
+  private capturedPointer?: number;
+  onCaptureChange?: () => void;
+
+  setPointerCapture(id: number) {
+    this.capturedPointer = id;
+    this.onCaptureChange?.();
+  }
+
+  releasePointerCapture(id: number) {
+    if (!this.hasPointerCapture(id)) return;
+    this.capturedPointer = undefined;
+    this.onCaptureChange?.();
+  }
 
   getBoundingClientRect() {
     return new DOMRect(0, 0, 560, 310);
   }
 
   hasPointerCapture(id: number) {
-    return (
-      this.setPointerCapture.mock.lastCall?.[0] === id &&
-      this.releasePointerCapture.mock.lastCall?.[0] !== id
-    );
+    return this.capturedPointer === id;
   }
 
   contains(target: EventTarget) {
@@ -60,11 +72,14 @@ function editor({
       "comment-text",
       "viewport",
       "timeline",
+      "timeline-plot",
       "media",
     ].map((role) => [role, new ElementFixture()])
   );
   const form = elements["comment-composer"];
   const timeline = elements.timeline;
+  const plot = elements["timeline-plot"];
+  timeline.contains = (target) => target === timeline || target === plot;
   const shell = Object.assign(new ElementFixture(), {
     querySelector: (selector: string) =>
       elements[selector.split('"')[1]] ?? null,
@@ -95,14 +110,54 @@ function editor({
     }
   );
 
+  // The plot starts after the host's sidebar. Only plot-local x maps to time.
+  const bounds = new DOMRect(72, 0, 488, 310);
+  plot.getBoundingClientRect = () => bounds;
+  const snapshot: Inspection = {
+    name: "Example",
+    duration: 96,
+    fps: [24, 1],
+    placements: [
+      {
+        path: "shot",
+        name: "Shot",
+        definition: "shot",
+        track: "V1",
+        project: [30, 90],
+        local: [30, 90],
+      },
+    ],
+    definitions: { shot: { file: "shot.timeline", layers: [], duration: 110 } },
+    fontReport: { missingFamilies: [] },
+  };
+  const seek = vi.fn<ConstructorParameters<typeof TimelineController>[1]>();
+  const controller = new TimelineController(snapshot, seek);
+  controller.usePlotLayout();
+  controller.resize(bounds.width, bounds.height);
+  controller.fit();
+  const at = (frame: number, y = 10) => [
+    bounds.left + controller.frameToX(frame + 0.5),
+    y,
+  ];
+  const view = () => ({
+    sessionId: "test",
+    revision: 1,
+    scope: controller.shownScope,
+    fps: snapshot.fps,
+    frame: 17,
+    selections: [],
+  });
   const showDraft = vi.fn<(draft: unknown) => void>((draft) => {
     form.hidden = !draft;
   });
   const drawRegion =
     vi.fn<ReturnType<typeof mountCommentOverlay>["drawRegion"]>();
+  const drawTimelineRange =
+    vi.fn<ReturnType<typeof mountCommentOverlay>["drawTimelineRange"]>();
   vi.mocked(mountCommentOverlay).mockReturnValue({
     showDraft,
     drawRegion,
+    drawTimelineRange,
   });
 
   const lifetime = new AbortController();
@@ -110,14 +165,9 @@ function editor({
   const transitions: boolean[] = [];
   const captureOrder: boolean[] = [];
   skim.subscribe(() => transitions.push(skim.held));
-  timeline.setPointerCapture.mockImplementation(() => {
-    captureOrder.push(skim.held);
-  });
-  timeline.releasePointerCapture.mockImplementation(() => {
-    captureOrder.push(skim.held);
-  });
+  timeline.onCaptureChange = () => captureOrder.push(skim.held);
   const backdrop = new ElementFixture();
-  let backdropTarget = timeline;
+  let backdropTarget = plot;
   const retargetSkim =
     vi.fn<(target: EventTarget, at: VideoContextRetarget["at"]) => void>();
   const contextDismissal = new VideoContextDismissal(
@@ -135,27 +185,20 @@ function editor({
   const comments = mountVideoComments({
     shell: shell as unknown as HTMLElement,
     session: {
-      document: {
-        snapshot: { name: "Example", placements: [], definitions: {} },
-      },
+      document: { snapshot },
       state: { playing: true },
       pause,
     },
     projectEntry: "composition.timeline",
     inspect: {
-      document: () => undefined,
+      document: view,
       hitPreview: async () => undefined,
       preview: () =>
         mediaSkimming
           ? undefined
           : {
-              sessionId: "test",
-              revision: 1,
-              frame: 17,
-              scope: "root",
-              fps: [24, 1],
+              ...view(),
               bounds: new DOMRect(50, 20, 480, 270),
-              selections: [],
               picture: {
                 width: 480,
                 height: 270,
@@ -168,31 +211,14 @@ function editor({
               pixel: 1,
               toPicture: ([x, y]) => [x - 50, y - 20],
             },
-      timelineAt: ([frame]: number[]) => ({
-        document: {
-          sessionId: "test",
-          revision: 1,
-          scope: "root",
-          fps: [24, 1],
-          frame,
-          selections: [],
-        },
-        hit: { kind: "time", frame },
-        frame,
-      }),
+      timelineAt: ([clientX, clientY]) => {
+        const x = clientX - bounds.left;
+        const hit = controller.hitTest(x, clientY - bounds.top);
+        if (hit) return { document: view(), hit, frame: controller.frameAt(x) };
+      },
       isCurrent: () => true,
     },
-    timeline: {
-      describeTarget: () => undefined,
-      rowLayout: () => ({
-        scope: "root",
-        rows: [],
-        rulerHeight: 26,
-        scrollTop: 0,
-        contentHeight: 0,
-        viewportHeight: 100,
-      }),
-    },
+    timeline: controller,
     media: { clearSkim: clearMediaSkim, contextFor: () => undefined },
     contextDismissal,
     editingText: () => false,
@@ -204,8 +230,8 @@ function editor({
   const pointer = (
     type: string,
     target: EventTarget = document,
-    hit = timeline,
-    [clientX, clientY] = [25, 50]
+    hit = plot,
+    [clientX, clientY] = at(25)
   ) => {
     const event = Object.assign(new Event(type, { cancelable: true }), {
       button: type === "contextmenu" ? 2 : 0,
@@ -218,17 +244,22 @@ function editor({
     return event;
   };
   return {
+    at,
     backdrop,
     captureOrder,
     clearMediaSkim,
     contextDismissal,
+    controller,
     drawRegion,
+    drawTimelineRange,
     commentTool: elements["comment-tool"],
     elements,
     readDraft: () => onDraftChange.mock.lastCall?.[0],
     pause,
+    plot,
     pointer,
     retargetSkim,
+    seek,
     setBackdropTarget(target: ElementFixture) {
       backdropTarget = target;
     },
@@ -434,6 +465,228 @@ test("canceling a Comment-tool press releases its skim hold without opening a dr
   }
 });
 
+test.each([
+  { from: 25, to: 84, y: 10, surface: "ruler" },
+  { from: 84, to: 25, y: 50, surface: "clip" },
+])(
+  "dragging from the $surface selects time across tracks without seeking",
+  async ({ from, to, y }) => {
+    const submit = vi.fn<ReturnType<VideoCommentSubmission["captureSubmit"]>>();
+    const scope = editor({ captureSubmit: () => submit });
+    try {
+      const { at, controller, plot, pointer, readDraft } = scope;
+      scope.commentTool.dispatchEvent(new Event("click"));
+      pointer("pointerdown", undefined, plot, at(from, y));
+      pointer("pointermove", undefined, plot, at(to, 140));
+      const range = { startFrame: 25, endFrameExclusive: 85 };
+      expect(scope.drawTimelineRange).toHaveBeenLastCalledWith(
+        range,
+        from > to
+      );
+      expect(readDraft()).toBeUndefined();
+      pointer("pointerup", undefined, plot, at(to, 140));
+      await vi.waitFor(() =>
+        expect(readDraft()?.label).toBe("Timeline · Frames 25–84")
+      );
+      expect(scope.transitions).toEqual([true]);
+      expect(scope.seek).not.toHaveBeenCalled();
+      expect(scope.pause).not.toHaveBeenCalled();
+
+      controller.pan(120);
+      controller.zoom(0.5, 45);
+      readDraft()!.prepareSend()("Shorten this");
+      expect(submit).toHaveBeenCalledOnce();
+      const [comment] = submit.mock.calls[0]!;
+      expect(comment.text).toBe("Shorten this");
+      expect(JSON.parse(comment.context)).toMatchObject({
+        timelineRange: range,
+        targets: [],
+      });
+    } finally {
+      scope.dispose();
+    }
+  }
+);
+
+test.each([
+  { zoom: 1, dx: 3, reason: "movement below the drag threshold" },
+  { zoom: 0.25, dx: 5, reason: "movement within one frame" },
+])("$reason keeps the original timeline point", async ({ zoom, dx }) => {
+  const scope = editor();
+  try {
+    scope.controller.zoom(zoom, 25);
+    const [x, y] = scope.at(25);
+    scope.commentTool.dispatchEvent(new Event("click"));
+    scope.pointer("pointerdown");
+    scope.pointer("pointerup", undefined, scope.plot, [x + dx, y]);
+    await vi.waitFor(() =>
+      expect(scope.readDraft()?.label).toBe("Timeline · Frame 25")
+    );
+    expect(scope.drawTimelineRange).not.toHaveBeenCalled();
+  } finally {
+    scope.dispose();
+  }
+});
+
+test("a vertical timeline drag releases the skim without opening a draft", () => {
+  const scope = editor();
+  try {
+    scope.commentTool.dispatchEvent(new Event("click"));
+    scope.pointer("pointerdown");
+    scope.pointer("pointermove", undefined, scope.plot, scope.at(25, 70));
+    scope.pointer("pointerup", undefined, scope.plot, scope.at(25, 70));
+    expect(scope.drawTimelineRange).not.toHaveBeenCalled();
+    expect(scope.transitions).toEqual([true, false]);
+    expect(scope.backdrop.hidden).toBe(true);
+  } finally {
+    scope.dispose();
+  }
+});
+
+test("dragging past the plot clips the last frame and cancellation removes the highlight", () => {
+  const scope = editor();
+  try {
+    scope.commentTool.dispatchEvent(new Event("click"));
+    scope.pointer("pointerdown");
+    scope.pointer("pointermove", undefined, scope.plot, [1000, 25]);
+    expect(scope.drawTimelineRange).toHaveBeenLastCalledWith(
+      { startFrame: 25, endFrameExclusive: 96 },
+      false
+    );
+    scope.pointer("pointercancel");
+    expect(scope.showDraft).toHaveBeenLastCalledWith(undefined);
+    expect(scope.transitions).toEqual([true, false]);
+    expect(scope.backdrop.hidden).toBe(true);
+  } finally {
+    scope.dispose();
+  }
+});
+
+test("a nested range stops at the edit boundary and a pending send cannot follow a scope change", async () => {
+  const submit = vi.fn<ReturnType<VideoCommentSubmission["captureSubmit"]>>();
+  const scope = editor({ captureSubmit: () => submit });
+  try {
+    const { at, controller, plot, pointer, readDraft } = scope;
+    expect(controller.enter("shot")).toBe(true);
+    scope.commentTool.dispatchEvent(new Event("click"));
+    pointer("pointerdown", undefined, plot, at(50));
+    pointer("pointerup", undefined, plot, at(100));
+    await vi.waitFor(() =>
+      expect(readDraft()?.label).toBe("Timeline · Frames 50–89")
+    );
+    const send = readDraft()!.prepareSend();
+    controller.up();
+    expect(send("Keep the audio")).toMatch(/project changed/i);
+    expect(submit).not.toHaveBeenCalled();
+  } finally {
+    scope.dispose();
+  }
+});
+
+test("a drag touching just the last used frame only keeps a point when it started there", async () => {
+  const scope = editor();
+  try {
+    const { at, controller, plot, pointer, readDraft } = scope;
+    expect(controller.enter("shot")).toBe(true);
+    scope.commentTool.dispatchEvent(new Event("click"));
+    pointer("pointerdown", undefined, plot, at(100));
+    pointer("pointerup", undefined, plot, at(89));
+    expect(scope.transitions).toEqual([true, false]);
+    pointer("pointerdown", undefined, plot, at(89));
+    pointer("pointerup", undefined, plot, at(100));
+    await vi.waitFor(() =>
+      expect(readDraft()?.label).toBe("Timeline · Frame 89")
+    );
+    expect(scope.drawTimelineRange).not.toHaveBeenCalled();
+  } finally {
+    scope.dispose();
+  }
+});
+
+test("a new timeline drag moves an open draft only on release and keeps its text and skim hold", async () => {
+  const scope = editor();
+  try {
+    const { at, backdrop, elements, plot, pointer, readDraft } = scope;
+    scope.commentTool.dispatchEvent(new Event("click"));
+    pointer("pointerdown");
+    pointer("pointerup");
+    await vi.waitFor(() => expect(readDraft()).toBeDefined());
+    const original = readDraft()!;
+    elements["comment-text"].value = "Keep this note";
+    pointer("pointerdown", undefined, backdrop, at(70));
+    pointer("pointermove", undefined, plot, at(40));
+    expect(original.signal.aborted).toBe(false);
+    pointer("pointerup", undefined, plot, at(40));
+    await vi.waitFor(() =>
+      expect(readDraft()?.label).toBe("Timeline · Frames 40–70")
+    );
+    expect(original.signal.aborted).toBe(true);
+    expect(elements["comment-text"].value).toBe("Keep this note");
+    expect(scope.transitions).toEqual([true]);
+  } finally {
+    scope.dispose();
+  }
+});
+
+test("Escape during a second drag keeps the original note and consumes the release", async () => {
+  const scope = editor();
+  try {
+    const { at, backdrop, elements, plot, pointer, readDraft, shell } = scope;
+    scope.commentTool.dispatchEvent(new Event("click"));
+    pointer("pointerdown");
+    pointer("pointerup", undefined, plot, at(50));
+    await vi.waitFor(() => expect(readDraft()).toBeDefined());
+    const original = readDraft()!;
+    const input = elements["comment-text"];
+    input.value = "Keep this note";
+    input.focus.mockClear();
+    pointer("pointerdown", undefined, backdrop, at(70));
+    pointer("pointermove", undefined, plot, at(40));
+    expect(shell.focus).toHaveBeenCalled();
+    scope.drawTimelineRange.mockClear();
+    shell.dispatchEvent(
+      Object.assign(new Event("keydown", { cancelable: true }), {
+        key: "Escape",
+      })
+    );
+    expect(scope.showDraft).toHaveBeenLastCalledWith(
+      expect.objectContaining({ label: original.label })
+    );
+    expect(input.focus).toHaveBeenCalled();
+    expect(elements.timeline.hasPointerCapture(1)).toBe(true);
+    pointer("pointermove", undefined, plot, at(30));
+    pointer("pointerup", undefined, plot, at(30));
+    expect(elements.timeline.hasPointerCapture(1)).toBe(false);
+    expect(scope.drawTimelineRange).not.toHaveBeenCalled();
+    expect(readDraft()).toBe(original);
+    expect(input.value).toBe("Keep this note");
+    expect(scope.transitions).toEqual([true]);
+  } finally {
+    scope.dispose();
+  }
+});
+
+test("a drag cannot leave a highlight after its original draft closes", async () => {
+  const scope = editor();
+  try {
+    const { at, backdrop, plot, pointer, readDraft, showDraft } = scope;
+    scope.commentTool.dispatchEvent(new Event("click"));
+    pointer("pointerdown");
+    pointer("pointerup");
+    await vi.waitFor(() => expect(readDraft()).toBeDefined());
+    pointer("pointerdown", undefined, backdrop, at(70));
+    pointer("pointermove", undefined, plot, at(40));
+    readDraft()!.close();
+    showDraft.mockClear();
+    pointer("pointerup", undefined, plot, at(40));
+    await vi.waitFor(() => expect(showDraft).toHaveBeenCalledWith(undefined));
+    expect(readDraft()).toBeUndefined();
+    expect(scope.transitions).toEqual([true, false]);
+  } finally {
+    scope.dispose();
+  }
+});
+
 test("a second timeline note stays open until the first handoff settles", async () => {
   const first = Promise.withResolvers<void>();
   const deliver =
@@ -448,7 +701,7 @@ test("a second timeline note stays open until the first handoff settles", async 
     }),
     deliver
   );
-  const { elements, pointer, shell, readDraft, dispose } = editor({
+  const { at, elements, plot, pointer, shell, readDraft, dispose } = editor({
     captureSubmit: submission.captureSubmit,
   });
   const form = elements["comment-composer"];
@@ -460,7 +713,7 @@ test("a second timeline note stays open until the first handoff settles", async 
     return refusal;
   };
   const write = async (frame: number, text: string) => {
-    pointer("contextmenu", shell, elements.timeline, [frame, 50]);
+    pointer("contextmenu", shell, plot, at(frame));
     await vi.waitFor(() => expect(form.hidden).toBe(false));
     input.value = text;
     return send();
@@ -510,9 +763,11 @@ test.each(["contextmenu", "click"])(
     const editorScope = editor();
     try {
       const {
+        at,
         backdrop,
         commentTool,
         elements,
+        plot,
         pointer,
         retargetSkim,
         shell,
@@ -534,16 +789,13 @@ test.each(["contextmenu", "click"])(
       elements["comment-text"].value = "Keep this draft";
       const original = editorScope.readDraft()!;
 
-      pointer(input, backdrop, elements.timeline, [85, 60]);
+      pointer(input, backdrop, plot, at(85));
       await vi.waitFor(() =>
         expect(showDraft).toHaveBeenLastCalledWith(
           expect.objectContaining({ label: "Timeline · Frame 85" })
         )
       );
-      expect(retargetSkim).toHaveBeenCalledExactlyOnceWith(
-        elements.timeline,
-        [85, 60]
-      );
+      expect(retargetSkim).toHaveBeenCalledExactlyOnceWith(plot, at(85));
       expect(transitions).toEqual([true]);
       expect(elements["comment-text"].value).toBe("Keep this draft");
       expect(original.signal.aborted).toBe(true);
