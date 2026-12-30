@@ -45,9 +45,21 @@ jobs:
               (.event == "push" or .event == "workflow_dispatch") and
               (.path == ".github/workflows/cli-release.yml" or
                .path == ".github/workflows/realease-desktop-app.yml")' > /dev/null
-      # Never float on a rerun. A missing or expired record fails the build.
+      # GitHub can count waiting for fork approval as attempt 1, before any
+      # job could select a release. Only that case gets a fresh selection.
+      - name: Check whether the first attempt waited for approval
+        id: approval
+        if: github.event_name == 'pull_request' && github.run_attempt == '2' && inputs.models_run_id == ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/1" --jq '.conclusion')
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+      # A missing or expired record on a real retry must fail the build.
       - name: Restore the exact choice for a linked build or retry
-        if: github.run_attempt != '1' || inputs.models_run_id != ''
+        id: restore
+        if: (github.run_attempt != '1' && steps.approval.outputs.result != 'action_required') || inputs.models_run_id != ''
         uses: actions/download-artifact@v4
         with:
           name: grida-models-release
@@ -55,10 +67,10 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ github.run_attempt != '1' && github.run_id || inputs.models_run_id }}
       - name: Replay the verified release
-        if: github.run_attempt != '1' || inputs.models_run_id != ''
+        if: steps.restore.outcome == 'success'
         run: python3 scripts/ai-catalogue/setup.py --release-file "$RUNNER_TEMP/models/release.json"
       - name: Resolve the latest compatible stable Models release once
-        if: github.run_attempt == '1' && inputs.models_run_id == ''
+        if: steps.restore.outcome == 'skipped'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/ai-catalogue/setup.py --refresh
@@ -68,7 +80,7 @@ jobs:
           file=.cache/grida-models/release.json
           echo "release=$(jq -ce . "$file")" >> "$GITHUB_OUTPUT"
       - name: Retain the exact release for linked builds and retries
-        if: github.run_attempt == '1'
+        if: github.run_attempt == '1' || steps.approval.outputs.result == 'action_required'
         uses: actions/upload-artifact@v4
         with:
           name: grida-models-release

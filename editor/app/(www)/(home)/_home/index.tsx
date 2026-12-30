@@ -14,6 +14,7 @@ import TomSection from "./tom-section";
 import WallSection from "./wall-section";
 import MessageSection from "./message-section";
 import OwnershipSection from "./ownership-section";
+import ExamplesSection from "./examples-section";
 import HomeMotion, { Reveal } from "./home-motion";
 import styles from "./home.module.css";
 
@@ -100,6 +101,7 @@ export default async function HomePage() {
         <WallSection />
         <MessageSection />
         <OwnershipSection />
+        <ExamplesSection />
         <Reveal>
           <section
             aria-labelledby="get-started-heading"
