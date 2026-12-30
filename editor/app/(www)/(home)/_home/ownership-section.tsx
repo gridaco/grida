@@ -13,9 +13,6 @@ export default function OwnershipSection() {
       <div className="mx-auto max-w-[1200px]">
         <div className="grid items-center gap-12 lg:grid-cols-[1.15fr_1fr] lg:gap-12">
           <div>
-            <p className="mb-7 text-[10px] font-medium tracking-[0.16em] text-neutral-500 uppercase">
-              On your terms
-            </p>
             <h2
               id="ownership-heading"
               className="text-[clamp(3rem,5.2vw,4rem)] leading-[1.04] font-medium tracking-[-0.055em]"

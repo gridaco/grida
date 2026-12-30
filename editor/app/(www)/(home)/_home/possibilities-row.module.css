@@ -2,22 +2,11 @@
   max-width: 1200px;
   margin: 72px auto 0;
 }
-.heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 0 0 32px;
-}
-.heading h3 {
-  font-size: 20px;
-  line-height: 1.4;
-  letter-spacing: -0.025em;
-  font-weight: 400;
-  color: #666;
-}
 .controls {
   display: flex;
+  justify-content: flex-end;
   gap: 12px;
+  margin-bottom: 16px;
 }
 .controls button {
   display: grid;
@@ -89,7 +78,7 @@
   padding: 32px;
   scroll-snap-align: start;
 }
-.topic h4 {
+.topic h3 {
   font-size: 26px;
   line-height: 1.2;
   letter-spacing: -0.035em;

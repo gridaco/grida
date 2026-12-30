@@ -5,7 +5,7 @@ import { sitemap } from "./data/sitemap";
 import { ArrowRightIcon } from "@radix-ui/react-icons";
 import { Section } from "./ui/section";
 import { cn } from "@app/ui/lib/utils";
-import Link from "next/link";
+import Link from "./site-link";
 
 export default function FooterWithCTA() {
   return (

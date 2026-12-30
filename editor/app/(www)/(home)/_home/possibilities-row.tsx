@@ -115,31 +115,24 @@ export default function PossibilitiesRow() {
     });
   };
   return (
-    <section
-      className={styles.section}
-      aria-labelledby="possibilities-heading"
-      data-testid="home-possibilities-row"
-    >
-      <div className={styles.heading}>
-        <h3 id="possibilities-heading">Make it your own.</h3>
-        <div className={styles.controls}>
-          <button
-            type="button"
-            aria-label="Previous topics"
-            disabled={edges.start}
-            onClick={() => move(-1)}
-          >
-            <ArrowLeft />
-          </button>
-          <button
-            type="button"
-            aria-label="Next topics"
-            disabled={edges.end}
-            onClick={() => move(1)}
-          >
-            <ArrowRight />
-          </button>
-        </div>
+    <div className={styles.section} data-testid="home-possibilities-row">
+      <div className={styles.controls}>
+        <button
+          type="button"
+          aria-label="Previous topics"
+          disabled={edges.start}
+          onClick={() => move(-1)}
+        >
+          <ArrowLeft />
+        </button>
+        <button
+          type="button"
+          aria-label="Next topics"
+          disabled={edges.end}
+          onClick={() => move(1)}
+        >
+          <ArrowRight />
+        </button>
       </div>
       <div
         ref={row}
@@ -161,7 +154,7 @@ export default function PossibilitiesRow() {
       >
         {topics.map((topic) => (
           <article key={topic.id} className={styles.topic}>
-            <h4>{topic.title}</h4>
+            <h3>{topic.title}</h3>
             <p>{topic.copy}</p>
             <Link href={topic.href}>
               {topic.link}
@@ -173,7 +166,7 @@ export default function PossibilitiesRow() {
           </article>
         ))}
       </div>
-    </section>
+    </div>
   );
 }
 

@@ -6,7 +6,7 @@ import {
 } from "@/www/ui/footer";
 import { GitHubLogoIcon } from "@radix-ui/react-icons";
 import { GridaMark, XLogo, SlackLogo } from "@grida/react-icons/logos";
-import Link from "next/link";
+import Link from "./site-link";
 import { sitemap } from "./data/sitemap";
 import { cn } from "@app/ui/lib/utils";
 
@@ -100,6 +100,12 @@ export default function Footer({ className }: { className?: string }) {
                   className="text-xs md:text-sm text-muted-foreground"
                 >
                   Library
+                </Link>
+                <Link
+                  href={sitemap.items.examples.href}
+                  className="text-xs md:text-sm text-muted-foreground"
+                >
+                  {sitemap.items.examples.title}
                 </Link>
                 <Link
                   href={sitemap.links.tools}
