@@ -42,8 +42,10 @@ also supplies its selection to conformance, documentation, OAuth and API checks.
 
 To link CLI and Desktop releases, set `models_run_id` on
 the next dispatch to the first release's GitHub Actions run ID. The source
-must be a release workflow on this repository's `main` branch. Retries reuse
-the current run's record. A missing or expired record stops the build.
+must be a release workflow on this repository's `main` branch. GitHub can
+count waiting for fork approval as attempt 1. If that attempt ended with
+`action_required`, the first job on attempt 2 selects and saves the release.
+Retries reuse the current run's record. A missing or expired record stops the build.
 CLI and Desktop assembly compare each target's release with the selection.
 
 ## Representative changes
