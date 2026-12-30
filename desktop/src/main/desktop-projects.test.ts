@@ -110,6 +110,56 @@ const gallery = {
 };
 const example = { ...gallery, sha256: "a".repeat(64) };
 
+it("lets a new Videos visit list examples while the aborted helper exits", async () => {
+  const { projects, registry } = fixture();
+  const previous = new AbortController();
+  const old = Promise.withResolvers<(typeof example)[]>();
+  const current = Promise.withResolvers<(typeof example)[]>();
+  registry.list
+    .mockReturnValueOnce(old.promise)
+    .mockReturnValueOnce(current.promise);
+
+  const first = projects.listExamples(window, previous.signal, check);
+  previous.abort();
+  const next = projects.listExamples(
+    window,
+    new AbortController().signal,
+    check
+  );
+  expect(registry.list).toHaveBeenCalledTimes(2);
+  old.reject(new Error("helper stopped"));
+  await expect(first).rejects.toThrow("Video examples are unavailable.");
+
+  // The previous helper's cleanup must not admit a second active request.
+  await expect(
+    projects.listExamples(window, new AbortController().signal, check)
+  ).rejects.toThrow("Video examples are unavailable.");
+  expect(registry.list).toHaveBeenCalledTimes(2);
+  current.resolve([example]);
+  await expect(next).resolves.toEqual([gallery]);
+});
+
+it("keeps the displayed ZIP pin when an aborted listing returns late", async () => {
+  const { projects, registry } = fixture();
+  const previous = new AbortController();
+  const old = Promise.withResolvers<(typeof example)[]>();
+  registry.list
+    .mockReturnValueOnce(old.promise)
+    .mockResolvedValueOnce([example]);
+  const first = projects.listExamples(window, previous.signal, check);
+  previous.abort();
+  const { signal } = new AbortController();
+  await expect(projects.listExamples(window, signal, check)).resolves.toEqual([
+    gallery,
+  ]);
+
+  old.resolve([{ ...example, sha256: "b".repeat(64) }]);
+  await expect(first).rejects.toThrow("Video examples are unavailable.");
+  registry.install.mockResolvedValueOnce({ kind: "cancelled" });
+  await projects.select(window, { example: example.id, signal }, check, "film");
+  expect(registry.install.mock.calls[0][0]).toEqual(example);
+});
+
 it.each([null, "composition.timeline", "film/composition.timeline"])(
   "opens the installed example at %s with the displayed release and records only when ready",
   async (entrypoint) => {

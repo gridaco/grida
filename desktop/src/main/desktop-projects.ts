@@ -20,7 +20,7 @@ export class DesktopProjects {
     WebFrameMain,
     Awaited<ReturnType<DesktopRegistry["list"]>>
   >();
-  private readonly listing = new WeakSet<WebFrameMain>();
+  private readonly listing = new WeakMap<WebFrameMain, AbortSignal>();
 
   constructor(
     private readonly history: ProjectHistory,
@@ -54,11 +54,19 @@ export class DesktopProjects {
     check: () => void
   ): Promise<readonly VideoExample[]> {
     const frame = window.webContents.mainFrame;
-    if (!this.film || !this.registry || this.listing.has(frame))
+    // A new visit can reuse the frame before the cancelled helper exits.
+    const active = this.listing.get(frame);
+    if (
+      !this.film ||
+      !this.registry ||
+      signal.aborted ||
+      (active && !active.aborted)
+    )
       throw new Error("Video examples are unavailable.");
-    this.listing.add(frame);
+    this.listing.set(frame, signal);
     try {
       const rows = await this.registry.list(signal);
+      signal.throwIfAborted();
       check();
       // Only Main keeps the pin for the release shown to this frame.
       this.examples.set(frame, rows);
@@ -66,7 +74,7 @@ export class DesktopProjects {
     } catch {
       throw new Error("Video examples are unavailable.");
     } finally {
-      this.listing.delete(frame);
+      if (this.listing.get(frame) === signal) this.listing.delete(frame);
     }
   }
 
