@@ -3,20 +3,32 @@ import { NextRequest } from "next/server";
 
 const getUser =
   vi.fn<() => Promise<{ data: { user: { id: string } | null } }>>();
-const stateSingle = vi.fn<() => Promise<{ data: unknown }>>();
-const membershipEq = vi.fn<
+const stateSingle = vi.fn<
   () => Promise<{
+    data: {
+      project: { name: string; organization: { name: string } } | null;
+    } | null;
+  }>
+>();
+const stateEq = vi.fn<
+  (column: string, userId: string) => { maybeSingle: typeof stateSingle }
+>(() => ({ maybeSingle: stateSingle }));
+const membershipLimit = vi.fn<
+  (count: number) => Promise<{
     data: Array<{ organization: { name: string } }> | null;
     error: unknown;
   }>
 >();
+const membershipEq = vi.fn<
+  (column: string, userId: string) => { limit: typeof membershipLimit }
+>(() => ({ limit: membershipLimit }));
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
     auth: { getUser },
     from: (table: string) => {
       if (table === "user_project_access_state") {
-        return { select: () => ({ single: stateSingle }) };
+        return { select: () => ({ eq: stateEq }) };
       }
       if (table === "organization_member") {
         return { select: () => ({ eq: membershipEq }) };
@@ -34,7 +46,9 @@ describe("GET /dashboard", () => {
   beforeEach(() => {
     getUser.mockReset();
     stateSingle.mockReset();
-    membershipEq.mockReset();
+    stateEq.mockClear();
+    membershipLimit.mockReset();
+    membershipEq.mockClear();
   });
 
   it("redirects unauthenticated users to /sign-in", async () => {
@@ -42,44 +56,46 @@ describe("GET /dashboard", () => {
     const res = await GET(req());
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe("https://grida.co/sign-in");
+    expect(stateEq).not.toHaveBeenCalled();
+    expect(membershipEq).not.toHaveBeenCalled();
   });
 
-  it("redirects to last project when state.project is present", async () => {
+  it("redirects to the last project without loading memberships", async () => {
     getUser.mockResolvedValue({ data: { user: { id: "u1" } } });
     stateSingle.mockResolvedValue({
       data: {
-        document_id: "doc-1",
         project: { name: "proj-a", organization: { name: "org-a" } },
-        organization: { name: "org-a" },
       },
     });
     const res = await GET(req());
+    expect(stateEq).toHaveBeenCalledWith("user_id", "u1");
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toBe("https://grida.co/org-a/proj-a");
+    expect(membershipEq).not.toHaveBeenCalled();
   });
 
-  it("redirects to last organization when state.project is null and state.organization is present", async () => {
+  it("falls back to a current membership when the saved project is unavailable", async () => {
     getUser.mockResolvedValue({ data: { user: { id: "u1" } } });
-    stateSingle.mockResolvedValue({
-      data: {
-        document_id: null,
-        project: null,
-        organization: { name: "org-b" },
-      },
+    stateSingle.mockResolvedValue({ data: { project: null } });
+    membershipLimit.mockResolvedValue({
+      data: [{ organization: { name: "org-b" } }],
+      error: null,
     });
     const res = await GET(req());
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toBe("https://grida.co/org-b");
   });
 
-  it("falls back to first membership when no access state exists", async () => {
+  it("loads only the first membership when no access state exists", async () => {
     getUser.mockResolvedValue({ data: { user: { id: "u1" } } });
     stateSingle.mockResolvedValue({ data: null });
-    membershipEq.mockResolvedValue({
+    membershipLimit.mockResolvedValue({
       data: [{ organization: { name: "org-first" } }],
       error: null,
     });
     const res = await GET(req());
+    expect(membershipEq).toHaveBeenCalledWith("user_id", "u1");
+    expect(membershipLimit).toHaveBeenCalledWith(1);
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toBe("https://grida.co/org-first");
   });
@@ -87,7 +103,7 @@ describe("GET /dashboard", () => {
   it("redirects to /organizations/new when user has no memberships", async () => {
     getUser.mockResolvedValue({ data: { user: { id: "u1" } } });
     stateSingle.mockResolvedValue({ data: null });
-    membershipEq.mockResolvedValue({ data: [], error: null });
+    membershipLimit.mockResolvedValue({ data: [], error: null });
     const res = await GET(req());
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toBe(

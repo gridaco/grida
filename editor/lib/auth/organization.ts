@@ -195,18 +195,16 @@ export async function resolveSessionOrganization(
 
   const { data: state } = await service_role.workspace
     .from("user_project_access_state")
-    .select("organization_id, project:project(organization_id)")
+    .select("project:project(organization_id)")
     .eq("user_id", user_id)
     .maybeSingle();
 
   const projectRow = state?.project;
   const project = Array.isArray(projectRow) ? projectRow[0] : projectRow;
   const lastOrgId =
-    typeof state?.organization_id === "number"
-      ? state.organization_id
-      : typeof project?.organization_id === "number"
-        ? project.organization_id
-        : null;
+    typeof project?.organization_id === "number"
+      ? project.organization_id
+      : null;
 
   // Honour the last-accessed preference only if it intersects current
   // membership — otherwise fall back to the first current membership.
