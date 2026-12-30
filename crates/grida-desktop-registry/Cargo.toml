@@ -11,7 +11,9 @@ publish.workspace = true
 [dependencies]
 grida-registry = { path = "../grida-registry" }
 ipnet = "2"
-reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
+reqwest = { version = "=0.13.5", default-features = false, features = [
+  "rustls",
+] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 tokio = { version = "1", features = ["net", "rt", "time"] }
@@ -21,7 +23,9 @@ tokio-util = { version = "0.7", features = ["rt"] }
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["macros"] }
-zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "=9.10.1", default-features = false, features = [
+  "deflate-flate2-zlib-rs",
+] }
 
 [target.'cfg(windows)'.dev-dependencies]
 winapi-util = "0.1"

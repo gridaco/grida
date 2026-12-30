@@ -9,7 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+icu_normalizer = { version = "2", default-features = false, features = [
+  "compiled_data",
+] }
 same-file = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
@@ -19,7 +21,9 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "rt"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 url = "2"
 # The bounded central directory scan uses zip's unstable iterator.
-zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "=9.10.1", default-features = false, features = [
+  "deflate-flate2-zlib-rs",
+] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
