@@ -16,13 +16,24 @@ export namespace FeaturedExamples {
     title: string;
     poster: string;
     preview?: string;
+    duration?: string;
   };
+
+  const runtime = z
+    .object({ frames: z.int().positive(), fps: z.number().positive() })
+    .transform(({ frames, fps }) => {
+      const seconds = Math.max(1, Math.round(frames / fps));
+      if (!Number.isSafeInteger(seconds)) return;
+      const minutes = Math.floor(seconds / 60);
+      return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+    });
 
   // Accept only the registry's relative poster and preview artifacts. Neither
   // the project archive nor the full film belongs in the homepage payload.
-  const film = z.object({
+  const example = z.object({
     type: z.literal("film"),
     name: z.string().trim().min(1).max(160),
+    film: runtime.optional().catch(undefined),
     thumbnail: z.object({
       url: z.string().regex(/^assets\/[a-f0-9]{64}\/thumbnail\.webp$/),
       contentType: z.literal("image/webp"),
@@ -60,15 +71,16 @@ export namespace FeaturedExamples {
         (item) =>
           item && typeof item === "object" && "id" in item && item.id === id
       );
-      const result = film.safeParse(entry);
+      const result = example.safeParse(entry);
       if (!result.success) return [];
-      const { name, thumbnail, preview } = result.data;
+      const { name, thumbnail, preview, film: duration } = result.data;
       return [
         {
           href: `${href}/${id}`,
           title: name,
           poster: new URL(thumbnail.url, assetBase).href,
           preview: preview && new URL(preview.url, assetBase).href,
+          duration,
         },
       ];
     });
@@ -101,7 +113,7 @@ export namespace FeaturedExamples {
   }
 
   // Cache the selected cards. A failed refresh leaves the last good set intact.
-  const cached = unstable_cache(load, ["home:featured-examples"], {
+  const cached = unstable_cache(load, ["home:featured-examples", ...ids], {
     revalidate: 3600,
   });
 

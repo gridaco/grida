@@ -18,7 +18,7 @@ const film = {
     bytes: 1000,
   },
   preview: { url: path + "preview.mp4", contentType: "video/mp4", bytes: 5000 },
-  film: { video: { url: path + "film.mp4" } },
+  film: { frames: 1647, fps: 24, video: { url: path + "film.mp4" } },
   project: { url: path + "project.zip" },
 };
 
@@ -53,12 +53,13 @@ describe("Made with Grida", () => {
       })
     );
     expect(html.match(/href="[^"]+"/g)).toEqual([
-      'href="https://grida.co/examples"',
       'href="https://grida.co/examples/film-stellar-parallax"',
       'href="https://grida.co/examples/film-tom-tom"',
       'href="https://grida.co/examples/film-grida-logo-motion"',
+      'href="https://grida.co/examples"',
     ]);
     expect(html).toContain(film.name);
+    expect(html).toContain("1:09");
     expect(html).toContain(base + film.thumbnail.url);
     expect(html.match(/loading="lazy"/g)).toHaveLength(3);
     expect(html).not.toMatch(/<video|\.mp4|\.zip/);
@@ -81,9 +82,25 @@ describe("Made with Grida", () => {
         title: film.name,
         poster: base + film.thumbnail.url,
         preview: base + film.preview.url,
+        duration: "1:09",
       },
     ]);
   });
+
+  it.each([
+    [{ frames: 95, fps: 24 }, "0:04"],
+    [{ frames: 4111, fps: 24 }, "2:51"],
+    [{ frames: 1439, fps: 24 }, "1:00"],
+    [{ frames: 10, fps: 0 }, undefined],
+    [undefined, undefined],
+  ] as const)(
+    "shows the film runtime only when available (%#)",
+    async (timing, expected) => {
+      serve([{ ...film, film: timing }]);
+      const [card] = await FeaturedExamples.get();
+      expect(card.duration).toBe(expected);
+    }
+  );
 
   it.each([
     undefined,
