@@ -5,13 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DesktopProjects } from "./desktop-projects";
+import type { DesktopRegistry } from "./desktop-registry";
 import { ProjectHistory } from "./project-history";
 import { RecentTarget } from "./recent-target";
 import type { VideoEditorHost } from "./video-editor-host";
 
 type Workspaces = ConstructorParameters<typeof DesktopProjects>[1];
 
-const window = {} as BrowserWindow;
+const window = { webContents: { mainFrame: {} } } as BrowserWindow;
 const check = () => {};
 const workspace = (root: string) => ({
   id: "work",
@@ -38,6 +39,13 @@ afterEach(async () => {
 });
 
 function fixture(protectedPaths: string[] = []) {
+  const pick = vi.fn<ConstructorParameters<typeof DesktopProjects>[3]>(
+    async () => root
+  );
+  const registry = {
+    list: vi.fn<DesktopRegistry["list"]>(),
+    install: vi.fn<DesktopRegistry["install"]>(),
+  };
   const history = new ProjectHistory(profile, async () => []);
   const workspaces = {
     openSelected: vi.fn<Workspaces["openSelected"]>(async (root) =>
@@ -71,12 +79,147 @@ function fixture(protectedPaths: string[] = []) {
     history,
     workspaces,
     new ProtectedRoots(protectedPaths),
-    async () => root,
+    pick,
     check,
-    film
+    film,
+    registry
   );
-  return { projects, history, workspaces, film, ready: () => ready?.() };
+  return {
+    projects,
+    history,
+    workspaces,
+    film,
+    pick,
+    registry,
+    ready: () => ready?.(),
+  };
 }
+
+const gallery = {
+  id: "sample",
+  name: "Sample",
+  bytes: 2468,
+  description: "A short film",
+  thumbnailUrl: `https://examples.grida.co/assets/${"b".repeat(64)}/thumbnail.webp`,
+  previewUrl: `https://examples.grida.co/assets/${"c".repeat(64)}/preview.mp4`,
+  videoUrl: `https://examples.grida.co/assets/${"d".repeat(64)}/film.mp4`,
+  durationSeconds: 3.5,
+  width: 1280,
+  height: 720,
+  fps: 24,
+};
+const example = { ...gallery, sha256: "a".repeat(64) };
+
+it.each([null, "composition.timeline", "film/composition.timeline"])(
+  "opens the installed example at %s with the displayed release and records only when ready",
+  async (entrypoint) => {
+    const { projects, registry, workspaces, film, pick, ready } = fixture();
+    const destination = path.join(scratch, "Example");
+    const project = path.dirname(
+      path.join(destination, entrypoint ?? "composition.timeline")
+    );
+    const { signal } = new AbortController();
+    pick.mockResolvedValue(destination);
+    registry.list.mockResolvedValue([example]);
+    registry.install.mockImplementation(async () => {
+      await fs.mkdir(project, { recursive: true });
+      await fs.writeFile(path.join(project, "composition.timeline"), "");
+      return { kind: "installed", entrypoint };
+    });
+    await expect(
+      projects.listExamples(window, signal, check)
+    ).resolves.toStrictEqual([gallery]);
+    await expect(
+      projects.select(window, { example: example.id, signal }, check, "film")
+    ).resolves.toEqual({
+      kind: "opened",
+      destination: { kind: "film", href: "/desktop/workspace?video=1" },
+    });
+    expect(registry.install).toHaveBeenCalledExactlyOnceWith(
+      example,
+      destination,
+      expect.objectContaining({
+        device: expect.any(String),
+        inode: expect.any(String),
+      }),
+      signal
+    );
+    expect(film.create).not.toHaveBeenCalled();
+    expect(workspaces.openSelected).toHaveBeenCalledExactlyOnceWith(
+      project,
+      expect.any(Object)
+    );
+    expect(workspaces.reopen).not.toHaveBeenCalled();
+    expect(await projects.list()).toEqual([]);
+    await ready();
+    expect(await projects.list()).toMatchObject([
+      { path: project, kind: "film" },
+    ]);
+  }
+);
+
+it("requires a selection listed for this frame and a permitted native destination", async () => {
+  const { projects, registry, pick } = fixture([profile]);
+  const { signal } = new AbortController();
+  registry.list.mockResolvedValue([example]);
+  const select = (owner = window, id = example.id) =>
+    projects.select(owner, { example: id, signal }, check, "film");
+  expect((await select()).kind).toBe("unavailable");
+  await projects.listExamples(window, signal, check);
+  expect(
+    (await select({ webContents: { mainFrame: {} } } as BrowserWindow)).kind
+  ).toBe("unavailable");
+  expect((await select(window, "unlisted")).kind).toBe("unavailable");
+  expect(pick).not.toHaveBeenCalled();
+  pick.mockResolvedValueOnce(undefined);
+  expect(await select()).toEqual({ kind: "cancelled" });
+  await fs.mkdir(profile);
+  const alias = path.join(scratch, "shortcut");
+  await fs.symlink(profile, alias, "junction");
+  pick.mockResolvedValueOnce(path.join(alias, "denied"));
+  expect((await select()).kind).toBe("unavailable");
+  expect(registry.install).not.toHaveBeenCalled();
+});
+
+it("never opens a failed, redirected, or cancelled example or runs the blank initializer", async () => {
+  const { projects, registry, pick, film, workspaces } = fixture();
+  const controller = new AbortController();
+  const { signal } = controller;
+  registry.list.mockResolvedValue([example]);
+  await projects.listExamples(window, signal, check);
+  const select = () =>
+    projects.select(
+      window,
+      { example: example.id, signal },
+      () => signal.throwIfAborted(),
+      "film"
+    );
+  registry.install.mockResolvedValueOnce({ kind: "destination-exists" });
+  expect(await select()).toEqual({
+    kind: "invalid",
+    reason: "destination-exists",
+  });
+  registry.install.mockRejectedValueOnce(new Error("private failure"));
+  expect(await select()).toEqual({
+    kind: "unavailable",
+    reason: "example-unavailable",
+  });
+  registry.install.mockResolvedValueOnce({
+    kind: "installed",
+    entrypoint: "../Project/composition.timeline",
+  });
+  expect((await select()).kind).toBe("unavailable");
+  registry.install.mockImplementationOnce(async () => {
+    controller.abort();
+    return { kind: "installed", entrypoint: null };
+  });
+  expect(await select()).toEqual({ kind: "cancelled" });
+  expect(pick).toHaveBeenCalledWith(window, { example: example.id });
+  expect(film.create).not.toHaveBeenCalled();
+  expect(film.open).not.toHaveBeenCalled();
+  expect(workspaces.openSelected).not.toHaveBeenCalled();
+  expect(await projects.list()).toEqual([]);
+});
 
 it("uses the same editor selection for a picked location and a remembered ID", async () => {
   const { projects, workspaces } = fixture();

@@ -44,6 +44,7 @@ macro_rules! topics {
 
 topics! {
     Root => ("", "root", ""),
+    Init => ("init", "init", "/init"),
     Auth => ("auth", "auth", "/auth"),
     AuthLogin => ("auth login", "auth-login", "/auth"),
     AuthStatus => ("auth status", "auth-status", "/auth"),

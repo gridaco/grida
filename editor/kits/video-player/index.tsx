@@ -26,6 +26,7 @@ export type VideoPlayerProps = {
   src: string;
   label: string;
   poster?: string;
+  crossOrigin?: "anonymous";
   active?: boolean;
   autoPlay?: boolean;
   className?: string;
@@ -76,6 +77,7 @@ function Player({
   src,
   label,
   poster,
+  crossOrigin,
   active = true,
   autoPlay,
   className,
@@ -239,6 +241,7 @@ function Player({
       <video
         ref={media}
         aria-label={label}
+        crossOrigin={crossOrigin}
         src={src}
         poster={poster}
         playsInline

@@ -47,6 +47,7 @@ agent-kit-providers = { path = "../agent-kit-providers" }
 grida-agent = { path = "../grida-agent" }
 grida-ai = { path = "../grida-ai" }
 grida-auth = { path = "../grida-auth" }
+grida-registry = { path = "../grida-registry" }
 clap.workspace = true
 futures-util = "0.3"
 serde_json.workspace = true

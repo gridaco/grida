@@ -2058,6 +2058,8 @@ if (
     };
     contextBridge.exposeInMainWorld("gridaVideoProjects", {
       listProjects: () => request("list"),
+      listExamples: () => request("list-examples"),
+      createFromExample: (id) => request("create-example", id),
       createProject: () => request("create"),
       openProject: () => request("open"),
       openRecentProject: (id) => request("open-recent", id),

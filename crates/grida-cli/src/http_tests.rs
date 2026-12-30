@@ -28,12 +28,13 @@ fn provider_request() -> Request {
     request
 }
 
-async fn fixture() -> (Transport, TcpListener, TlsAcceptor) {
+pub(crate) async fn fixture() -> (Transport, TcpListener, TlsAcceptor) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let cert = rcgen::generate_simple_self_signed(vec![
         "ai-gateway.vercel.sh".to_owned(),
         "gateway.grida.ai".to_owned(),
         "cdn.example".to_owned(),
+        "examples.grida.co".to_owned(),
         "mozagqllybnbytfcmvdh.supabase.co".to_owned(),
         "grida.co".to_owned(),
     ])
@@ -57,7 +58,7 @@ async fn fixture() -> (Transport, TcpListener, TlsAcceptor) {
     (transport, listener, TlsAcceptor::from(Arc::new(config)))
 }
 
-async fn received<S: AsyncRead + Unpin>(stream: &mut S) -> Vec<u8> {
+pub(crate) async fn received<S: AsyncRead + Unpin>(stream: &mut S) -> Vec<u8> {
     timeout(FIXTURE_WAIT, async {
         let mut result = Vec::new();
         loop {
@@ -655,6 +656,92 @@ async fn downloads_follow_at_most_three_credential_free_hops() {
     }
 }
 
+#[tokio::test]
+async fn registry_reads_reject_untrusted_origins_before_connecting() {
+    let transport = Transport::new(None).unwrap();
+    let cancel = CancellationToken::new();
+    for url in [
+        "http://127.0.0.1/index.json",
+        "https://127.0.0.1/index.json",
+        "https://[::1]/index.json",
+        "https://user:pass@cdn.example/index.json",
+        "https://cdn.example:8443/index.json",
+        "https://cdn.example/index.json?token=secret",
+        "https://cdn.example/index.json#fragment",
+    ] {
+        assert!(
+            grida_registry::fetch_catalog(&transport, url, &cancel)
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn registry_reads_reject_redirects_and_unsafe_responses() {
+    let (transport, listener, tls) = fixture().await;
+    for reply in [
+        "302 Found\r\nLocation: /unexpected\r\nContent-Length: 0\r\n\r\n",
+        "503 Unavailable\r\nContent-Length: 0\r\n\r\n",
+        "200 OK\r\nContent-Length: 2097153\r\n\r\n",
+        "200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 2\r\n\r\n{}",
+        "200 OK\r\nContent-Length: 4\r\n\r\nabc",
+    ] {
+        let serve = async {
+            let mut socket = tls
+                .accept(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            received(&mut socket).await;
+            socket
+                .write_all(format!("HTTP/1.1 {reply}").as_bytes())
+                .await
+                .unwrap();
+            let _ = socket.shutdown().await;
+        };
+        let cancel = CancellationToken::new();
+        let fetch =
+            grida_registry::fetch_catalog(&transport, "https://cdn.example/source", &cancel);
+        timeout(FIXTURE_WAIT, async {
+            let (result, ()) = tokio::join!(fetch, serve);
+            assert_eq!(
+                result.unwrap_err(),
+                grida_registry::Error::CatalogUnavailable
+            );
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_registry_read_closes_the_partial_response() {
+    let (transport, listener, tls) = fixture().await;
+    let cancel = CancellationToken::new();
+    let stall = async {
+        let mut socket = tls
+            .accept(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        received(&mut socket).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nabcd")
+            .await
+            .unwrap();
+        socket.flush().await.unwrap();
+        cancel.cancel();
+        let mut byte = [0];
+        let closed = socket.read(&mut byte).await;
+        assert!(closed.is_err() || closed.unwrap() == 0);
+    };
+    let response = grida_registry::fetch_catalog(&transport, "https://cdn.example/source", &cancel);
+    timeout(FIXTURE_WAIT, async {
+        let (outcome, ()) = tokio::join!(response, stall);
+        assert_eq!(outcome.unwrap_err(), grida_registry::Error::Cancelled);
+    })
+    .await
+    .unwrap();
+}
 fn account_request(logout: bool) -> Request {
     let mut request = Request::new(
         if logout { Method::POST } else { Method::GET },

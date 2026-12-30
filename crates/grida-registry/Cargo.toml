@@ -1,0 +1,32 @@
+[package]
+name = "grida-registry"
+version = "0.1.0"
+description = "Registry v1 catalogs and verified project ZIP installation."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+same-file = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+url = "2"
+# The bounded central directory scan uses zip's unstable iterator.
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+dunce = "1"
+winapi-util = "0.1"
+
+[lints]
+workspace = true

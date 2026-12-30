@@ -189,6 +189,33 @@ operations, add the first test in `packages/grida-daemon` or
 agent crates. Not here. Desktop tests should prove the host
 adapter still wires the core.
 
+## Video examples
+
+In **Home → Videos**, choose **Blank** under **New project** to start
+from scratch, or choose a published Film example. Scroll horizontally or
+use the arrows above the examples to browse. Return to the start of
+the row to find **Blank**.
+Hover over an example to play a short, muted preview. With reduced motion
+enabled, cards stay still. Click a card or focus it and press Enter
+to open the preview dialog. The film starts playing automatically.
+
+Choose **Create project…** in the preview to name a new project folder.
+The parent directory must exist. Desktop leaves existing folders
+alone, including empty ones. **Blank**, **Open Project…** and Recents
+remain available if the gallery is offline.
+
+Main keeps the SHA-256 of each listed example and sends the selection and
+approved destination to the bundled `grida-desktop-registry` helper over
+private pipes. The helper uses [grida-registry](../crates/grida-registry)
+for catalog lookup, ZIP verification and installation. This works without
+chat or a separately installed Grida CLI.
+
+The video editor opens the declared entrypoint, which may be in a subfolder.
+If the catalog omits it, Desktop opens the installed folder. The usual editor
+readiness check determines when the project appears in Recents. Leaving
+Videos cancels a pending download. A completed installation stays on disk
+even if the editor cannot open it.
+
 ## Saved chats across workspaces
 
 On macOS and Linux, Desktop can read saved chats in registered workspaces
@@ -336,13 +363,14 @@ The default build targets the packaging machine's OS and Node architecture.
 For a cross-target package or prebuilt inputs, set
 `GRIDA_DESKTOP_NATIVE_ARTIFACTS` to an absolute build-output directory with one
 `<platform>-<arch>` subdirectory per target. macOS and Linux x64 or arm64
-require `grida-agent` and `agent-kit-sandbox-helper`. Windows x64 requires
-`grida-agent.exe`.
+require `grida-agent`, `agent-kit-sandbox-helper` and `grida-desktop-registry`.
+Windows x64 requires `grida-agent.exe` and `grida-desktop-registry.exe`.
 
 Forge stages the executables in `resources/native-agent` before signing and
 verifies their architecture, names and permissions in the completed package.
-On a matching host it also starts the bundled executable, reopens an ACP chat
-and checks clean shutdown. Cross-target packages receive the static checks.
+On a matching host it also checks the registry helper version offline,
+starts the chat host, reopens an ACP chat and checks clean shutdown.
+Cross-target packages receive the static checks.
 Installer makers require a freshly verified package. The distribution and
 unsigned verification jobs each build and run the executable on their target.
 Linux binaries use the builder's GNU runtime.

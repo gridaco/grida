@@ -56,7 +56,7 @@ const baseCsp = [
   "frame-ancestors 'none'",
   "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
-  "media-src 'self' data: blob: grida-workspace://workspace https://fx-cdn.grida.co/showcase/",
+  "media-src 'self' data: blob: grida-workspace://workspace https://fx-cdn.grida.co/showcase/ https://examples.grida.co/assets/",
   "font-src 'self' data:",
   "connect-src 'self' blob: data: grida-workspace://workspace",
   "worker-src 'self' blob:",
@@ -148,7 +148,7 @@ export function createBundledRendererHandler(
     .then((extra) =>
       [
         ...baseCsp,
-        `img-src 'self' data: blob: grida-workspace://workspace https://library.grida.co https://fx-cdn.grida.co/showcase/ https://images.unsplash.com https://upload.wikimedia.org ${[...storage, ...extra].join(" ")}`,
+        `img-src 'self' data: blob: grida-workspace://workspace https://library.grida.co https://fx-cdn.grida.co/showcase/ https://examples.grida.co/assets/ https://images.unsplash.com https://upload.wikimedia.org ${[...storage, ...extra].join(" ")}`,
       ].join("; ")
     );
   return async (request) => {

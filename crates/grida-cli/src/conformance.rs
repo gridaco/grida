@@ -72,6 +72,13 @@ pub fn project(invocation: &Invocation) -> Value {
         }
         Command::Version => "version",
         Command::Fx => "fx",
+        Command::Init(args) => {
+            put(&mut object, "example", args.example.as_str());
+            optional(&mut object, "directory", args.directory.as_deref());
+            optional(&mut object, "registry", args.registry.as_deref());
+            optional(&mut object, "sha256", args.sha256.as_deref());
+            "init"
+        }
         Command::Agent(agent) => {
             put(&mut object, "provider", "grida");
             put(&mut object, "model", agent.model.as_str());

@@ -24,10 +24,13 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 mod gg_chat;
+mod registry;
 
 #[cfg(test)]
 #[path = "http_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{fixture, received};
 #[path = "http_wire.rs"]
 mod wire;
 

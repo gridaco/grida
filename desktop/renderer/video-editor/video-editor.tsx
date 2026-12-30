@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { TooltipPortalContainer } from "@app/ui/components/tooltip";
-import type { ViewerBridge } from "@nothing-sdk/editor/types";
+import { VideoDocument } from "../../src/bridge/video-document";
 import { VideoCommentComposer } from "./comment-composer";
 import { VideoCommentPin } from "./comment-pin";
 import type { VideoCommentSubmission } from "../video-comment-submission";
@@ -33,7 +33,7 @@ export function VideoEditorSurface({
   const [comment, setComment] = useState<OverlayCommentDraft>();
   useEffect(() => {
     if (!shell.current) return;
-    const viewer = (window as Window & { [VIDEO_VIEWER]?: ViewerBridge })[
+    const viewer = (window as Window & { [VIDEO_VIEWER]?: VideoDocument.Wire })[
       VIDEO_VIEWER
     ];
     return mountVideoEditor(
@@ -42,7 +42,7 @@ export function VideoEditorSurface({
       projectId,
       projectRoot,
       projectEntry,
-      viewer,
+      viewer && VideoDocument.connect(viewer),
       captureSubmit,
       setComment,
       onReady

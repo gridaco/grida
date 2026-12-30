@@ -7,6 +7,7 @@
       "stdout": {
         "includes": [
           "Usage: grida <command>",
+          "init       Create an editable project from an example",
           "Documentation: https://grida.co/docs/cli",
           "--no-input suppresses terminal interaction;"
         ]
@@ -21,6 +22,50 @@
       "exit": 0,
       "stdout": {
         "text": "https://grida.co/docs/cli\n"
+      },
+      "stderr": ""
+    }
+  },
+  {
+    "id": "cli.help.init",
+    "argv": ["init"],
+    "expected": {
+      "exit": 0,
+      "stdout": {
+        "includes": [
+          "Usage: grida init [directory] --example ID",
+          "grida init --example film-grida-logo-motion",
+          "--registry URL",
+          "--sha256 HEX",
+          "Documentation: https://grida.co/docs/cli/init"
+        ]
+      },
+      "stderr": ""
+    }
+  },
+  {
+    "id": "cli.docs.init",
+    "argv": ["docs", "init"],
+    "expected": {
+      "exit": 0,
+      "stdout": {
+        "text": "https://grida.co/docs/cli/init\n"
+      },
+      "stderr": ""
+    }
+  },
+  {
+    "id": "cli.invalid.init-missing-example",
+    "argv": ["init", "my-film", "--json"],
+    "expected": {
+      "exit": 2,
+      "stdout": {
+        "json": {
+          "error": {
+            "code": "invalid_usage",
+            "message": "Invalid command or options. Run grida --help or grida <command> --help."
+          }
+        }
       },
       "stderr": ""
     }
@@ -1716,6 +1761,57 @@
         }
       },
       "stderr": ""
+    }
+  },
+  {
+    "id": "cli.parse.init-example",
+    "mode": "parse",
+    "argv": ["init", "--example", "film-grida-logo-motion"],
+    "expected": {
+      "exit": 0,
+      "stderr": "",
+      "stdout": {
+        "json": {
+          "invocation": {
+            "json": false,
+            "noInput": false,
+            "command": "init",
+            "example": "film-grida-logo-motion"
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "cli.parse.init-custom-registry",
+    "mode": "parse",
+    "argv": [
+      "init",
+      "my project",
+      "--example=brand-assets-2",
+      "--registry",
+      "https://example.org/registry/v1/index.json",
+      "--sha256",
+      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "--json",
+      "--no-input"
+    ],
+    "expected": {
+      "exit": 0,
+      "stderr": "",
+      "stdout": {
+        "json": {
+          "invocation": {
+            "json": true,
+            "noInput": true,
+            "command": "init",
+            "directory": "my project",
+            "example": "brand-assets-2",
+            "registry": "https://example.org/registry/v1/index.json",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          }
+        }
+      }
     }
   },
   {

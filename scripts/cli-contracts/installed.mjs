@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import {
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   writeFile,
   realpath,
@@ -946,6 +947,19 @@ export async function proveInstalled({ binary, launcher, workdir }) {
     await listen(api, 3041);
     assert.match(await run(["--version"]), /^grida /);
     checks.push("installed_version");
+    const existing = path.join(owned, "existing project");
+    const original = path.join(existing, "keep.txt");
+    await mkdir(existing);
+    await writeFile(original, "original");
+    const occupied = await run(
+      ["init", existing, "--example", "brand-assets", "--json"],
+      { exit: 1 }
+    );
+    assert.equal(occupied.error.code, "destination_exists");
+    assert.deepEqual(await readdir(existing), ["keep.txt"]);
+    assert.equal(await readFile(original, "utf8"), "original");
+    assert.equal(counts.size, 0);
+    checks.push("installed_init_preserves_existing_project");
     const providerKey = "synthetic-elevenlabs-key";
     const configured = await run(
       ["ai", "providers", "configure", "elevenlabs", "--key-stdin", "--json"],

@@ -136,7 +136,12 @@ type RegisterIpcHandlersOptions = {
   open_settings: (section?: DesktopSettingsSection) => void | Promise<void>;
   projects?: Pick<
     DesktopProjects,
-    "list" | "open" | "select" | "removeRecent" | "rememberWorkspace"
+    | "list"
+    | "listExamples"
+    | "open"
+    | "select"
+    | "removeRecent"
+    | "rememberWorkspace"
   >;
   video_projects?: Pick<VideoEditorHost, "admits" | "covers">;
   open_tools: () => void;
@@ -2345,6 +2350,23 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
       event,
       "Video projects are unavailable outside the Videos tab.",
       async (signal, check) => {
+        if (action === "list-examples" && args.length === 1)
+          return projects.listExamples(parent, signal, check);
+        if (
+          action === "create-example" &&
+          args.length === 2 &&
+          typeof id === "string" &&
+          id.length <= 128 &&
+          /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)
+        )
+          return projectUrl(
+            await projects.select(
+              parent,
+              { example: id, signal },
+              check,
+              "film"
+            )
+          );
         if (action === "list" && args.length === 1) {
           const rows = await projects.list();
           check();
@@ -2399,7 +2421,10 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions) {
         video.admits(window) && isVideoProjectsPage(new URL(href)),
       action === "load-cover" || action === "cover-frame"
         ? () => null
-        : action === "create" || action === "open" || action === "open-recent"
+        : action === "create" ||
+            action === "create-example" ||
+            action === "open" ||
+            action === "open-recent"
           ? () => ({ kind: "cancelled" })
           : undefined
     );

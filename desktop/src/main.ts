@@ -71,6 +71,7 @@ import { open_handoff } from "./main/open-handoff";
 import { localOpenFailureMessage } from "./bridge/local-open";
 import { RecentTarget } from "./main/recent-target";
 import { DesktopProjects } from "./main/desktop-projects";
+import { DesktopRegistry } from "./main/desktop-registry";
 import { ProjectHistory } from "./main/project-history";
 import { startup_window } from "./main/startup-window-policy";
 import { DesktopAccountSession } from "./main/account-session";
@@ -1335,6 +1336,15 @@ app.on("ready", async () => {
     servicesSidecarClient.workspaces,
     projectProtectedRoots,
     async (window, action) => {
+      if (typeof action === "object") {
+        const result = await dialog.showSaveDialog(window, {
+          title: "Create Video Project from Example",
+          buttonLabel: "Create Project",
+          defaultPath: path.join(profile.documents, action.example),
+          properties: ["createDirectory"],
+        });
+        return result.canceled ? undefined : result.filePath;
+      }
       const creating = action === "create";
       const result = await dialog.showOpenDialog(window, {
         title: creating
@@ -1348,7 +1358,8 @@ app.on("ready", async () => {
       return result.canceled ? undefined : result.filePaths[0];
     },
     refresh_recent_menu,
-    videoEditor
+    videoEditor,
+    videoEditor ? new DesktopRegistry(profile.resourcesPath) : undefined
   );
   let rendererMigration: Promise<void> | undefined;
   entryWindow = new DesktopEntryWindow({

@@ -57,6 +57,7 @@ generation and rigging) are grouped under `grida ai`.
 
 | Task                                   | Guide                       |
 | -------------------------------------- | --------------------------- |
+| Start a project from an example        | [Examples](./init.md)       |
 | Sign in and manage a Grida session     | [Auth](./auth.md)           |
 | Inspect memberships and cached credits | [Account](./account.md)     |
 | Configure your own provider keys       | [Providers](./providers.md) |

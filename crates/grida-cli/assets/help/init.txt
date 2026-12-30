@@ -1,0 +1,21 @@
+Usage: grida init [directory] --example ID [options]
+
+Download and unpack a project ZIP from https://grida.co/examples.
+Use the full ID from the catalog. Grida accepts any project type.
+By default, Grida creates a folder named after the example ID. The parent
+must exist. Grida refuses an existing destination, even an empty folder.
+
+  grida init --example film-grida-logo-motion
+  grida init my-film --example film-tom-tom
+
+Options:
+  --registry URL   Use a trusted Registry v1 catalog at a public HTTPS URL.
+  --sha256 HEX     Require this ZIP digest (64 lowercase hexadecimal digits).
+  --json           Print one JSON result or error on stdout.
+  --no-input       Run without terminal interaction.
+
+Grida verifies the ZIP size and SHA-256 before extraction. It runs no
+setup scripts and reports the project folder and digest. An optional
+entrypoint comes from the catalog. Grida does not check that it exists.
+
+Documentation: https://grida.co/docs/cli/init
