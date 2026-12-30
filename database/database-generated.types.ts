@@ -4643,18 +4643,21 @@ export type Database = {
       user_project_access_state: {
         Row: {
           document_id: string | null
+          organization_id: number | null
           project_id: number | null
           updated_at: string
           user_id: string
         }
         Insert: {
           document_id?: string | null
+          organization_id?: number | null
           project_id?: number | null
           updated_at?: string
           user_id?: string
         }
         Update: {
           document_id?: string | null
+          organization_id?: number | null
           project_id?: number | null
           updated_at?: string
           user_id?: string
@@ -4665,6 +4668,13 @@ export type Database = {
             columns: ["document_id"]
             isOneToOne: false
             referencedRelation: "document"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "user_project_access_state_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organization"
             referencedColumns: ["id"]
           },
           {
@@ -5040,6 +5050,12 @@ export type Database = {
           p_document_id?: string
           p_organization_name: string
           p_project_name: string
+        }
+        Returns: undefined
+      }
+      workspace_mark_org_access: {
+        Args: {
+          p_organization_name: string
         }
         Returns: undefined
       }

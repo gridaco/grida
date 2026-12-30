@@ -23,17 +23,28 @@ export async function GET(req: NextRequest) {
     .select(
       `
         *,
+        organization:organization(*),
         project:project(*, organization:organization(*)),
         document:document(*)
       `
     )
     .single();
 
-  if (state && state.project) {
+  if (state?.project) {
     const r = link(origin, {
       document_id: state.document_id,
-      project_name: state.project?.name,
+      project_name: state.project.name,
       organization_name: state.project.organization.name,
+    });
+
+    return NextResponse.redirect(r, {
+      status: 307,
+    });
+  }
+
+  if (state?.organization) {
+    const r = link(origin, {
+      organization_name: state.organization.name,
     });
 
     return NextResponse.redirect(r, {
