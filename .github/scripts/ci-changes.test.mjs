@@ -568,12 +568,37 @@ test("Models selection happens once and targets use only the exact record before
   }
 });
 
+test("a fork approval can count as attempt one before Models selection runs", () => {
+  const select = workflow("models.yml");
+  assert.match(
+    select,
+    /id: approval\s+if: github\.event_name == 'pull_request' && github\.run_attempt == '2' && inputs\.models_run_id == ''/
+  );
+  assert.match(
+    select,
+    /actions\/runs\/\$GITHUB_RUN_ID\/attempts\/1" --jq '\.conclusion'/
+  );
+  assert.match(
+    select,
+    /id: restore\s+if: \(github\.run_attempt != '1' && steps\.approval\.outputs\.result != 'action_required'\) \|\| inputs\.models_run_id != ''/
+  );
+  assert.match(
+    select,
+    /if: github\.run_attempt == '1' \|\| steps\.approval\.outputs\.result == 'action_required'\s+uses: actions\/upload-artifact/
+  );
+});
+
 test("linked and retried releases reuse the selected Models archive through assembly", () => {
   const select = workflow("models.yml");
   assert.match(
     select,
-    /github\.run_attempt == '1' && inputs\.models_run_id == ''[\s\S]+setup\.py --refresh/
+    /steps\.restore\.outcome == 'success'\s+run: .*setup\.py --release-file/
   );
+  assert.match(
+    select,
+    /steps\.restore\.outcome == 'skipped'[\s\S]+setup\.py --refresh/
+  );
+  assert.doesNotMatch(select, /continue-on-error/);
   assert.match(
     select,
     /github\.run_attempt != '1' && github\.run_id \|\| inputs\.models_run_id/
