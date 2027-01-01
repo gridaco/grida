@@ -79,7 +79,7 @@ it.each(["chat_selection_revision_changed", "session_queue_full"])(
   }
 );
 
-it("forwards Film recent outcomes and limits removal to the Videos route", async () => {
+it("limits Film recents and example requests to the Videos route", async () => {
   vi.resetModules();
   ipc.expose.mockClear();
   ipc.invoke.mockClear();
@@ -111,11 +111,32 @@ it("forwards Film recent outcomes and limits removal to the Videos route", async
       "remove-recent",
       id
     );
+    const example = { id: "film-tom-tom", name: "Tom Tom" };
+    ipc.invoke.mockResolvedValueOnce([example]).mockResolvedValueOnce({
+      kind: "cancelled",
+    });
+    await expect(projects.listExamples()).resolves.toEqual([example]);
+    expect(ipc.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.VIDEO_PROJECTS,
+      "list-examples"
+    );
+    await expect(projects.createFromExample(example.id)).resolves.toEqual({
+      kind: "cancelled",
+    });
+    expect(ipc.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.VIDEO_PROJECTS,
+      "create-example",
+      example.id
+    );
     location.search = "";
+    await expect(projects.listExamples()).rejects.toThrow("Videos tab");
+    await expect(projects.createFromExample(example.id)).rejects.toThrow(
+      "Videos tab"
+    );
     await expect(projects.removeRecentProject(id)).rejects.toThrow(
       "Videos tab"
     );
-    expect(ipc.invoke).toHaveBeenCalledTimes(2);
+    expect(ipc.invoke).toHaveBeenCalledTimes(4);
   } finally {
     process.argv = originalArgv;
   }

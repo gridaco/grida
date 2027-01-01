@@ -24,10 +24,13 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 mod gg_chat;
+mod registry;
 
 #[cfg(test)]
 #[path = "http_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{fixture, received};
 #[path = "http_wire.rs"]
 mod wire;
 
@@ -129,6 +132,8 @@ pub struct Transport {
     tls: Arc<rustls::ClientConfig>,
     #[cfg(test)]
     fixture: Option<SocketAddr>,
+    #[cfg(test)]
+    body_progress: Option<tokio::sync::watch::Sender<usize>>,
 }
 
 impl Transport {
@@ -149,6 +154,8 @@ impl Transport {
             tls: Arc::new(tls),
             #[cfg(test)]
             fixture: None,
+            #[cfg(test)]
+            body_progress: None,
         })
     }
 
@@ -572,6 +579,10 @@ impl Transport {
                 {
                     bytes.truncate(end);
                     break;
+                }
+                #[cfg(test)]
+                if let Some(progress) = &self.body_progress {
+                    progress.send_replace(bytes.len());
                 }
             }
         }

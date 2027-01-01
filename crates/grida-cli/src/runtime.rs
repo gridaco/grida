@@ -6,6 +6,7 @@ mod chat;
 #[cfg(unix)]
 mod fx;
 mod gateway;
+mod init;
 
 use crate::{
     credentials::Credentials,
@@ -146,9 +147,9 @@ pub async fn run(invocation: Invocation) -> Result<Output> {
         flag.store(true, Ordering::SeqCst);
         signal_token.cancel();
     });
-    // The saved-chat owner already has its execution authority. Don't even
-    // collect the account or provider environment for this client.
+    // Saved chats and public examples need no account or provider environment.
     let result = match invocation.command {
+        Command::Init(args) => init::run(args, &token).await,
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::AgentChat(command) => chat::run(command, invocation.options, &token).await,
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]

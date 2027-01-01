@@ -7,6 +7,7 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { bindViewer } from "@nothing-sdk/editor/electron-main";
+import { VideoDocument } from "../bridge/video-document";
 import {
   VIDEO_EDITOR_FOCUS,
   VIDEO_EXPORT,
@@ -62,10 +63,10 @@ function viewerContents(
     },
     ipc: {
       handle: (channel, listener) =>
-        ipc.handle(channel, (event, ...args) => {
+        ipc.handle(channel, async (event, ...args) => {
           if (!current(event.senderFrame))
             throw new Error("Video project request denied.");
-          return listener(event, ...args);
+          return VideoDocument.pack(channel, await listener(event, ...args));
         }),
       removeHandler: ipc.removeHandler.bind(ipc),
     },
@@ -238,6 +239,7 @@ export class VideoEditorHost {
           project: grant.target.path,
           rendererURL: url,
           editor: true,
+          shaders: { allowed: true, ask: async () => true },
           chooseExportPath,
           async chooseExportDestination(filename: string) {
             const selectedPath = await chooseExportPath(filename);

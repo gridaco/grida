@@ -4,16 +4,23 @@ import type {
   ProtectedRoots,
   WorkspaceDirectoryIdentity,
 } from "@grida/daemon/server";
-import type { BrowserWindow } from "electron";
+import type { BrowserWindow, WebFrameMain } from "electron";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import type { LocalOpenOutcome } from "../bridge/local-open";
+import type { VideoExample } from "../bridge/video-comment";
+import type { DesktopRegistry } from "./desktop-registry";
 import type { ProjectHistory } from "./project-history";
 import { RecentTarget } from "./recent-target";
 import type { VideoEditorHost } from "./video-editor-host";
 
 export class DesktopProjects {
   private selecting = false;
+  private readonly examples = new WeakMap<
+    WebFrameMain,
+    Awaited<ReturnType<DesktopRegistry["list"]>>
+  >();
+  private readonly listing = new WeakMap<WebFrameMain, AbortSignal>();
 
   constructor(
     private readonly history: ProjectHistory,
@@ -27,17 +34,48 @@ export class DesktopProjects {
     private readonly protectedRoots: Pick<ProtectedRoots, "overlaps">,
     private readonly pick: (
       window: BrowserWindow,
-      action: "open" | "create"
+      action: "open" | "create" | { example: string }
     ) => Promise<string | undefined>,
     private readonly historyChanged: () => void,
     private readonly film?: Pick<
       VideoEditorHost,
       "supports" | "prepare" | "create" | "open"
-    >
+    >,
+    private readonly registry?: Pick<DesktopRegistry, "list" | "install">
   ) {}
 
   list() {
     return this.history.list();
+  }
+
+  async listExamples(
+    window: BrowserWindow,
+    signal: AbortSignal,
+    check: () => void
+  ): Promise<readonly VideoExample[]> {
+    const frame = window.webContents.mainFrame;
+    // A new visit can reuse the frame before the cancelled helper exits.
+    const active = this.listing.get(frame);
+    if (
+      !this.film ||
+      !this.registry ||
+      signal.aborted ||
+      (active && !active.aborted)
+    )
+      throw new Error("Video examples are unavailable.");
+    this.listing.set(frame, signal);
+    try {
+      const rows = await this.registry.list(signal);
+      signal.throwIfAborted();
+      check();
+      // Only Main keeps the pin for the release shown to this frame.
+      this.examples.set(frame, rows);
+      return rows.map(({ sha256: _pin, ...example }) => example);
+    } catch {
+      throw new Error("Video examples are unavailable.");
+    } finally {
+      if (this.listing.get(frame) === signal) this.listing.delete(frame);
+    }
   }
 
   async removeRecent(id: string, check: () => void) {
@@ -61,13 +99,20 @@ export class DesktopProjects {
 
   async select(
     window: BrowserWindow,
-    action: "open" | "create",
+    action: "open" | "create" | { example: string; signal: AbortSignal },
     check: () => void,
     kind: "film"
   ): Promise<LocalOpenOutcome<DesktopProjects.Destination>> {
     if (this.selecting) return { kind: "cancelled" };
     this.selecting = true;
     try {
+      if (typeof action === "object")
+        return await this.createFromExample(
+          window,
+          action.example,
+          action.signal,
+          check
+        );
       const selected = await this.pick(window, action);
       check();
       return selected
@@ -81,6 +126,73 @@ export class DesktopProjects {
         : { kind: "cancelled" };
     } finally {
       this.selecting = false;
+    }
+  }
+
+  private async createFromExample(
+    window: BrowserWindow,
+    id: string,
+    signal: AbortSignal,
+    check: () => void
+  ): Promise<LocalOpenOutcome<DesktopProjects.Destination>> {
+    const example = this.examples
+      .get(window.webContents.mainFrame)
+      ?.find((row) => row.id === id);
+    const failed = {
+      kind: "unavailable",
+      reason: "example-unavailable",
+    } as const;
+    if (!this.registry || !example) return failed;
+    try {
+      const selected = await this.pick(window, { example: example.id });
+      check();
+      if (!selected) return { kind: "cancelled" };
+      const leaf = path.basename(selected);
+      if (!path.isAbsolute(selected) || !leaf || leaf === "." || leaf === "..")
+        return failed;
+      const parent = await RecentTarget.select(path.dirname(selected));
+      if (parent.kind !== "available" || !parent.target.directory)
+        return failed;
+      const destination = path.join(parent.target.path, leaf);
+      if (this.protectedRoots.overlaps(destination)) return failed;
+      check();
+      const result = await this.registry.install(
+        example,
+        destination,
+        parent.target.identity,
+        signal
+      );
+      check();
+      if (result.kind === "cancelled") return { kind: "cancelled" };
+      if (result.kind === "destination-exists")
+        return { kind: "invalid", reason: "destination-exists" };
+      if (!(await RecentTarget.verify(parent.target)))
+        return { kind: "replaced" };
+
+      // Let the existing Film host prepare the declared file or the installed
+      // folder. Never search for a different project in a multi-project ZIP.
+      const entry = result.entrypoint;
+      if (
+        entry !== null &&
+        (entry.includes("\\") ||
+          entry.includes(":") ||
+          entry
+            .split("/")
+            .some((part) => !part || part === "." || part === ".."))
+      )
+        return failed;
+      const filename =
+        entry === null ? destination : path.join(destination, entry);
+      check();
+      return await this.openSelection(
+        window,
+        { path: filename },
+        check,
+        "film",
+        "installed"
+      );
+    } catch {
+      return signal.aborted ? { kind: "cancelled" } : failed;
     }
   }
 
@@ -98,7 +210,7 @@ export class DesktopProjects {
     source: DesktopProjects.Source,
     check: () => void,
     requestedKind: "film" | undefined,
-    action: "open" | "create"
+    action: "open" | "create" | "installed"
   ): Promise<LocalOpenOutcome<DesktopProjects.Destination>> {
     const recent =
       "recentId" in source
@@ -108,7 +220,7 @@ export class DesktopProjects {
     check();
     if (!filename) return { kind: "missing" };
 
-    const selected = await (recent
+    const selected = await (recent || action === "installed"
       ? RecentTarget.read(filename)
       : RecentTarget.select(filename));
     check();
@@ -139,12 +251,14 @@ export class DesktopProjects {
       return { kind: "unavailable", name };
 
     // A chosen timeline can resolve to its project folder for the viewer.
-    // Workspace authority still comes from the original selection.
+    // An example installation grants the new folder. Picking just a file
+    // still doesn't grant its parent.
     const root = target.directory ? target.path : path.dirname(target.path);
     let workspace: Workspace | undefined;
     try {
       workspace =
-        !recent && selection.directory
+        !recent &&
+        (selection.directory || (action === "installed" && target.directory))
           ? await this.workspaces.openSelected(root, target.identity)
           : await this.workspaces.reopen(root);
     } catch (error) {

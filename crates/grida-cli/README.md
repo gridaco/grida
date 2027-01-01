@@ -3,7 +3,8 @@
 The Rust implementation of the independent `grida` executable. The npm launcher
 and package metadata live in
 [`packages/grida-cli`](https://github.com/gridaco/grida/tree/main/packages/grida-cli).
-The crate implements auth and custody commands, account and organization reads,
+The crate implements example project installation, auth and custody commands,
+account and organization reads,
 provider configuration, model/voice discovery, image/video/music/sound/speech/3D
 generation, Tripo/GG rigging, Gateway-backed native agent execution and
 access to saved chats through their running owner.
@@ -26,6 +27,11 @@ access to saved chats through their running owner.
   `files.rs` bounds explicit local file/stdin reads and publishes artifacts and
   receipts without overwriting existing files. Output preflight precedes authority
   acquisition and paid submission.
+- `runtime/init.rs` supplies the [examples command](../../docs/cli/init.md)
+  defaults and reports the installed folder, digest and optional entrypoint.
+  [grida-registry](../grida-registry) resolves the ID, verifies the download
+  and extracts the ZIP into a new folder. `http/registry.rs` streams anonymous
+  HTTPS responses to the library without redirects.
 - `http.rs` and `http_wire.rs` own fixed route/header admission, public DNS answer
   validation and address pinning, original-name TLS verification, and bounded
   HTTP/1 parsing. Connections have no ambient proxy, cookie jar, pool or automatic
@@ -147,6 +153,15 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
 cargo build --workspace --locked
+```
+
+Normal example installer tests use synthetic ZIP files and a local TLS fixture.
+For release acceptance, run the following check with public network access.
+It installs Logo Motion, Tom Tom and Stellar Parallax into a temporary directory
+and compares each result with the live catalog, including the optional entrypoint.
+
+```sh
+cargo test --locked -p grida-cli --test init -- --ignored --nocapture
 ```
 
 The workspace pins its toolchain in

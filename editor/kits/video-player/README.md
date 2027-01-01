@@ -11,7 +11,8 @@ import { VideoPlayer } from "@/kits/video-player";
 ```
 
 The player loads metadata and waits for **Play** unless `autoPlay` is set.
-An optional `poster` supplies a still. Set `active={false}` to pause an
+An optional `poster` supplies a still. Use `crossOrigin="anonymous"` for
+public media served with CORS headers. Set `active={false}` to pause an
 inactive tab without losing its position. Changing `src` starts a new player.
 Use `onError` for a surface-specific fallback when the source fails to load.
 

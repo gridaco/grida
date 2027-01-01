@@ -104,6 +104,9 @@ https://github.com/RustCrypto/block-modes
 cc 1.5.1 — MIT OR Apache-2.0
 https://github.com/rust-lang/cc-rs
 
+cfg_aliases 0.2.2 — MIT
+https://github.com/katharostech/cfg_aliases
+
 cfg-if 1.0.5 — MIT OR Apache-2.0
 https://github.com/rust-lang/cfg-if
 
@@ -139,6 +142,9 @@ https://github.com/smol-rs/concurrent-queue
 
 const-oid 0.10.2 — Apache-2.0 OR MIT
 https://github.com/RustCrypto/formats
+
+constant_time_eq 0.6.2 — CC0-1.0 OR MIT-0 OR Apache-2.0
+https://codeberg.org/cesarb/constant_time_eq
 
 convert_case 0.10.0 — MIT
 https://github.com/rutrum/convert-case
@@ -461,6 +467,9 @@ https://github.com/tokio-rs/mio
 moxcms 0.8.1 — BSD-3-Clause OR Apache-2.0
 https://github.com/awxkee/moxcms.git
 
+nix 0.32.0 — MIT
+https://github.com/nix-rust/nix
+
 notify-types 2.3.1 — MIT OR Apache-2.0
 https://github.com/notify-rs/notify.git
 
@@ -631,6 +640,9 @@ https://github.com/rustls/webpki
 
 rustls 0.23.45 — Apache-2.0 OR ISC OR MIT
 https://github.com/rustls/rustls
+
+rustversion 1.0.23 — MIT OR Apache-2.0
+https://github.com/dtolnay/rustversion
 
 same-file 1.0.6 — Unlicense OR MIT
 https://github.com/BurntSushi/same-file
@@ -854,6 +866,9 @@ https://github.com/seanmonstar/try-lock
 tungstenite 0.30.0 — MIT OR Apache-2.0
 https://github.com/snapview/tungstenite-rs
 
+typed-path 0.13.0 — MIT OR Apache-2.0
+https://github.com/chipsenkbeil/typed-path
+
 typenum 1.20.1 — MIT OR Apache-2.0
 https://github.com/paholg/typenum
 
@@ -976,6 +991,12 @@ https://github.com/unicode-org/icu4x
 
 zerovec 0.11.8 — Unicode-3.0
 https://github.com/unicode-org/icu4x
+
+zip 9.10.1 — MIT
+https://github.com/zip-rs/zip2
+
+zlib-rs 0.6.8 — Zlib
+https://github.com/trifectatechfoundation/zlib-rs
 
 zmij 1.0.23 — MIT
 https://github.com/dtolnay/zmij
@@ -3056,6 +3077,7 @@ Upstream notice: ref-cast-impl@1.0.27/LICENSE-MIT
 Upstream notice: ref-cast@1.0.27/LICENSE-MIT
 Upstream notice: rustc-hash@2.1.3/LICENSE-MIT
 Upstream notice: rustix@1.1.5/LICENSE-MIT
+Upstream notice: rustversion@1.0.23/LICENSE-MIT
 Upstream notice: semver@1.0.28/LICENSE-MIT
 Upstream notice: serde@1.0.229/LICENSE-MIT
 Upstream notice: serde_core@1.0.229/LICENSE-MIT
@@ -3070,6 +3092,7 @@ Upstream notice: thiserror-impl@1.0.69/LICENSE-MIT
 Upstream notice: thiserror-impl@2.0.21/LICENSE-MIT
 Upstream notice: thiserror@1.0.69/LICENSE-MIT
 Upstream notice: thiserror@2.0.21/LICENSE-MIT
+Upstream notice: typed-path@0.13.0/LICENSE-MIT
 Upstream notice: unicode-ident@1.0.26/LICENSE-MIT
 Upstream notice: zmij@1.0.23/LICENSE-MIT
 Upstream notice: zvariant_utils@4.2.0/LICENSE
@@ -3902,6 +3925,21 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+
+========================================================================
+MIT: cfg_aliases@0.2.2
+Upstream notice: cfg_aliases@0.2.2/LICENSE
+========================================================================
+MIT License
+
+Copyright (c) 2020 Katharos Technology
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
@@ -5771,6 +5809,34 @@ THE SOFTWARE.
 
 
 ========================================================================
+MIT: zip@9.10.1
+Upstream notice: zip@9.10.1/LICENSE
+========================================================================
+The MIT License (MIT)
+
+Copyright (c) 2014 Mathijs van de Nes
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+========================================================================
+Upstream notice: constant_time_eq@0.6.2/LICENSE-CC0
 Upstream notice: dunce@1.0.5/LICENSE
 ========================================================================
 Creative Commons Legal Code
@@ -6116,6 +6182,31 @@ Apache License
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+
+========================================================================
+Upstream notice: zlib-rs@0.6.8/LICENSE
+Zlib: zlib-rs@0.6.8
+========================================================================
+(C) 2024 Trifecta Tech Foundation
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
 
 
 ========================================================================
@@ -7982,6 +8073,7 @@ THE SOFTWARE.
 ========================================================================
 Upstream notice: anyhow@1.0.104/LICENSE-APACHE
 Upstream notice: async-trait@0.1.92/LICENSE-APACHE
+Upstream notice: constant_time_eq@0.6.2/LICENSE-APACHE
 Upstream notice: dyn-clone@1.0.20/LICENSE-APACHE
 Upstream notice: itoa@1.0.18/LICENSE-APACHE
 Upstream notice: libc@0.2.189/LICENSE-APACHE
@@ -7992,6 +8084,7 @@ Upstream notice: quote@1.0.47/LICENSE-APACHE
 Upstream notice: ref-cast-impl@1.0.27/LICENSE-APACHE
 Upstream notice: ref-cast@1.0.27/LICENSE-APACHE
 Upstream notice: rustc-hash@2.1.3/LICENSE-APACHE
+Upstream notice: rustversion@1.0.23/LICENSE-APACHE
 Upstream notice: semver@1.0.28/LICENSE-APACHE
 Upstream notice: serde@1.0.229/LICENSE-APACHE
 Upstream notice: serde_core@1.0.229/LICENSE-APACHE
@@ -8006,6 +8099,7 @@ Upstream notice: thiserror-impl@1.0.69/LICENSE-APACHE
 Upstream notice: thiserror-impl@2.0.21/LICENSE-APACHE
 Upstream notice: thiserror@1.0.69/LICENSE-APACHE
 Upstream notice: thiserror@2.0.21/LICENSE-APACHE
+Upstream notice: typed-path@0.13.0/LICENSE-APACHE
 Upstream notice: unicode-ident@1.0.26/LICENSE-APACHE
 ========================================================================
 Apache License
@@ -10841,6 +10935,33 @@ freely, subject to the following restrictions:
 
 
 ========================================================================
+MIT: nix@0.32.0
+Upstream notice: nix@0.32.0/LICENSE
+========================================================================
+The MIT License (MIT)
+
+Copyright (c) 2015 Carl Lerche + nix-rust Authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+========================================================================
 Upstream notice: reqwest@0.13.5/LICENSE-MIT
 ========================================================================
 Copyright (c) 2016-2026 Sean McArthur
@@ -10926,7 +11047,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
-Apache-2.0: agent-client-protocol-derive@5.0.0, agent-client-protocol-schema@1.15.1, agent-client-protocol@5.0.0, agent-kit-core@0.1.0, agent-kit-providers@0.1.0, agent-kit-runtime@0.1.0, agent-kit-sandbox@0.1.0, agent-kit-sessions@0.1.0, agent-kit-store-sqlite@0.1.0, anyhow@1.0.104, async-trait@0.1.92, aws-lc-sys@0.45.0, document-features@0.2.12, dunce@1.0.5, dyn-clone@1.0.20, fdeflate@0.3.7, grida-agent-master@0.1.0, grida-agent@0.1.0, grida-ai@0.1.0, grida-auth@0.1.0, grida-cli@0.21.0, ident_case@1.0.1, image-webp@0.2.4, image@0.25.10, itoa@1.0.18, libc@0.2.189, litrs@1.0.0, miniz_oxide@0.8.9, miniz_oxide@0.9.1, num-conv@0.2.2, objc2-core-foundation@0.3.2, objc2-core-services@0.3.2, pastey@0.2.3, pin-project-internal@1.1.13, pin-project-lite@0.2.17, pin-project@1.1.13, proc-macro2@1.0.107, quote@1.0.47, rand@0.10.3, rand@0.8.8, ref-cast-impl@1.0.27, ref-cast@1.0.27, rmcp@3.9.0, rustc-hash@2.1.3, semver@1.0.28, serde@1.0.229, serde_core@1.0.229, serde_derive@1.0.229, serde_derive_internals@0.30.0, serde_json@1.0.151, serde_path_to_error@0.1.20, serde_repr@0.1.21, shlex@2.0.1, syn@2.0.119, syn@3.0.6, sync_wrapper@1.0.2, thiserror-impl@1.0.69, thiserror-impl@2.0.21, thiserror@1.0.69, thiserror@2.0.21, time-core@0.1.9, time@0.3.55, unicode-ident@1.0.26
+Apache-2.0: agent-client-protocol-derive@5.0.0, agent-client-protocol-schema@1.15.1, agent-client-protocol@5.0.0, agent-kit-core@0.1.0, agent-kit-providers@0.1.0, agent-kit-runtime@0.1.0, agent-kit-sandbox@0.1.0, agent-kit-sessions@0.1.0, agent-kit-store-sqlite@0.1.0, anyhow@1.0.104, async-trait@0.1.92, aws-lc-sys@0.45.0, constant_time_eq@0.6.2, document-features@0.2.12, dunce@1.0.5, dyn-clone@1.0.20, fdeflate@0.3.7, grida-agent-master@0.1.0, grida-agent@0.1.0, grida-ai@0.1.0, grida-auth@0.1.0, grida-cli@0.22.0, grida-registry@0.1.0, ident_case@1.0.1, image-webp@0.2.4, image@0.25.10, itoa@1.0.18, libc@0.2.189, litrs@1.0.0, miniz_oxide@0.8.9, miniz_oxide@0.9.1, num-conv@0.2.2, objc2-core-foundation@0.3.2, objc2-core-services@0.3.2, pastey@0.2.3, pin-project-internal@1.1.13, pin-project-lite@0.2.17, pin-project@1.1.13, proc-macro2@1.0.107, quote@1.0.47, rand@0.10.3, rand@0.8.8, ref-cast-impl@1.0.27, ref-cast@1.0.27, rmcp@3.9.0, rustc-hash@2.1.3, rustversion@1.0.23, semver@1.0.28, serde@1.0.229, serde_core@1.0.229, serde_derive@1.0.229, serde_derive_internals@0.30.0, serde_json@1.0.151, serde_path_to_error@0.1.20, serde_repr@0.1.21, shlex@2.0.1, syn@2.0.119, syn@3.0.6, sync_wrapper@1.0.2, thiserror-impl@1.0.69, thiserror-impl@2.0.21, thiserror@1.0.69, thiserror@2.0.21, time-core@0.1.9, time@0.3.55, typed-path@0.13.0, unicode-ident@1.0.26
 Upstream notice: document-features@0.2.12/LICENSE-APACHE
 ========================================================================
 Apache License
@@ -12509,6 +12630,25 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+
+========================================================================
+Upstream notice: constant_time_eq@0.6.2/LICENSE-MIT0
+========================================================================
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================

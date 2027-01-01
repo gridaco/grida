@@ -1015,6 +1015,32 @@ Library bridge. An authorized native tool can open a selected original through
 the separate read operation. This selection grants no provider URL or
 filesystem access.
 
+**Video examples.** The authenticated Videos frame can request a list of
+example IDs with display text, project sizes, film metadata and validated
+media URLs, then select one listed ID. Main retains the
+ZIP digests for that frame and obtains a new project path through a native
+dialog. The renderer cannot supply a catalog, artifact URL, hash or path.
+Main checks the destination against protected roots and binds the selected
+parent directory identity to the install.
+
+The helper resolves the thumbnail, preview and film against the catalog's
+`assetBase`. It checks the declared type and content-addressed path for
+each asset. Main accepts only the matching filename under
+`https://examples.grida.co/assets/<sha256>/`. The renderer loads those
+public assets with anonymous CORS. The CSP allows the CDN's `/assets/`
+prefix only for images and media. Viewing a preview grants no installation
+or filesystem access.
+
+The fixed, one-shot Desktop registry helper receives one bounded request
+over private stdin. It has no account or provider credentials. Navigation
+or teardown closes the pipe to cancel the operation. Its only network
+destinations are the public examples catalog on `grida.co` and ZIPs on
+`examples.grida.co`. It pins validated public addresses, verifies TLS and
+rejects redirects. The shared installer applies the verification, staging
+and exclusive publication rules in GRIDA-SEC-013. After installation, Main
+admits only the declared relative entrypoint or the new folder through the
+existing video project opener. Only a ready viewer records a recent project.
+
 **Auto-created projects (managed root).** The reference-first home lets a
 newcomer start without choosing a folder: it posts to `POST /workspaces/create`,
 which mints a new **empty** project directory (just the folder — no `.canvas`,
@@ -1466,6 +1492,21 @@ actions.
   [signing rules](desktop/python/distribution/signing.mjs) permit Python
   to load external native libraries. The installer and libraries gain no
   entitlements. The Electron host's profile is unchanged.
+- The [Videos bridge](desktop/src/bridge/video-comment.ts) and
+  [IPC handlers](desktop/src/main/ipc-handlers.ts) restrict example requests
+  to the Videos tab. The [gallery](desktop/renderer/video-example-gallery.tsx)
+  and [preview player](editor/scaffolds/desktop/home/gallery-video.tsx)
+  use the [bundled renderer's media policy](desktop/src/main/bundled-renderer.ts).
+  [Desktop projects](desktop/src/main/desktop-projects.ts)
+  owns the selected release and picker. The [registry process adapter](desktop/src/main/desktop-registry.ts)
+  and [pipe tests](desktop/src/main/desktop-registry.test.ts) cover the fixed
+  executable, request limits and cancellation. The [native helper](crates/grida-desktop-registry/src/main.rs)
+  and [network adapter](crates/grida-desktop-registry/src/http.rs) restrict
+  requests to the official registry. [Helper tests](crates/grida-desktop-registry/src/tests.rs)
+  and [process tests](crates/grida-desktop-registry/tests/process.rs) check
+  the protocol with [local fixtures](crates/grida-desktop-registry/tests/support/mod.rs).
+  The [shared destination checks](crates/grida-registry/src/destination.rs)
+  retain parent and staging identities through publication.
 - The [Film declaration](extensions/desktop-film/extension.json) identifies the
   supported native packages and fixed host and CLI paths. The [Film stager](desktop/scripts/bundled-film.mjs)
   stages and verifies the native closure outside ASAR. The [Film resolver](desktop/film-extension.mjs)
@@ -1475,7 +1516,10 @@ actions.
   inventory. The command projection exposes `nothing` on the shell search path and
   keeps its media helpers in the accompanying read-only runtime directory.
   The [video project host](desktop/src/main/video-editor-host.ts)
-  binds the viewer bridge to the selected film and admitted frame. The
+  binds the viewer bridge to the selected film and admitted frame.
+  The [document adapter](desktop/src/bridge/video-document.ts) and its
+  [tests](desktop/src/bridge/video-document.test.ts) cover JSON snapshot transfer
+  on admitted viewer replies. The
   [Film Chat host](desktop/src/main/video-chat-host.ts) publishes an existing
   registered workspace to that frame and leaves chat authorization with the
   Desktop chat bridge. The [Film cover host](desktop/src/main/video-project-covers.ts)
@@ -4603,8 +4647,9 @@ release requirement.
 
 **What it protects.** An independent `grida` process consumes explicit BYOK keys
 or a scoped GG grant and writes generated media to a user-selected local directory.
-Provider data cannot choose credential destinations or output filenames. Account
-credentials stay with GRIDA-SEC-010; GG's cryptographic scope stays with
+Provider data cannot choose credential destinations or output filenames.
+An examples registry can supply project contents only inside a new folder.
+Account credentials stay with GRIDA-SEC-010. GG's cryptographic scope stays with
 GRIDA-SEC-006. This is a CLI host boundary, separate from the Electron renderer,
 sidecar channel and OS sandbox in GRIDA-SEC-004.
 
@@ -4753,6 +4798,21 @@ generation receipts without a fixed projection.
    dist-tags, at most daily, from a detached process with an empty environment. It
    sends no identifier, writes only its own record under the Grida home, and never
    changes a command's input, output or exit status.
+8. **Example installation.** The default catalog or an explicit trusted
+   `--registry` selects a Registry v1 snapshot. Anonymous HTTPS GETs use the
+   public-address and TLS checks above with no redirects. The only artifact
+   request is for the selected ZIP under the declared asset base. A missing
+   object permits one fresh resolution of the same ID with the same caller pin.
+   The installer bounds the catalog to 2 MiB and the ZIP to 256 MiB. It checks
+   the path digest, streamed size and SHA-256 before reading ZIP entries.
+   It accepts only regular files and directories with distinct portable paths,
+   limits the tree to 10,000 entries including parents, and checks both declared
+   and actual output against 256 MiB per file and 1 GiB total. It runs no
+   project code. A private sibling staging directory and exclusive rename keep
+   partial projects out of the destination, even if the destination appears
+   during transfer. An optional entrypoint is relative path metadata. The
+   installer neither opens the path nor requires a matching file in the ZIP.
+   The catalog's hash alone cannot authenticate a custom publisher.
 
 **Limits and verification.** The executable, SDK dependencies, runtime, OS trust
 store, process environment and same-user code are trusted. This is not an OS
@@ -4802,6 +4862,18 @@ those services or replace GRIDA-SEC-011's real local OAuth proof.
   non-success bodies are discarded at headers. The exact Vercel video route
   closes after its first complete SSE data event using the shared incremental
   framer, so an open upstream socket cannot withhold an already delivered result.
+- The [init command](crates/grida-cli/src/runtime/init.rs) uses the shared
+  [registry host contract](crates/grida-registry/README.md).
+  Its [anonymous downloads](crates/grida-cli/src/http/registry.rs) stream
+  into the registry's [bounded response sink](crates/grida-registry/src/transport.rs).
+  The shared [catalog](crates/grida-registry/src/catalog.rs),
+  [installer](crates/grida-registry/src/lib.rs),
+  [destination checks](crates/grida-registry/src/destination.rs) and
+  [ZIP reader](crates/grida-registry/src/archive.rs) enforce the snapshot,
+  verification and publication rules. [Installation tests](crates/grida-registry/src/tests.rs)
+  and [archive tests](crates/grida-registry/src/archive/tests.rs) exercise
+  those boundaries alongside the [local TLS fixture](crates/grida-cli/src/runtime/init/tests.rs)
+  and installed CLI checks.
 - [Provider credential owner](crates/grida-cli/src/credentials.rs) and
   [tests](crates/grida-cli/src/credentials.rs) — scoped process
   inputs, safe presence metadata and invocation cleanup.

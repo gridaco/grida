@@ -362,6 +362,7 @@ it("lists cover availability and loads a cover from the Videos route", async () 
         },
       ],
       open: async () => ({ kind: "cancelled" }),
+      listExamples: async () => [],
       select: async () => ({ kind: "cancelled" }),
       removeRecent: async () => ({ removed: false }),
       rememberWorkspace: async () => {},
@@ -388,6 +389,86 @@ it("lists cover availability and loads a cover from the Videos route", async () 
     expect.any(AbortSignal),
     expect.any(Function)
   );
+});
+
+it("only accepts a Videos example ID and revokes its install on navigation", async () => {
+  type Projects = NonNullable<
+    Parameters<typeof registerIpcHandlers>[0]["projects"]
+  >;
+  const listExamples = vi
+    .fn<Projects["listExamples"]>()
+    .mockResolvedValue([{ id: "some-example", name: "Sample" }]);
+  const select = vi.fn<Projects["select"]>().mockResolvedValue({
+    kind: "opened",
+    destination: {
+      kind: "film",
+      href: "/desktop/workspace?video=1&project=example",
+    },
+  });
+  const f = setup(
+    undefined,
+    undefined,
+    undefined,
+    {
+      admits: (window) => window === fixture.window,
+      covers: new VideoProjectCovers(
+        "/fixture/nothing-host",
+        async () => undefined
+      ),
+    },
+    {
+      listExamples,
+      select,
+      list: async () => [],
+      open: async () => ({ kind: "cancelled" }),
+      removeRecent: async () => ({ removed: false }),
+      rememberWorkspace: async () => {},
+    }
+  );
+  const request = (...args: unknown[]) =>
+    f.hook(IPC_CHANNELS.VIDEO_PROJECTS, ...args);
+  expect(() => request("list-examples")).toThrow("denied");
+  expect(() => request("create-example", "some-example")).toThrow("denied");
+  f.mainFrame.url = "grida-app://desktop/desktop/welcome";
+  await expect(request("list-examples")).rejects.toThrow(
+    "outside the Videos tab"
+  );
+  f.mainFrame.url = `grida-app://desktop${VIDEO_PROJECTS_PATH}`;
+  for (const args of [
+    ["list-examples", "https://untrusted.example"],
+    ["create-example", "../some-example"],
+    ["create-example", "some-example", "/arbitrary"],
+    ["create-example", { id: "some-example" }],
+  ])
+    await expect(request(...args)).rejects.toThrow(
+      "Invalid video project request"
+    );
+  expect(listExamples).not.toHaveBeenCalled();
+  expect(select).not.toHaveBeenCalled();
+  await expect(request("list-examples")).resolves.toEqual([
+    { id: "some-example", name: "Sample" },
+  ]);
+  await expect(request("create-example", "some-example")).resolves.toEqual({
+    kind: "opened",
+    destination: "/desktop/workspace?video=1&project=example",
+  });
+  expect(select).toHaveBeenCalledWith(
+    fixture.window,
+    { example: "some-example", signal: expect.any(AbortSignal) },
+    expect.any(Function),
+    "film"
+  );
+  select.mockImplementationOnce(async (_window, action) => {
+    f.event.sender.emit("did-start-navigation", { isMainFrame: true });
+    expect(typeof action === "object" && action.signal.aborted).toBe(true);
+    return {
+      kind: "opened",
+      destination: { kind: "film", href: "/unreachable" },
+    };
+  });
+  await expect(request("create-example", "some-example")).resolves.toEqual({
+    kind: "cancelled",
+  });
 });
 
 it("returns local open outcomes and drops a late Video open after navigation", async () => {
@@ -420,6 +501,7 @@ it("returns local open outcomes and drops a late Video open after navigation", a
         },
       ],
       open,
+      listExamples: async () => [],
       select: async () => ({ kind: "cancelled" }),
       removeRecent,
       rememberWorkspace: async () => {},
@@ -471,6 +553,7 @@ it("opens a Home recent by id and preserves the editor presentation mode", async
     });
   const f = setup(undefined, undefined, undefined, undefined, {
     list: async () => [],
+    listExamples: async () => [],
     open,
     select: async () => ({ kind: "cancelled" }),
     removeRecent: async () => ({ removed: false }),

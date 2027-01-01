@@ -317,7 +317,7 @@ export type NativeChatView = Readonly<{
   profileError: string | null;
   profileReadError: string | null;
   subscriptionProgress?: ChatGptSubscriptionRecovery.Progress;
-  subscriptionReconnected?: true;
+  subscriptionReconnectedAt?: number;
   subscriptionSelectionFailed?: true;
   catalogEntry: NativeChatCatalogEntry | null;
   catalogEntryError: string | null;
@@ -763,6 +763,7 @@ const EMPTY: NativeChatView = Object.freeze({
   permissionModeReview: null,
   profileError: null,
   profileReadError: null,
+  subscriptionReconnectedAt: undefined,
   catalogEntry: null,
   catalogEntryError: null,
   catalogChanging: false,
@@ -1011,7 +1012,7 @@ export class NativeChatController {
       }
       this.update({
         subscriptionProgress: phase === "signingIn" ? phase : "checking",
-        subscriptionReconnected: undefined,
+        subscriptionReconnectedAt: undefined,
         ...(affected && { turnCapabilities: null }),
       });
       if (this.subscriptionDraining && (scope?.attachment || scope?.opening)) {
@@ -3192,8 +3193,9 @@ export class NativeChatController {
     if (reconnected) scope.subscriptionRecovering = undefined;
     this.update({
       subscriptionSelectionFailed: undefined,
-      ...(reconnected && { subscriptionReconnected: true }),
-      ...(!sameRoute && !reconnected && { subscriptionReconnected: undefined }),
+      ...(reconnected && { subscriptionReconnectedAt: Date.now() }),
+      ...(!sameRoute &&
+        !reconnected && { subscriptionReconnectedAt: undefined }),
       ...(!sameRoute && { turnCapabilities: null }),
       ...(state.selection && { effort: state.selection.effort }),
       ...(this.view.profiles &&
@@ -10858,8 +10860,16 @@ export class NativeChatController {
       )
         throw new Error("native_chat_observation_unavailable");
       scope.recovery = undefined;
+      // The composer hides confirmation while it restores the chat. Give it
+      // the full display time once the new subscription attachment is ready.
+      const subscriptionRestored =
+        scope.subscriptionAttachmentRetired &&
+        this.view.subscriptionReconnectedAt !== undefined;
       scope.subscriptionAttachmentRetired = undefined;
-      this.update({ connectionRecovery: null });
+      this.update({
+        connectionRecovery: null,
+        ...(subscriptionRestored && { subscriptionReconnectedAt: Date.now() }),
+      });
     } catch (error) {
       if (!this.owns(scope)) return;
       if (deletedAttachment(error)) {
@@ -13900,7 +13910,7 @@ export namespace NativeChatController {
       error: string | null;
       subscriptionProgress?: ChatGptSubscriptionRecovery.Progress;
       subscriptionRecovery?: ChatGptSubscriptionRecovery.Notice;
-      subscriptionReconnected?: true;
+      subscriptionReconnectedAt?: number;
     }> = {
       profiles: null,
       profilesLoaded: false,
@@ -13937,7 +13947,7 @@ export namespace NativeChatController {
       this.update({
         ...this.state,
         profileId,
-        subscriptionReconnected: reconnected ? true : undefined,
+        subscriptionReconnectedAt: reconnected ? Date.now() : undefined,
       });
     }
 
@@ -13953,7 +13963,7 @@ export namespace NativeChatController {
         this.update({
           ...this.state,
           subscriptionProgress: phase === "signingIn" ? phase : "checking",
-          subscriptionReconnected: undefined,
+          subscriptionReconnectedAt: undefined,
         });
         if (this.subscriptionSettling && read) void this.refresh(read);
       });
@@ -14023,7 +14033,7 @@ export namespace NativeChatController {
             profilesLoaded: true,
             profileId,
             error: null,
-            ...(reconnected && { subscriptionReconnected: true }),
+            ...(reconnected && { subscriptionReconnectedAt: Date.now() }),
           });
         } catch {
           if (this.request === request)

@@ -1,16 +1,23 @@
 import { localOpenFailureMessage } from "../src/bridge/local-open";
 import type {
+  VideoExample,
   VideoProjectsBridge,
   VideoRecentProject,
 } from "../src/bridge/video-comment";
 
-type VideoProjectsState = Readonly<{
+export type VideoProjectsState = Readonly<{
   recent?: readonly VideoRecentProject[];
+  examples?: "loading" | "failed" | readonly VideoExample[];
+  creatingExample?: string;
   listError: boolean;
   busy: boolean;
 }>;
 
-type Selection = "create" | "picker" | VideoRecentProject;
+export type VideoProjectSelection =
+  | "create"
+  | "picker"
+  | VideoRecentProject
+  | { exampleId: string };
 
 export class VideoProjectsController {
   private state: VideoProjectsState = { listError: false, busy: false };
@@ -21,6 +28,8 @@ export class VideoProjectsController {
     private readonly bridge: Pick<
       VideoProjectsBridge,
       | "listProjects"
+      | "listExamples"
+      | "createFromExample"
       | "createProject"
       | "openProject"
       | "openRecentProject"
@@ -44,8 +53,14 @@ export class VideoProjectsController {
   readonly mount = () => {
     const visit = { revision: 0 };
     this.visit = visit;
-    if (this.state.busy) this.update({ busy: false });
+    if (this.state.busy || this.state.examples !== undefined)
+      this.update({
+        busy: false,
+        examples: undefined,
+        creatingExample: undefined,
+      });
     void this.refresh();
+    void this.loadExamples();
     return () => {
       if (this.visit === visit) this.visit = undefined;
     };
@@ -78,16 +93,32 @@ export class VideoProjectsController {
     }
   };
 
-  choose(selection: Selection, stillOnPage: () => boolean) {
-    const action = selection === "create" ? "create" : "open";
-    const project = typeof selection === "object" ? selection : undefined;
+  readonly loadExamples = async () => {
+    const visit = this.visit;
+    if (!visit || this.state.busy || this.state.examples === "loading") return;
+    this.update({ examples: "loading" });
+    try {
+      const examples = await this.bridge.listExamples();
+      if (this.visit === visit) this.update({ examples });
+    } catch {
+      if (this.visit === visit) this.update({ examples: "failed" });
+    }
+  };
+
+  choose(selection: VideoProjectSelection, stillOnPage: () => boolean) {
+    const example = typeof selection === "object" && "exampleId" in selection;
+    const action = selection === "create" || example ? "create" : "open";
+    const request = () => {
+      if (selection === "create") return this.bridge.createProject();
+      if (selection === "picker") return this.bridge.openProject();
+      if ("exampleId" in selection)
+        return this.bridge.createFromExample(selection.exampleId);
+      return this.bridge.openRecentProject(selection.id);
+    };
     return this.run(
       async (current) => {
-        const result = await (project
-          ? this.bridge.openRecentProject(project.id)
-          : action === "create"
-            ? this.bridge.createProject()
-            : this.bridge.openProject());
+        if (example) this.update({ creatingExample: selection.exampleId });
+        const result = await request();
         if (!current() || result.kind === "cancelled") return;
         if (result.kind === "opened") {
           this.presentation.navigate(result.destination);
@@ -97,7 +128,14 @@ export class VideoProjectsController {
           localOpenFailureMessage(result, "video project", action)
         );
       },
-      localOpenFailureMessage({ kind: "unavailable" }, "video project", action),
+      localOpenFailureMessage(
+        {
+          kind: "unavailable",
+          reason: example ? "example-unavailable" : undefined,
+        },
+        "video project",
+        action
+      ),
       stillOnPage
     );
   }
@@ -125,7 +163,8 @@ export class VideoProjectsController {
     } catch {
       if (current()) this.presentation.error(errorMessage);
     } finally {
-      if (this.visit === visit) this.update({ busy: false });
+      if (this.visit === visit)
+        this.update({ busy: false, creatingExample: undefined });
     }
   }
 

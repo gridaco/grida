@@ -165,6 +165,18 @@ it("publishes readiness once from the admitted viewer with a stable Chat scope",
   expect(recordReady).toHaveBeenCalledTimes(1);
 });
 
+it("allows shaders on open and when first linked during editing", async () => {
+  const { host, window, activate, recordReady } = fixture();
+  const destination = host.open(window, await select(film), {}, recordReady);
+  await activate(destination);
+
+  const { shaders } = native.bindViewer.mock.calls[0][1];
+  expect(shaders?.allowed).toBe(true);
+  await expect(shaders?.ask([path.join(film, "ripple.wgsl")])).resolves.toBe(
+    true
+  );
+});
+
 it("refuses to bind a viewer if the project is replaced before navigation", async () => {
   const { host, window, activate, recordReady } = fixture();
   const destination = host.open(window, await select(film), {}, recordReady);

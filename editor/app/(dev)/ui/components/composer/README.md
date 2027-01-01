@@ -34,6 +34,11 @@ transcript.
 - **Chat composer** exercises the + menu, slash commands, Goal and
   Plan, model and effort, and inline message edits. **Hold submission** lets
   you exercise pending, accepted, and refused sends or edits.
+- [**ChatGPT reconnection**](http://localhost:3000/ui/components/composer#chatgpt-recovery)
+  simulates sign-in on the shared composer. Type a draft, dismiss the banner,
+  then reconnect from the model picker. Try **Cancel** or wait for the success
+  message to disappear. **Reset** restores the signed-out state while keeping
+  the draft. Compare **Workspace**, **Queued**, and **Home** at either width.
 - **Transcript time dividers** shows a quick follow-up after a long reply,
   a same-day idle gap, and a new local calendar day.
 - **Suggested prompt** opens with a sample suggestion. Focus the composer,

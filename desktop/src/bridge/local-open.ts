@@ -1,6 +1,6 @@
 export type LocalOpenFailure = Readonly<{
   kind: "missing" | "unavailable" | "replaced" | "invalid";
-  reason?: "missing-timeline";
+  reason?: "missing-timeline" | "destination-exists" | "example-unavailable";
   /** Display name only. Native paths and exception messages stay with the owner. */
   name?: string;
   /** The stale entry has already been removed from the persistent recent list. */
@@ -17,6 +17,10 @@ export function localOpenFailureMessage(
   subject: "file" | "folder" | "project" | "video project" | "canvas",
   action: "open" | "create" = "open"
 ): string {
+  if (failure.reason === "destination-exists")
+    return "That destination already exists. Choose a new folder name.";
+  if (failure.reason === "example-unavailable")
+    return "Couldn’t install the example. Try again.";
   const item = failure.name ? `“${failure.name}”` : `the ${subject}`;
   switch (failure.kind) {
     case "missing":

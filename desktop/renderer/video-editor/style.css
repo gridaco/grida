@@ -97,8 +97,7 @@ body:has(.video-export-dialog[data-state="open"])
       0 6px 20px rgb(0 0 0 / 15%);
   }
 
-  /* The SDK keeps its n4-* element classes and reads --nothing-* colors. */
-  .viewport .n4-resize-interval {
+  .viewport .nothing-resize-interval {
     margin-top: 6px;
   }
 
@@ -353,7 +352,7 @@ body:has(.video-export-dialog[data-state="open"])
     white-space: nowrap;
   }
 
-  .timeline-plot > .n4-timeline-surface {
+  .timeline-plot > .nothing-timeline-surface {
     --nothing-timeline-accent: var(--primary);
     --nothing-timeline-background: var(--background);
     --nothing-timeline-ruler: var(--nothing-timeline-background);
@@ -435,6 +434,6 @@ body:has(.video-export-dialog[data-state="open"])
   }
 }
 
-.video-preview-zoom-menu .n4-resize-mode {
+.video-preview-zoom-menu .nothing-resize-mode {
   @apply h-7 w-full cursor-pointer truncate rounded-md border border-input bg-background px-1.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50;
 }

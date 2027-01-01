@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { FilmIcon, FolderOpenIcon, PlusIcon } from "lucide-react";
+import { FilmIcon, FolderOpenIcon, HistoryIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@app/ui/components/alert";
 import { Badge } from "@app/ui/components/badge";
 import { Button } from "@app/ui/components/button";
@@ -17,15 +17,22 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@app/ui/components/context-menu";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+} from "@app/ui/components/empty";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import videoArt from "@/scaffolds/desktop/home/artwork/video.svg";
 import { showVideoProjectError } from "@/scaffolds/desktop/video-project-feedback";
-import type {
-  VideoProjectsBridge,
-  VideoRecentProject,
-} from "../src/bridge/video-comment";
+import type { VideoProjectsBridge } from "../src/bridge/video-comment";
+import { VideoExampleGallery } from "./video-example-gallery";
 import { mountVideoProjectCovers } from "./video-project-covers";
-import { VideoProjectsController } from "./video-projects-controller";
+import {
+  VideoProjectsController,
+  type VideoProjectSelection,
+} from "./video-projects-controller";
 
 const cardGrid =
   "grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-4";
@@ -45,15 +52,32 @@ function navigateProjectCards(event: KeyboardEvent<HTMLElement>) {
   event.preventDefault();
 
   const direction = key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1;
+  const selector = "[data-video-project-card]:enabled";
+  const row = target.closest("[data-video-project-row]");
+  if (!vertical && row) {
+    const buttons = Array.from(
+      row.querySelectorAll<HTMLButtonElement>(selector)
+    );
+    buttons[buttons.indexOf(target) + direction]?.focus();
+    return;
+  }
+  const strip = vertical
+    ? event.currentTarget.querySelector("[data-video-project-row]")
+    : null;
+  const bounds = strip?.getBoundingClientRect();
   const origin = target.getBoundingClientRect();
   let nearest: HTMLButtonElement | undefined;
   let nearestRowOrColumn = Infinity;
   let nearestColumn = Infinity;
 
   for (const card of event.currentTarget.querySelectorAll<HTMLButtonElement>(
-    "[data-video-project-card]:enabled"
+    selector
   )) {
     const rect = card.getBoundingClientRect();
+    if (bounds && strip?.contains(card)) {
+      const center = rect.left + rect.width / 2;
+      if (center < bounds.left || center > bounds.right) continue;
+    }
     const dx = rect.left - origin.left;
     const dy = rect.top - origin.top;
     const distance = direction * (vertical ? dy : dx);
@@ -82,10 +106,9 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
       }),
     [bridge]
   );
-  const { recent, listError, busy } = useSyncExternalStore(
-    controller.subscribe,
-    controller.read
-  );
+  const { recent, listError, busy, examples, creatingExample } =
+    useSyncExternalStore(controller.subscribe, controller.read);
+  const emptyRecents = recent?.length === 0 && !listError;
   const [menuProjectId, setMenuProjectId] = useState<string>();
   const cards = useRef<HTMLUListElement>(null);
 
@@ -102,7 +125,7 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
     if (cards.current) return mountVideoProjectCovers(cards.current, bridge);
   }, [bridge, recent]);
 
-  function choose(selection: "create" | "picker" | VideoRecentProject) {
+  function choose(selection: VideoProjectSelection) {
     const source = location.href;
     void controller.choose(selection, () => location.href === source);
   }
@@ -113,7 +136,7 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
       className="min-w-0 flex-1 overflow-y-auto"
       onKeyDown={navigateProjectCards}
     >
-      <div className="mx-auto max-w-5xl px-6 pt-8 pb-10 sm:px-8">
+      <div className="mx-auto flex min-h-full max-w-5xl flex-col px-6 pt-8 sm:px-8">
         <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <h1
             id="video-projects-heading"
@@ -130,7 +153,7 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
           <Button
             type="button"
             variant="outline"
-            size="xs"
+            size="sm"
             disabled={busy}
             onClick={() => choose("picker")}
           >
@@ -167,18 +190,27 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
           </div>
         </Alert>
 
-        <div className={cardGrid}>
-          <ProjectCard
-            label="New Project"
-            isNew
-            disabled={busy}
-            onActivate={() => choose("create")}
+        <VideoExampleGallery
+          examples={examples}
+          creatingExample={creatingExample}
+          disabled={busy}
+          onBlank={() => choose("create")}
+          onRetry={controller.loadExamples}
+          onUse={(exampleId) => choose({ exampleId })}
+        />
+
+        <section
+          aria-labelledby="video-recents-heading"
+          className={emptyRecents ? "flex flex-1" : "mt-8 pb-10"}
+        >
+          <h2
+            id="video-recents-heading"
+            className={
+              emptyRecents
+                ? "sr-only"
+                : "mb-3 text-sm font-medium text-muted-foreground"
+            }
           >
-            <PlusIcon aria-hidden="true" className="size-6" />
-          </ProjectCard>
-        </div>
-        <section aria-labelledby="video-recents-heading" className="mt-8">
-          <h2 id="video-recents-heading" className="mb-3 text-sm font-medium">
             Recents
           </h2>
           {listError && (
@@ -186,7 +218,27 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
               Couldn’t load recent projects.
             </p>
           )}
-          {recent?.length ? (
+          {!recent && !listError && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Loading recent projects…
+            </p>
+          )}
+          {emptyRecents && (
+            <Empty role="status" className="py-10">
+              <EmptyHeader>
+                <EmptyMedia
+                  variant="icon"
+                  className="mb-1 text-muted-foreground"
+                >
+                  <HistoryIcon aria-hidden="true" className="size-5" />
+                </EmptyMedia>
+                <EmptyDescription>
+                  Your recent projects will appear here.
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          )}
+          {!!recent?.length && (
             <ul ref={cards} className={cardGrid}>
               {recent.map((project) => (
                 <ContextMenu
@@ -209,14 +261,14 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
                           ?.focus({ preventScroll: true })
                       }
                     >
-                      <ProjectCard
+                      <RecentProjectCard
                         label={project.name}
                         coverId={project.hasCover ? project.id : undefined}
                         disabled={busy}
                         onActivate={() => choose(project)}
                       >
                         <FilmIcon aria-hidden="true" className="size-6" />
-                      </ProjectCard>
+                      </RecentProjectCard>
                     </li>
                   </ContextMenuTrigger>
                   <ContextMenuContent
@@ -271,14 +323,6 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
                 </ContextMenu>
               ))}
             </ul>
-          ) : (
-            !listError && (
-              <p role="status" className="text-sm text-muted-foreground">
-                {recent
-                  ? "No recent projects yet."
-                  : "Loading recent projects…"}
-              </p>
-            )
           )}
         </section>
       </div>
@@ -286,16 +330,14 @@ export function VideoProjects({ bridge }: { bridge: VideoProjectsBridge }) {
   );
 }
 
-function ProjectCard({
+function RecentProjectCard({
   label,
-  isNew = false,
   coverId,
   disabled,
   onActivate,
   children,
 }: {
   label: string;
-  isNew?: boolean;
   coverId?: string;
   disabled: boolean;
   onActivate: () => void;
@@ -305,10 +347,9 @@ function ProjectCard({
     <button
       type="button"
       data-video-project-card=""
-      data-existing={isNew ? undefined : ""}
+      data-existing=""
       disabled={disabled}
       onKeyDown={(event) => {
-        if (isNew) return;
         if (event.key === " ") event.preventDefault();
         if (
           event.key === "Escape" &&
@@ -322,16 +363,15 @@ function ProjectCard({
       }}
       onClick={(event) => {
         // Keyboard and assistive activation dispatch a click with no click count.
-        if (isNew || event.detail === 0) onActivate();
+        if (event.detail === 0) onActivate();
         else event.currentTarget.focus();
       }}
-      onDoubleClick={isNew ? undefined : onActivate}
-      className="group grid w-full gap-2 rounded-lg text-left outline-none disabled:opacity-60 data-existing:select-none"
+      onDoubleClick={onActivate}
+      className="group grid w-full gap-2 rounded-lg text-left outline-none disabled:opacity-60 select-none"
     >
       <span
-        data-new={isNew ? "" : undefined}
         data-cover={coverId ? "" : undefined}
-        className="relative grid aspect-video place-items-center overflow-hidden rounded-lg border bg-muted/50 text-muted-foreground ring-ring ring-offset-2 ring-offset-background transition-colors group-hover:bg-muted group-hover:text-foreground group-focus-visible:ring-2 group-[:focus[data-existing]]:ring-2 group-data-menu-active/recent:ring-2 data-cover:bg-muted data-new:border-dashed"
+        className="relative grid aspect-video place-items-center overflow-hidden rounded-lg border bg-muted/50 text-muted-foreground ring-ring ring-offset-2 ring-offset-background transition-colors group-hover:bg-muted group-hover:text-foreground group-focus:ring-2 group-data-menu-active/recent:ring-2 data-cover:bg-muted"
       >
         {coverId ? (
           <>

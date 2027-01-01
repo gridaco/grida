@@ -99,7 +99,11 @@ it.skipIf(process.platform === "win32")(
         ).href
       )) as { fixtureBinary(platform: { os: string; cpu: string }): Buffer };
       const binary = fixtureBinary({ os: process.platform, cpu: process.arch });
-      for (const name of ["grida-agent", "agent-kit-sandbox-helper"])
+      for (const name of [
+        "grida-agent",
+        "agent-kit-sandbox-helper",
+        "grida-desktop-registry",
+      ])
         await fs.writeFile(path.join(target, name), binary);
       stageNativeAgent(resources, artifacts, process.platform, process.arch);
       const programs = path.join(resources, "bundled-programs");
@@ -139,18 +143,19 @@ it.skipIf(process.platform === "win32")(
           resourcesPath: "",
         }
       );
-      const helper = path.join(
-        resources,
-        "native-agent",
-        "agent-kit-sandbox-helper"
-      );
-      await fs.rename(helper, path.join(target, "helper-backup"));
-      await fs.symlink(path.join(target, "helper-backup"), helper);
-      await expect(NativeDevelopmentResources.prepare(profile)).rejects.toThrow(
-        /ELOOP|native_development_resources_invalid/
-      );
-      await fs.unlink(helper);
-      await fs.rename(path.join(target, "helper-backup"), helper);
+      for (const name of [
+        "agent-kit-sandbox-helper",
+        "grida-desktop-registry",
+      ]) {
+        const helper = path.join(resources, "native-agent", name);
+        await fs.rename(helper, path.join(target, "helper-backup"));
+        await fs.symlink(path.join(target, "helper-backup"), helper);
+        await expect(
+          NativeDevelopmentResources.prepare(profile)
+        ).rejects.toThrow(/ELOOP|native_development_resources_invalid/);
+        await fs.unlink(helper);
+        await fs.rename(path.join(target, "helper-backup"), helper);
+      }
 
       const runtime = await NativeDevelopmentResources.prepare(profile);
       expect(runtime.resourcesPath).toBe(privateResources);
@@ -163,6 +168,7 @@ it.skipIf(process.platform === "win32")(
       for (const file of [
         "native-agent/grida-agent",
         "native-agent/agent-kit-sandbox-helper",
+        "native-agent/grida-desktop-registry",
         "bundled-programs/bin/grida-fx",
         "bundled-programs/fx-version",
         "bundled-programs/FX-LICENSE",
@@ -181,6 +187,12 @@ it.skipIf(process.platform === "win32")(
       await expect(
         NativeDevelopmentResources.prepare(profile)
       ).resolves.toEqual(runtime);
+      const registry = path.join("native-agent", "grida-desktop-registry");
+      await fs.unlink(path.join(resources, registry));
+      await NativeDevelopmentResources.prepare(profile);
+      await expect(
+        fs.stat(path.join(privateResources, registry))
+      ).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

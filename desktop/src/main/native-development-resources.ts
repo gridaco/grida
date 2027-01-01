@@ -42,6 +42,14 @@ export namespace NativeDevelopmentResources {
       await fs.mkdir(stagedAgent, { mode: 0o700 });
       for (const name of ["grida-agent", "agent-kit-sandbox-helper"])
         await copy(path.join(agent, name), path.join(stagedAgent, name), true);
+      // Keep chat available in source builds that omit the examples tool.
+      const registry = "grida-desktop-registry";
+      if (await exists(path.join(agent, registry)))
+        await copy(
+          path.join(agent, registry),
+          path.join(stagedAgent, registry),
+          true
+        );
       await copyBundledProgram(profile.resourcesPath, staging);
 
       if (await exists(resourcesPath)) {

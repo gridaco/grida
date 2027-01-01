@@ -14,6 +14,7 @@ export {
 } from "./composer-defaults";
 
 export { ComposerTransfer } from "./composer-transfer";
+export { ComposerBanner } from "./composer-banner";
 export { ComposerHistory } from "./composer-history";
 export { ComposerMention } from "./composer-core";
 export { Dictation } from "./dictation";

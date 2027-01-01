@@ -115,6 +115,7 @@ test("the site check uses the build catalog and rejects stale inputs and missing
     "auth",
     "fx",
     "generate",
+    "init",
     "models",
     "providers",
   ]) {
@@ -153,7 +154,7 @@ test("the site check uses the build catalog and rejects stale inputs and missing
   await write(manifest, JSON.stringify({ routes }));
 
   const result = await CliDocs.checkSite(project);
-  assert.equal(result.active.size, 8);
+  assert.equal(result.active.size, 9);
   assert.equal(result.links, 3);
 
   const withFallback = pages.map((page) =>

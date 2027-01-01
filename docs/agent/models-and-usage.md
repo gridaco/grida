@@ -166,7 +166,7 @@ Choosing a speed on Home applies it to the new chat that opens in the project.
 If Grida can’t check available speeds, choose **Retry availability** below the
 effort controls. If your saved speed is unavailable, select **Standard** from
 the speed menu or choose **Use Standard** if the lightning bolt is disabled.
-If your subscription needs a new sign-in, choose **Reconnect ChatGPT**.
+If your subscription needs a new sign-in, choose **Reconnect ChatGPT** in the model picker.
 
 When you ask Grida to create another chat on Desktop, you can request a
 speed for the new chat if its connection supports it. Check the settings in
@@ -195,12 +195,14 @@ retrying if a settings change succeeded but the message failed.
   run or remove waiting messages before choosing another connection. Work
   already done stays visible, and stopping does not refund provider charges.
   [Pause, resume, or move on](./controls.md#pause-resume-or-move-on)
-- If a subscription chat asks you to sign in again, choose **Reconnect ChatGPT**
-  in the composer or picker, or sign in from **Settings → LLM Providers → ChatGPT
-  Subscription**. You can cancel while the browser sign-in is pending. An open
-  picker checks the available models as soon as Desktop finishes connecting.
+- On Home or in a workspace chat, choose **Reconnect** in the composer banner.
+  If you dismiss it, you can still choose **Reconnect ChatGPT** in the model
+  picker or sign in from **Settings → LLM Providers → ChatGPT Subscription**.
+  You can cancel while browser sign-in is pending. An open picker checks the
+  available models as soon as Desktop finishes connecting.
 - After you reconnect, Desktop keeps the saved choice when the currently
-  connected account offers that model. If the account lacks the model, choose
+  connected account offers that model. The **ChatGPT reconnected** confirmation
+  disappears after three seconds. If the account lacks the model, choose
   another one. If the model list is temporarily unavailable, choose **Retry**.
 - You can keep editing your draft while you reconnect. Your draft and history
   stay in the chat. Send when you’re ready. Previously accepted work keeps

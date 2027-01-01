@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { GalleryVideo } from "./gallery-video";
 import { ArrowUpRightIcon, XIcon } from "lucide-react";
 import {
   HoverCard,
@@ -25,72 +25,13 @@ type WorkflowReferenceControls = {
   onToggle: (showcase: WorkflowShowcase) => void;
 };
 
-function WorkflowVideo({ src, poster }: { src: string; poster: string }) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    const preference = matchMedia("(prefers-reduced-motion: reduce)");
-    let visible = false;
-
-    const showPoster = () => {
-      video.pause();
-      if (video.hasAttribute("src")) {
-        video.removeAttribute("src");
-        video.load();
-      }
-    };
-    const syncPlayback = () => {
-      if (preference.matches) {
-        showPoster();
-        return;
-      }
-      if (!visible) {
-        video.pause();
-        return;
-      }
-      if (!video.hasAttribute("src")) video.src = src;
-      // A browser that declines autoplay can still show the poster.
-      void video.play().catch(() => {});
-    };
-
-    const observer = new IntersectionObserver(([entry]) => {
-      visible = entry.isIntersecting;
-      syncPlayback();
-    });
-    observer.observe(video);
-    preference.addEventListener("change", syncPlayback);
-    return () => {
-      observer.disconnect();
-      preference.removeEventListener("change", syncPlayback);
-      showPoster();
-    };
-  }, [src]);
-
-  return (
-    <video
-      ref={videoRef}
-      poster={poster}
-      crossOrigin="anonymous"
-      muted
-      loop
-      playsInline
-      preload="none"
-      aria-hidden="true"
-      className="size-full object-cover"
-    />
-  );
-}
-
 function WorkflowPreview({
   image,
   description,
   motion,
 }: WorkflowShowcase["preview"]) {
   if (motion?.kind === "video") {
-    return <WorkflowVideo src={motion.src} poster={image} />;
+    return <GalleryVideo src={motion.src} poster={image} />;
   }
 
   return (

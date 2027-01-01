@@ -1413,6 +1413,44 @@ describe("durable chat selection controller", () => {
     controller.disconnect();
   });
 
+  it("clears a subscription confirmation before the next chat reads its model", async () => {
+    const f = fixture();
+    const controller = f.make();
+    const saved = f.states.get("chat-a")!;
+    const model = {
+      id: f.a,
+      connection: "ChatGPT Subscription",
+      model: "Model A",
+      subscriptionModelId: "model-a",
+    };
+    f.states.set("chat-a", { ...saved, available: false });
+    f.bridge.profiles = async () => ({
+      active: f.a,
+      choices: [],
+      saved: [{ ...model, available: false }],
+      subscriptionIssue: "disconnected",
+    });
+    controller.connect("chat-a");
+    try {
+      await ready(controller);
+      f.states.set("chat-a", saved);
+      f.bridge.profiles = async () => ({
+        active: f.a,
+        choices: [model],
+        saved: [{ ...model, available: true }],
+      });
+      await controller.readProfiles();
+      expect(controller.read().subscriptionReconnectedAt).toBeDefined();
+
+      const switching = controller.select("chat-b");
+      expect(controller.read().selected).toBe("chat-b");
+      expect(controller.read().subscriptionReconnectedAt).toBeUndefined();
+      await switching;
+    } finally {
+      controller.disconnect();
+    }
+  });
+
   it("uses the complete current pair after an effort-only explicit change", async () => {
     const f = fixture(),
       controller = f.make();

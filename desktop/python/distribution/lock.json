@@ -2,13 +2,13 @@
   "versions": {
     "python": "3.15.3",
     "grida": "0.16.0",
-    "libnothing": "0.9.10",
+    "libnothing": "0.9.11",
     "pillow": "12.3.0"
   },
   "uv": "0.14.0",
   "libnothing": {
-    "url": "https://files.pythonhosted.org/packages/55/92/ba046ca80c8ed93742e1d1e7e1c8ab45516982dc436375aac80ce85281c1/libnothing-0.9.10-py3-none-any.whl",
-    "sha256": "a521125b984ededecadda411a8f7c1615f7dc0ff7cb064c1907dcab9993102d9"
+    "url": "https://files.pythonhosted.org/packages/a9/45/18ffafa44d16ad6c6d891bba4946fe3031d2a5b0ae103edde339dff842cc/libnothing-0.9.11-py3-none-any.whl",
+    "sha256": "19b4a43f39776dd5bfdf4b839b08e3d2a8bbd9e7c6942f5fa72c6ae426b12ab1"
   },
   "notices": {
     "url": "https://codeload.github.com/astral-sh/python-build-standalone/tar.gz/refs/tags/20261215",

@@ -1,4 +1,7 @@
-import type { TimelineController } from "@nothing-sdk/editor/timeline";
+import {
+  moveThreshold,
+  type TimelineController,
+} from "@nothing-sdk/editor/timeline";
 import type {
   Editor,
   EditorPreviewSnapshot,
@@ -9,6 +12,7 @@ import {
   captureVideoComment,
   timelineCommentAt,
   type CapturedVideoComment,
+  type TimelineCommentRange,
   type VideoCommentSurface,
 } from "./comment-capture";
 import {
@@ -39,6 +43,7 @@ type CommentSelection = {
   surface: VideoCommentSurface;
   start: CommentPoint;
   timelineTarget?: ReturnType<typeof timelineCommentAt>;
+  timelineRange?: TimelineCommentRange;
   preview?: EditorPreviewSnapshot;
   viewport?: DOMRectReadOnly;
 };
@@ -47,7 +52,9 @@ type CommentGesture = {
   pointerId: number;
   pane: HTMLElement;
   selection: CommentSelection;
-  context: ReturnType<VideoContextDismissal["begin"]>;
+  context?: ReturnType<VideoContextDismissal["begin"]>;
+  intent?: VideoContextRetarget;
+  cancelled?: boolean;
 };
 
 export type VideoCommentDraft = {
@@ -79,7 +86,16 @@ export function mountVideoComments({
   session: CommentSession;
   projectEntry?: string;
   inspect: EditorViewInspection;
-  timeline: Pick<TimelineController, "describeTarget" | "rowLayout">;
+  timeline: Pick<
+    TimelineController,
+    | "describeTarget"
+    | "rowLayout"
+    | "frameAt"
+    | "layout"
+    | "markBounds"
+    | "shownScope"
+    | "subscribe"
+  >;
   media?: Pick<
     ReturnType<typeof mountVideoMediaPane>,
     "contextFor" | "clearSkim"
@@ -100,6 +116,7 @@ export function mountVideoComments({
   const commentTool = query("comment-tool");
   const form = query("comment-composer");
   const input = query<HTMLTextAreaElement>("comment-text");
+  const plot = query("timeline-plot");
   const panes: [VideoCommentSurface, HTMLElement | null][] = [
     ["preview", query("viewport")],
     ["timeline", query("timeline")],
@@ -107,7 +124,7 @@ export function mountVideoComments({
   ];
   const abort = new AbortController();
   const { signal } = abort;
-  const overlay = mountCommentOverlay(shell, inspect, signal);
+  const overlay = mountCommentOverlay(shell, inspect, signal, timeline);
   let active = false;
   let gesture: CommentGesture | undefined;
   let draft: CapturedVideoComment | undefined;
@@ -120,6 +137,11 @@ export function mountVideoComments({
   let returnFocus: HTMLElement | undefined;
   let cursor: { target: EventTarget | null; at: CommentPoint } | undefined;
 
+  function restoreDraft() {
+    overlay.showDraft(draft);
+    if (draft) input.focus({ preventScroll: true });
+  }
+
   function releaseGesture(commit = false) {
     if (!gesture) return;
     const { pane, pointerId, context } = gesture;
@@ -127,8 +149,8 @@ export function mountVideoComments({
     if (pane.hasPointerCapture(pointerId))
       pane.releasePointerCapture(pointerId);
     if (commit) return context;
-    context.release();
-    overlay.showDraft(draft);
+    context?.release();
+    restoreDraft();
   }
 
   function setActive(value: boolean) {
@@ -211,16 +233,39 @@ export function mountVideoComments({
     if (active) updateCommentCursor();
   }
 
-  function isRegion(from: CommentPoint, to: CommentPoint) {
-    return Math.hypot(to[0] - from[0], to[1] - from[1]) >= 4;
-  }
-
-  function dragRegion(
-    { preview, start, viewport }: CommentSelection,
+  function dragTarget(
+    { preview, start, viewport, timelineTarget }: CommentSelection,
     end: CommentPoint
-  ) {
-    if (!preview || !viewport || !isRegion(start, end)) return;
-    return CommentGeometry.stageRegion(start, end, viewport, preview.bounds);
+  ):
+    | "point"
+    | { box: CommentBox }
+    | { range: TimelineCommentRange }
+    | undefined {
+    const dx = Math.abs(end[0] - start[0]);
+    if (timelineTarget && timelineTarget.document.scope !== timeline.shownScope)
+      return;
+    if (Math.hypot(dx, end[1] - start[1]) < moveThreshold) return "point";
+    if (preview && viewport) {
+      const box = CommentGeometry.stageRegion(
+        start,
+        end,
+        viewport,
+        preview.bounds
+      );
+      return box && { box };
+    }
+    if (timelineTarget?.frame === undefined || dx < moveThreshold) return;
+    // The SDK also exposes unused source frames in a nested timeline. Only
+    // include frames in this use, regardless of which lanes the drag crosses.
+    const from = timelineTarget.frame;
+    const to = timeline.frameAt(end[0] - plot.getBoundingClientRect().left);
+    const [first, limit] = timeline.layout().scope;
+    const startFrame = Math.max(first, Math.min(from, to));
+    const endFrameExclusive = Math.min(limit, Math.max(from, to) + 1);
+    if (endFrameExclusive <= startFrame) return;
+    if (endFrameExclusive === startFrame + 1)
+      return from === startFrame ? "point" : undefined;
+    return { range: { startFrame, endFrameExclusive } };
   }
 
   function capture(
@@ -232,6 +277,7 @@ export function mountVideoComments({
       viewport,
       mediaTargets,
       timelineTarget,
+      timelineRange,
     }: Omit<CommentSelection, "target" | "pane"> & {
       pane?: HTMLElement;
       mediaTargets?: MediaContext["targets"];
@@ -240,7 +286,7 @@ export function mountVideoComments({
   ) {
     const inspection = session.document.snapshot;
     const background =
-      end && pane?.parentElement
+      preview && end && pane?.parentElement
         ? getComputedStyle(pane.parentElement).backgroundColor
         : undefined;
     return captureVideoComment({
@@ -257,6 +303,7 @@ export function mountVideoComments({
       viewport,
       background,
       timelineTarget,
+      timelineRange,
     });
   }
 
@@ -265,13 +312,18 @@ export function mountVideoComments({
     context,
     image,
     snapshot,
+    anchor,
   }: CapturedVideoComment): VideoCommentDraft {
     return {
       label,
       prepareSend() {
         const submit = captureSubmit();
         return (text) => {
-          if (signal.aborted || !inspect.isCurrent(snapshot))
+          if (
+            signal.aborted ||
+            !inspect.isCurrent(snapshot) ||
+            (anchor.timelineRange && snapshot.scope !== timeline.shownScope)
+          )
             return "The project changed. Choose the comment target again.";
           return submit({ text, context, label, image });
         };
@@ -316,7 +368,7 @@ export function mountVideoComments({
       const captured = await capture({ ...selection, mediaTargets }, end);
       if (signal.aborted || id !== attempt) return;
       if (!captured) {
-        overlay.showDraft(draft);
+        restoreDraft();
         return;
       }
       const show = (text?: string) => {
@@ -334,14 +386,13 @@ export function mountVideoComments({
           signal: draftLifetime.signal,
           close: () => closeDraft(form.contains(document.activeElement)),
         });
-        overlay.showDraft(draft);
-        input.focus({ preventScroll: true });
+        restoreDraft();
       };
-      if (intent) intent.moveTo("comment", show);
-      else show();
+      if (!intent) show();
+      else if (!intent.moveTo("comment", show)) restoreDraft();
     } catch (error) {
       if (!signal.aborted && id === attempt) {
-        overlay.showDraft(draft);
+        restoreDraft();
         report(error);
       }
     } finally {
@@ -445,9 +496,10 @@ export function mountVideoComments({
   document.addEventListener(
     "pointerdown",
     (event) => {
-      if (contextDismissal.owns(event.target)) return;
+      const backdrop = contextDismissal.owns(event.target);
       const target = event.target;
       if (
+        !backdrop &&
         !form.hidden &&
         !(target instanceof Node && form.contains(target)) &&
         !input.value.trim()
@@ -462,7 +514,15 @@ export function mountVideoComments({
       )
         return;
       const start = point(event);
-      const selection = commentAt(event.target, start);
+      // An open draft covers the timeline. Keep its text and skim hold until
+      // a new gesture succeeds, including a drag starting on the backdrop.
+      const intent = backdrop
+        ? contextDismissal.prepareRetarget(start, "click")
+        : undefined;
+      const selection = backdrop
+        ? targetAt(intent?.target ?? null, start)
+        : commentAt(event.target, start);
+      if (backdrop && selection?.timelineTarget?.frame === undefined) return;
       if (!selection) return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -473,7 +533,8 @@ export function mountVideoComments({
         pointerId: event.pointerId,
         pane: selection.pane,
         selection,
-        context: beginContext(),
+        context: intent ? undefined : beginContext(),
+        intent,
       };
       try {
         selection.pane.setPointerCapture(event.pointerId);
@@ -485,12 +546,22 @@ export function mountVideoComments({
     { signal, capture: true }
   );
 
-  function showGestureRegion(box: CommentBox | undefined, start: CommentPoint) {
-    if (box) {
-      overlay.drawRegion(box, start);
-    } else {
+  function updateGesture(
+    { cancelled, selection }: CommentGesture,
+    end: CommentPoint
+  ) {
+    if (cancelled) return;
+    const target = dragTarget(selection, end);
+    if (!target || target === "point") {
       overlay.showDraft(draft);
+    } else if ("box" in target) {
+      overlay.drawRegion(target.box, selection.start);
+    } else {
+      // Hiding the focused composer would send Escape to the document body.
+      if (draft && !form.hidden) shell.focus({ preventScroll: true });
+      overlay.drawTimelineRange(target.range, end[0] < selection.start[0]);
     }
+    return target;
   }
 
   document.addEventListener(
@@ -498,11 +569,7 @@ export function mountVideoComments({
     (event) => {
       if (gesture?.pointerId !== event.pointerId) return;
       event.stopImmediatePropagation();
-      if (gesture.selection.preview)
-        showGestureRegion(
-          dragRegion(gesture.selection, point(event)),
-          gesture.selection.start
-        );
+      updateGesture(gesture, point(event));
     },
     { signal, capture: true }
   );
@@ -512,16 +579,19 @@ export function mountVideoComments({
       if (gesture?.pointerId !== event.pointerId) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      const { selection } = gesture;
-      const { start } = selection;
+      const { selection, intent } = gesture;
       const end = point(event);
-      const moved = isRegion(start, end);
-      const box = dragRegion(selection, end);
-      if (box) showGestureRegion(box, start);
-      const commit = Boolean(box) || !moved;
-      const context = releaseGesture(commit);
-      if (commit)
-        void select(selection, box ? end : undefined, undefined, context);
+      const target = updateGesture(gesture, end);
+      const context = releaseGesture(!!target);
+      if (!target) return;
+      if (target !== "point" && "range" in target)
+        selection.timelineRange = target.range;
+      void select(
+        selection,
+        target === "point" ? undefined : end,
+        intent,
+        context
+      );
     },
     { signal, capture: true }
   );
@@ -534,6 +604,21 @@ export function mountVideoComments({
       { signal, capture: true }
     );
   }
+  // The draft backdrop owns clicks, but the mounted plot still owns wheel
+  // navigation, including trackpad pinch and the user's scroll units.
+  shell.addEventListener(
+    "wheel",
+    (event) => {
+      if (!draft?.anchor.timelineRange || !contextDismissal.owns(event.target))
+        return;
+      const target = contextDismissal.hitTest(point(event));
+      if (!(target instanceof Node) || !plot.contains(target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      target.dispatchEvent(new WheelEvent("wheel", event));
+    },
+    { signal, passive: false }
+  );
   query("viewport").addEventListener(
     "wheel",
     (event) => {
@@ -578,6 +663,12 @@ export function mountVideoComments({
       if (event.key === "Escape" && (draft || active || capturing)) {
         event.preventDefault();
         event.stopPropagation();
+        if (gesture && draft) {
+          // Keep capture until pointerup so the backdrop can't retarget on click.
+          gesture.cancelled = true;
+          restoreDraft();
+          return;
+        }
         if (active) setActive(false);
         if (draft || capturing) closeDraft();
         return;

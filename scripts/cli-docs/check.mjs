@@ -293,7 +293,7 @@ export const CliDocs = {
       active.add(meta.url);
       sources.push({ source, text });
     }
-    assert.equal(active.size, 8, "The public CLI guide has eight owning pages");
+    assert.equal(active.size, 9, "The public CLI guide has nine owning pages");
 
     // Root and translated entry pages link to the one canonical English guide.
     // Check actual emitted hrefs: localized Markdown can leave a literal .md URL

@@ -28,12 +28,13 @@ fn provider_request() -> Request {
     request
 }
 
-async fn fixture() -> (Transport, TcpListener, TlsAcceptor) {
+pub(crate) async fn fixture() -> (Transport, TcpListener, TlsAcceptor) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let cert = rcgen::generate_simple_self_signed(vec![
         "ai-gateway.vercel.sh".to_owned(),
         "gateway.grida.ai".to_owned(),
         "cdn.example".to_owned(),
+        "examples.grida.co".to_owned(),
         "mozagqllybnbytfcmvdh.supabase.co".to_owned(),
         "grida.co".to_owned(),
     ])
@@ -57,7 +58,7 @@ async fn fixture() -> (Transport, TcpListener, TlsAcceptor) {
     (transport, listener, TlsAcceptor::from(Arc::new(config)))
 }
 
-async fn received<S: AsyncRead + Unpin>(stream: &mut S) -> Vec<u8> {
+pub(crate) async fn received<S: AsyncRead + Unpin>(stream: &mut S) -> Vec<u8> {
     timeout(FIXTURE_WAIT, async {
         let mut result = Vec::new();
         loop {
@@ -530,39 +531,70 @@ async fn bounded_body_and_error_status_policy() {
     }
 }
 
+enum Interrupt {
+    Deadline,
+    Cancel,
+}
+
+async fn assert_stalled_body_closes(
+    mut request: Request,
+    header: &str,
+    body: &str,
+    interrupt: Interrupt,
+) {
+    const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+    let (mut transport, listener, tls) = fixture().await;
+    let (progress, mut bytes_read) = tokio::sync::watch::channel(0);
+    transport.body_progress = Some(progress);
+    if matches!(interrupt, Interrupt::Deadline) {
+        request.deadline = Some(Instant::now() + REQUEST_TIMEOUT);
+    }
+    let token = CancellationToken::new();
+    let response = transport.send(Lane::Provider, request, &token);
+    tokio::pin!(response);
+    let stall = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = tls.accept(socket).await.unwrap();
+        received(&mut socket).await;
+        let reply = format!("HTTP/1.1 200 OK\r\n{header}\r\n\r\n{body}");
+        socket.write_all(reply.as_bytes()).await.unwrap();
+        socket.flush().await.unwrap();
+        bytes_read.wait_for(|&n| n == body.len()).await.unwrap();
+        socket
+    };
+    let mut socket = tokio::select! {
+        _ = &mut response => panic!("request finished before the body stalled"),
+        result = timeout(FIXTURE_WAIT, stall) => result.unwrap(),
+    };
+    // Keep real time for TLS and socket I/O. Expire only once the client has
+    // consumed the partial body and is waiting for another frame.
+    match interrupt {
+        Interrupt::Deadline => {
+            tokio::time::pause();
+            tokio::time::advance(REQUEST_TIMEOUT).await;
+            tokio::time::resume();
+        }
+        Interrupt::Cancel => token.cancel(),
+    }
+    assert!(matches!(
+        timeout(FIXTURE_WAIT, response).await.unwrap(),
+        Err(Error::Cancelled)
+    ));
+    let mut byte = [0];
+    let closed = timeout(FIXTURE_WAIT, socket.read(&mut byte)).await.unwrap();
+    assert!(closed.is_err() || closed.unwrap() == 0);
+}
+
 #[tokio::test]
 async fn deadline_and_cancellation_close_stalled_body() {
-    for cancelled in [false, true] {
-        let (transport, listener, tls) = fixture().await;
-        let (ready, observed) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tls.accept(socket).await.unwrap();
-            received(&mut socket).await;
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\n")
-                .await
-                .unwrap();
-            ready.send(()).unwrap();
-            let mut byte = [0];
-            let closed = timeout(FIXTURE_WAIT, socket.read(&mut byte)).await.unwrap();
-            assert!(closed.is_err() || closed.unwrap() == 0);
-        });
-        let token = CancellationToken::new();
-        let cancelling = token.clone();
-        tokio::spawn(async move {
-            observed.await.unwrap();
-            if cancelled {
-                cancelling.cancel();
-            }
-        });
-        let mut request = provider_request();
-        request.deadline = Some(Instant::now() + Duration::from_millis(200));
-        assert!(matches!(
-            transport.send(Lane::Provider, request, &token).await,
-            Err(Error::Cancelled)
-        ));
-        server.await.unwrap();
+    for interrupt in [Interrupt::Deadline, Interrupt::Cancel] {
+        assert_stalled_body_closes(
+            provider_request(),
+            "Content-Length: 200",
+            "partial",
+            interrupt,
+        )
+        .await;
     }
     let token = CancellationToken::new();
     token.cancel();
@@ -624,6 +656,92 @@ async fn downloads_follow_at_most_three_credential_free_hops() {
     }
 }
 
+#[tokio::test]
+async fn registry_reads_reject_untrusted_origins_before_connecting() {
+    let transport = Transport::new(None).unwrap();
+    let cancel = CancellationToken::new();
+    for url in [
+        "http://127.0.0.1/index.json",
+        "https://127.0.0.1/index.json",
+        "https://[::1]/index.json",
+        "https://user:pass@cdn.example/index.json",
+        "https://cdn.example:8443/index.json",
+        "https://cdn.example/index.json?token=secret",
+        "https://cdn.example/index.json#fragment",
+    ] {
+        assert!(
+            grida_registry::fetch_catalog(&transport, url, &cancel)
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn registry_reads_reject_redirects_and_unsafe_responses() {
+    let (transport, listener, tls) = fixture().await;
+    for reply in [
+        "302 Found\r\nLocation: /unexpected\r\nContent-Length: 0\r\n\r\n",
+        "503 Unavailable\r\nContent-Length: 0\r\n\r\n",
+        "200 OK\r\nContent-Length: 2097153\r\n\r\n",
+        "200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 2\r\n\r\n{}",
+        "200 OK\r\nContent-Length: 4\r\n\r\nabc",
+    ] {
+        let serve = async {
+            let mut socket = tls
+                .accept(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            received(&mut socket).await;
+            socket
+                .write_all(format!("HTTP/1.1 {reply}").as_bytes())
+                .await
+                .unwrap();
+            let _ = socket.shutdown().await;
+        };
+        let cancel = CancellationToken::new();
+        let fetch =
+            grida_registry::fetch_catalog(&transport, "https://cdn.example/source", &cancel);
+        timeout(FIXTURE_WAIT, async {
+            let (result, ()) = tokio::join!(fetch, serve);
+            assert_eq!(
+                result.unwrap_err(),
+                grida_registry::Error::CatalogUnavailable
+            );
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_registry_read_closes_the_partial_response() {
+    let (transport, listener, tls) = fixture().await;
+    let cancel = CancellationToken::new();
+    let stall = async {
+        let mut socket = tls
+            .accept(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        received(&mut socket).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nabcd")
+            .await
+            .unwrap();
+        socket.flush().await.unwrap();
+        cancel.cancel();
+        let mut byte = [0];
+        let closed = socket.read(&mut byte).await;
+        assert!(closed.is_err() || closed.unwrap() == 0);
+    };
+    let response = grida_registry::fetch_catalog(&transport, "https://cdn.example/source", &cancel);
+    timeout(FIXTURE_WAIT, async {
+        let (outcome, ()) = tokio::join!(response, stall);
+        assert_eq!(outcome.unwrap_err(), grida_registry::Error::Cancelled);
+    })
+    .await
+    .unwrap();
+}
 fn account_request(logout: bool) -> Request {
     let mut request = Request::new(
         if logout { Method::POST } else { Method::GET },
@@ -784,7 +902,7 @@ async fn vercel_video_completes_at_first_data_event_and_closes_held_open_socket(
 
 #[tokio::test]
 async fn first_sse_event_requires_data_and_exact_video_route() {
-    let (transport, listener, tls) = fixture().await;
+    let (transport, listener, _) = fixture().await;
     let mut wrong_route = provider_request();
     wrong_route.completion = ResponseCompletion::FirstSseEvent;
     assert!(
@@ -798,26 +916,16 @@ async fn first_sse_event_requires_data_and_exact_video_route() {
             .await
             .is_err()
     );
-    let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = tls.accept(socket).await.unwrap();
-        received(&mut socket).await;
-        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n: keepalive\n\nevent: progress\n\n\n\ndata: {\"type\":\"result\"}").await.unwrap();
-        let mut byte = [0];
-        let closed = timeout(FIXTURE_WAIT, socket.read(&mut byte)).await.unwrap();
-        assert!(closed.is_err() || closed.unwrap() == 0);
-    });
     let mut request = provider_request();
     request.url = "https://ai-gateway.vercel.sh/v3/ai/video-model".into();
     request.completion = ResponseCompletion::FirstSseEvent;
-    request.deadline = Some(Instant::now() + Duration::from_millis(200));
-    assert!(matches!(
-        transport
-            .send(Lane::Provider, request, &CancellationToken::new())
-            .await,
-        Err(Error::Cancelled)
-    ));
-    server.await.unwrap();
+    assert_stalled_body_closes(
+        request,
+        "Content-Type: text/event-stream",
+        ": keepalive\n\nevent: progress\n\n\n\ndata: {\"type\":\"result\"}",
+        Interrupt::Deadline,
+    )
+    .await;
 }
 
 #[test]

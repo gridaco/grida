@@ -1,6 +1,6 @@
 [package]
 name = "grida-cli"
-version = "0.21.0"
+version = "0.22.0"
 description = "The native Grida command-line executable."
 default-run = "grida"
 edition.workspace = true
@@ -47,6 +47,7 @@ agent-kit-providers = { path = "../agent-kit-providers" }
 grida-agent = { path = "../grida-agent" }
 grida-ai = { path = "../grida-ai" }
 grida-auth = { path = "../grida-auth" }
+grida-registry = { path = "../grida-registry" }
 clap.workspace = true
 futures-util = "0.3"
 serde_json.workspace = true
@@ -90,6 +91,7 @@ tempfile = "3"
 [dev-dependencies]
 rcgen = "0.14"
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
 
 [lints]
 workspace = true

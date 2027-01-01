@@ -46,6 +46,22 @@ export type VideoRecentProject = Readonly<{
   hasCover: boolean;
 }>;
 
+export type VideoExample = Readonly<{
+  id: string;
+  name: string;
+  /** Size of the downloadable project ZIP, independent of the preview. */
+  bytes?: number;
+  description?: string;
+  tags?: readonly string[];
+  thumbnailUrl?: string;
+  previewUrl?: string;
+  videoUrl?: string;
+  durationSeconds?: number;
+  width?: number;
+  height?: number;
+  fps?: number;
+}>;
+
 export type VideoCoverPicture = Readonly<{
   width: number;
   height: number;
@@ -60,6 +76,8 @@ export type VideoCoverPoster = Readonly<{
 
 export type VideoProjectsBridge = Readonly<{
   listProjects(): Promise<readonly VideoRecentProject[]>;
+  listExamples(): Promise<readonly VideoExample[]>;
+  createFromExample(id: string): Promise<LocalOpenOutcome<string>>;
   createProject(): Promise<LocalOpenOutcome<string>>;
   openProject(): Promise<LocalOpenOutcome<string>>;
   openRecentProject(id: string): Promise<LocalOpenOutcome<string>>;

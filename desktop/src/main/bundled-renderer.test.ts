@@ -98,6 +98,33 @@ describe("bundled Desktop renderer", () => {
     }
   });
 
+  it.each(["https://grida.co", "http://localhost:3000"])(
+    "admits example assets only for images and media in %s Desktop",
+    async (editorBaseUrl) => {
+      const request = createBundledRendererHandler(bundle, editorBaseUrl);
+      const page = await request(
+        new Request(`${BUNDLED_RENDERER_BASE_URL}/desktop/welcome?preset=video`)
+      );
+      const directives = page.headers
+        .get("content-security-policy")!
+        .split("; ");
+      const host = "examples.grida.co";
+      const allowed = directives.filter((entry) => entry.includes(host));
+      expect(allowed.map((entry) => entry.split(" ")[0]).sort()).toEqual([
+        "img-src",
+        "media-src",
+      ]);
+      for (const entry of allowed)
+        expect(
+          entry.split(" ").filter((source) => source.includes(host))
+        ).toEqual(["https://examples.grida.co/assets/"]);
+      expect(directives).toContain(
+        "connect-src 'self' blob: data: grida-workspace://workspace"
+      );
+      expect(directives).toContain("script-src 'self' 'wasm-unsafe-eval'");
+    }
+  );
+
   it("serves Workbench and its tools with the packaged Canvas WASM", async () => {
     const request = createBundledRendererHandler(bundle);
     for (const pathname of [

@@ -14,6 +14,7 @@ import {
 } from "./python/layout.mjs";
 import {
   buildNativeAgentArtifacts,
+  nativeBuild,
   stageNativeAgent,
   verifyNativeAgent,
   verifyNativeAgentRuntime,
@@ -58,6 +59,9 @@ describe("Desktop package file filter", () => {
     expect(ignore("/.acp-dev/home/adapters/claude.mjs")).toBe(true);
     expect(ignore("/.native-resources")).toBe(true);
     expect(ignore("/.native-resources/native-agent/grida-agent")).toBe(true);
+    expect(
+      ignore("/.native-resources/native-agent/grida-desktop-registry")
+    ).toBe(true);
     expect(
       ignore("/.native-resources/native-agent/agent-kit-sandbox-helper")
     ).toBe(true);
@@ -180,10 +184,11 @@ describe("Desktop native agent package", () => {
     fs.mkdirSync(resources);
     fs.mkdirSync(target, { recursive: true });
     const bytes = fixtureBinary({ os: osName, cpu });
-    fs.writeFileSync(
-      path.join(target, osName === "win32" ? "grida-agent.exe" : "grida-agent"),
-      bytes
-    );
+    for (const name of ["grida-agent", "grida-desktop-registry"])
+      fs.writeFileSync(
+        path.join(target, osName === "win32" ? name + ".exe" : name),
+        bytes
+      );
     if (helper && osName !== "win32") {
       fs.writeFileSync(path.join(target, "agent-kit-sandbox-helper"), bytes);
     }
@@ -194,6 +199,38 @@ describe("Desktop native agent package", () => {
       close: () => fs.rmSync(root, { recursive: true, force: true }),
     };
   }
+
+  it("stages examples without chat in Windows development only", () => {
+    const options = { development: true };
+    const fixture = stage("win32", "x64");
+    try {
+      fs.unlinkSync(path.join(fixture.target, "grida-agent.exe"));
+      expect(nativeBuild("win32", "x64", options)).toEqual({
+        selection: [
+          "-p",
+          "grida-desktop-registry",
+          "--bin",
+          "grida-desktop-registry",
+        ],
+        names: ["grida-desktop-registry.exe"],
+      });
+      stageNativeAgent(
+        fixture.resources,
+        fixture.artifacts,
+        "win32",
+        "x64",
+        options
+      );
+      expect(
+        fs.readdirSync(path.join(fixture.resources, "native-agent"))
+      ).toEqual(["grida-desktop-registry.exe"]);
+      expect(() =>
+        verifyNativeAgent(fixture.resources, "win32", "x64")
+      ).toThrow("resource contents do not match");
+    } finally {
+      fixture.close();
+    }
+  });
 
   // Four ASAR builds and verifier subprocesses can exceed 5s on Intel macOS CI.
   it("allows installers only after staging and verifying this package", async () => {
@@ -448,9 +485,15 @@ describe("Desktop native agent package", () => {
       const fixture = stage(platform, arch);
       try {
         stageNativeAgent(fixture.resources, fixture.artifacts, platform, arch);
-        expect(() =>
-          verifyNativeAgent(fixture.resources, platform, arch)
-        ).not.toThrow();
+        const directory = path.join(fixture.resources, "native-agent");
+        const suffix = platform === "win32" ? ".exe" : "";
+        const registry = "grida-desktop-registry" + suffix;
+        expect(verifyNativeAgent(fixture.resources, platform, arch)).toBe(
+          path.join(directory, "grida-agent" + suffix)
+        );
+        expect(fs.readFileSync(path.join(directory, registry))).toEqual(
+          fs.readFileSync(path.join(fixture.target, registry))
+        );
         expect(() =>
           stageNativeAgent(fixture.resources, fixture.artifacts, platform, arch)
         ).toThrow("already exists");
@@ -458,6 +501,11 @@ describe("Desktop native agent package", () => {
           path.join(fixture.resources, "native-agent", "unexpected"),
           ""
         );
+        expect(() =>
+          verifyNativeAgent(fixture.resources, platform, arch)
+        ).toThrow("resource contents do not match");
+        fs.unlinkSync(path.join(directory, "unexpected"));
+        fs.unlinkSync(path.join(directory, registry));
         expect(() =>
           verifyNativeAgent(fixture.resources, platform, arch)
         ).toThrow("resource contents do not match");
@@ -586,6 +634,16 @@ it("keeps native wheel loading scoped to the bundled interpreter", async () => {
     )
       throw new Error("Missing macOS signing policy");
     const contents = path.resolve("Grida.app", "Contents");
+    const registry = path.join(
+      contents,
+      "Resources",
+      "native-agent",
+      "grida-desktop-registry"
+    );
+    expect(signing.ignore(registry)).toBe(false);
+    expect(signing.optionsForFile(registry)).toMatchObject({
+      hardenedRuntime: true,
+    });
     const root = path.join(contents, "Resources", "managed-python");
     const interpreter = path.join(root, python);
     expect(signing.ignore(interpreter)).toBe(false);

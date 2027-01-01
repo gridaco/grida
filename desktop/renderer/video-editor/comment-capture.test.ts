@@ -313,6 +313,90 @@ it("sends only the clicked frame for a timeline ruler comment", async () => {
   expect(capture?.label).toBe("Timeline · Frame 19");
 });
 
+it.each([false, true])(
+  "sends only the project interval when dragging across a selected clip (backward: %s)",
+  async (backward) => {
+    const occurrence = "cut/2";
+    const document: EditorViewSnapshot = {
+      ...snapshot,
+      scope: "cut",
+      selections: [{ kind: "placement", occurrence }],
+    };
+    const timelineRange = { startFrame: 48, endFrameExclusive: 120 };
+    const start: CommentPoint = [backward ? 840 : 360, 80];
+    const end: CommentPoint = [backward ? 360 : 840, 120];
+    const describeTarget = vi.fn<TimelineController["describeTarget"]>();
+    const capture = await captureVideoComment({
+      inspect: inspection(),
+      timeline: { describeTarget },
+      project: "Film",
+      surface: "timeline",
+      start,
+      end,
+      timelineTarget: {
+        document,
+        frame: backward ? 119 : 48,
+        hit: {
+          kind: "clip",
+          clip: {
+            placement: {
+              ...placement(occurrence, "forest"),
+              project: [40, 128],
+            },
+            x: 300,
+            right: 860,
+            changedRanges: [],
+          },
+        },
+      },
+      timelineRange,
+    });
+    expect(describeTarget).not.toHaveBeenCalled();
+    expect(capture?.anchor).toEqual({ at: end, timelineRange, backward });
+    expect(capture?.image).toBeUndefined();
+    expect(JSON.parse(capture!.context)).toEqual({
+      version: 1,
+      project: "Film",
+      surface: "timeline",
+      sessionId: "film-session",
+      revision: 3,
+      scope: "cut",
+      fps: [24, 1],
+      timelineRange,
+      targets: [],
+    });
+    expect(FilmChatContext.comment(capture!)).toMatchObject({
+      modelText: `Nothing editor context captured with this comment\n${capture!.context}`,
+      displayParts: [
+        {
+          kind: "film.comment",
+          version: 1,
+          data: { label: "Timeline · Frames 48–119" },
+        },
+      ],
+    });
+  }
+);
+
+it("rejects a range when the document captured at pointer down has changed", async () => {
+  const isCurrent = vi.fn<EditorViewInspection["isCurrent"]>(() => false);
+  const capture = await captureVideoComment({
+    inspect: inspection({ isCurrent }),
+    timeline: emptyTimeline,
+    surface: "timeline",
+    start: [10, 20],
+    end: [40, 20],
+    timelineTarget: {
+      document: snapshot,
+      frame: 0,
+      hit: { kind: "time", frame: 0 },
+    },
+    timelineRange: { startFrame: 0, endFrameExclusive: 6 },
+  });
+  expect(isCurrent).toHaveBeenCalledWith(snapshot);
+  expect(capture).toBeUndefined();
+});
+
 const timelineSidebar: Omit<
   Parameters<typeof captureVideoComment>[0],
   "inspect"
@@ -326,6 +410,28 @@ const timelineSidebar: Omit<
   timeline: emptyTimeline,
   timelineSidebar: true,
 };
+
+it("cannot attach a time range to a track header or timeline file", async () => {
+  const inspect = inspection({ document: () => snapshot });
+  const row = {
+    label: "V1",
+    target: { kind: "track", scope: "root", track: "V1" },
+  } as const;
+  for (const sidebarRow of [row, undefined]) {
+    const capture = await captureVideoComment({
+      ...timelineSidebar,
+      inspect,
+      timelineTarget: timelineCommentAt(
+        inspect,
+        timelineSidebar.start,
+        true,
+        sidebarRow
+      ),
+      timelineRange: { startFrame: 0, endFrameExclusive: 6 },
+    });
+    expect(capture).toBeUndefined();
+  }
+});
 
 function placement(
   path: string,

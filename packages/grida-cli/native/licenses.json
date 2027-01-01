@@ -1,7 +1,7 @@
 {
   "format": 1,
   "generator": "cargo-about 0.8.2",
-  "cargo_lock_sha256": "6929f860f3bdde068828bdcc3fc4400a49648eb8f6a8b1b34ed381db5689893b",
+  "cargo_lock_sha256": "2c0eb773149c3d547b0ee087914e507af36fcab4d384ec9335fdf994b7456b3d",
   "targets": [
     "x86_64-apple-darwin",
     "aarch64-apple-darwin",
@@ -218,6 +218,12 @@
       "repository": "https://github.com/rust-lang/cc-rs"
     },
     {
+      "name": "cfg_aliases",
+      "version": "0.2.2",
+      "license": "MIT",
+      "repository": "https://github.com/katharostech/cfg_aliases"
+    },
+    {
       "name": "cfg-if",
       "version": "1.0.5",
       "license": "MIT OR Apache-2.0",
@@ -288,6 +294,12 @@
       "version": "0.10.2",
       "license": "Apache-2.0 OR MIT",
       "repository": "https://github.com/RustCrypto/formats"
+    },
+    {
+      "name": "constant_time_eq",
+      "version": "0.6.2",
+      "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+      "repository": "https://codeberg.org/cesarb/constant_time_eq"
     },
     {
       "name": "convert_case",
@@ -932,6 +944,12 @@
       "repository": "https://github.com/awxkee/moxcms.git"
     },
     {
+      "name": "nix",
+      "version": "0.32.0",
+      "license": "MIT",
+      "repository": "https://github.com/nix-rust/nix"
+    },
+    {
       "name": "notify-types",
       "version": "2.3.1",
       "license": "MIT OR Apache-2.0",
@@ -1272,6 +1290,12 @@
       "version": "0.23.45",
       "license": "Apache-2.0 OR ISC OR MIT",
       "repository": "https://github.com/rustls/rustls"
+    },
+    {
+      "name": "rustversion",
+      "version": "1.0.23",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/dtolnay/rustversion"
     },
     {
       "name": "same-file",
@@ -1718,6 +1742,12 @@
       "repository": "https://github.com/snapview/tungstenite-rs"
     },
     {
+      "name": "typed-path",
+      "version": "0.13.0",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/chipsenkbeil/typed-path"
+    },
+    {
       "name": "typenum",
       "version": "1.20.1",
       "license": "MIT OR Apache-2.0",
@@ -1962,6 +1992,18 @@
       "version": "0.11.8",
       "license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x"
+    },
+    {
+      "name": "zip",
+      "version": "9.10.1",
+      "license": "MIT",
+      "repository": "https://github.com/zip-rs/zip2"
+    },
+    {
+      "name": "zlib-rs",
+      "version": "0.6.8",
+      "license": "Zlib",
+      "repository": "https://github.com/trifectatechfoundation/zlib-rs"
     },
     {
       "name": "zmij",

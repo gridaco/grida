@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use agent_kit_core::{ChangeId, ConversationOwnerId, ModelId, SessionId};
 use clap::{Arg, ArgAction, ArgMatches, Command as ClapCommand, parser::ValueSource};
 use grida_agent::process::RunQuestions;
+use grida_registry::{valid_digest, valid_id, valid_registry};
 use unicode_general_category::{GeneralCategory, get_general_category};
 
 use crate::{Failure, FailureCode, Topic};
@@ -47,6 +48,14 @@ pub struct Options {
 pub struct Invocation {
     pub options: Options,
     pub command: Command,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitArgs {
+    pub directory: Option<String>,
+    pub example: String,
+    pub registry: Option<String>,
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +200,7 @@ pub enum Command {
     Help(Topic),
     Version,
     Docs(Topic),
+    Init(InitArgs),
     /// `grida fx …`: Grida FX's command line. The npm launcher hands it to `@grida/fx` before
     /// this executable runs; its arguments belong to FX and are not read here.
     Fx,
@@ -280,6 +290,9 @@ const BOOLEANS: &[&str] = &[
     "receipt-only",
 ];
 const STRINGS: &[&str] = &[
+    "example",
+    "registry",
+    "sha256",
     "storage",
     "org",
     "org-id",
@@ -618,6 +631,9 @@ pub fn parse(argv: &[String]) -> Result<Invocation, Failure> {
             .collect::<Vec<_>>()
             .as_slice()
         {
+            ["init"] if argv.len() == 1 => Command::Help(Topic::Init),
+            ["init"] => Command::Init(parse_init(&tokens, None)?),
+            ["init", directory] => Command::Init(parse_init(&tokens, Some(directory))?),
             [
                 "ai",
                 "providers",
@@ -654,6 +670,26 @@ pub fn parse(argv: &[String]) -> Result<Invocation, Failure> {
         },
     };
     invocation(command)
+}
+
+fn parse_init(tokens: &Tokens, directory: Option<&str>) -> Result<InitArgs, Failure> {
+    tokens.allowed(true, &["example", "registry", "sha256"])?;
+    let example = tokens.required("example")?;
+    let registry = tokens.value("registry");
+    let sha256 = tokens.value("sha256");
+    if directory.is_some_and(|path| path.trim().is_empty() || has_control_or_format(path))
+        || !valid_id(example)
+        || registry.is_some_and(|url| !valid_registry(url))
+        || sha256.is_some_and(|digest| !valid_digest(digest))
+    {
+        return Err(Failure::usage());
+    }
+    Ok(InitArgs {
+        directory: directory.map(str::to_owned),
+        example: example.to_owned(),
+        registry: registry.map(str::to_owned),
+        sha256: sha256.map(str::to_owned),
+    })
 }
 
 fn parse_chat(tokens: &Tokens, topic: &str) -> Result<ChatCommand, Failure> {
@@ -1163,6 +1199,94 @@ mod tests {
     }
     fn parsed(values: &[&str]) -> Invocation {
         parse(&args(values)).unwrap()
+    }
+
+    #[test]
+    fn init_help_is_offline_and_a_directory_is_one_argument() {
+        for argv in [vec!["init"], vec!["init", "--help"], vec!["help", "init"]] {
+            assert_eq!(parsed(&argv).command, Command::Help(Topic::Init));
+        }
+        assert_eq!(
+            parsed(&["docs", "init"]).command,
+            Command::Docs(Topic::Init)
+        );
+        assert_eq!(
+            parsed(&["init", "--example", "film-tom-tom"]).command,
+            Command::Init(InitArgs {
+                directory: None,
+                example: "film-tom-tom".into(),
+                registry: None,
+                sha256: None,
+            })
+        );
+        let pin = "ab".repeat(32);
+        let registry = "https://example.org/registry/v1/index.json";
+        let invocation = parsed(&[
+            "--json",
+            "init",
+            "--example=film-tom-tom",
+            "my film",
+            "--registry",
+            registry,
+            "--sha256",
+            &pin,
+            "--no-input",
+        ]);
+        assert!(invocation.options.json && invocation.options.no_input);
+        assert_eq!(
+            invocation.command,
+            Command::Init(InitArgs {
+                directory: Some("my film".into()),
+                example: "film-tom-tom".into(),
+                registry: Some(registry.into()),
+                sha256: Some(pin),
+            })
+        );
+    }
+
+    #[test]
+    fn init_accepts_registry_ids_without_a_project_type_prefix() {
+        for id in ["starter", "2026-kit", "brand-assets-2"] {
+            assert!(matches!(
+                parsed(&["init", "--example", id]).command,
+                Command::Init(args) if args.example == id
+            ));
+        }
+        for id in ["Starter", "-kit", "kit-", "kit--2", "kit_2"] {
+            let argv = args(&["init", &format!("--example={id}")]);
+            assert_eq!(parse(&argv).unwrap_err(), Failure::usage(), "{id}");
+        }
+    }
+
+    #[test]
+    fn init_rejects_invalid_arguments_before_accessing_the_registry() {
+        let example = "--example=film-tom-tom";
+        for argv in [
+            vec!["init", "my-film"],
+            vec!["init", "--json"],
+            vec!["init", "--registry=https://example.org/index.json"],
+            vec!["init", "--example="],
+            vec!["init", "--example=../project"],
+            vec!["init", example, example],
+            vec!["init", example, ""],
+            vec!["init", example, "my\nfilm"],
+            vec!["init", example, "one", "two"],
+            vec!["init", example, "--sha256=deadbeef"],
+            vec!["init", example, "--registry=http://example.org/index.json"],
+            vec!["init", example, "--registry=https://user@example.org/file"],
+            vec!["init", example, "--registry=https://example.org/file?token"],
+            vec!["init", example, "--registry=https://example.org/file#v1"],
+            vec!["init", example, "--force"],
+            vec!["init", example, "--key-stdin"],
+            vec!["init", example, "--provider=grida"],
+            vec!["auth", "status", example],
+        ] {
+            assert_eq!(
+                parse(&args(&argv)).unwrap_err(),
+                Failure::usage(),
+                "{argv:?}"
+            );
+        }
     }
 
     #[test]
