@@ -19,6 +19,9 @@ such as animated GIF or transparency, run `grida-fx nodes fx/image.generate@2`
 or `grida-fx nodes fx/video.generate@1` on its own with the same command
 access. Choose an eligible matching `model@provider` selector with `--route`.
 For a provider-only request, choose a compatible model on that provider.
+For a WebP still, use a PNG route and add `--export-format webp`. FX converts
+the PNG locally. Omit quality for lossless color or add `--export-quality 85`
+for lossy color. Both keep transparency.
 Choose OpenRouter for GIF when available and add `--output-format gif`.
 Choose a supported BYOK route for transparent output and add
 `--background transparent`. If the requested provider or model is unavailable,

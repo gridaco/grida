@@ -149,6 +149,11 @@ available on the OpenRouter GPT Image 2.6 Sunburst and Flare routes. Ask for
 an available model or run `grida-fx nodes image.generate` in the attached
 chat command to see its routes.
 
+With bundled FX 0.17 or later, ask for a WebP still to have Desktop convert
+the generated PNG locally and keep the WebP in chat. The default is lossless.
+You can request a quality from 0 to 100 for lossy color. Both modes preserve
+transparency.
+
 In a source build with the subscription image preview enabled, **Automatic**
 prefers a connected ChatGPT subscription when you ask for one opaque PNG from
 text in a Desktop workspace chat. You can choose **ChatGPT Subscription**

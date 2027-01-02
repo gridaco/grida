@@ -1634,6 +1634,59 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       });
     }
 
+    it("retains a WebP exported from a PNG route and reopens it offline", async () => {
+      const routes = await worker();
+      const sessionId = "cli-webp";
+      const offer = (await routes.resolve({ sessionId }, true))!;
+      const scope = {
+        sessionId,
+        turnId: "turn",
+        callId: "operation",
+        toolCallId: "tool",
+        imageBinding: offer.binding,
+      };
+      submit.mockResolvedValueOnce(
+        Response.json({ data: [{ b64_json: PNG }] })
+      );
+      const session = (await routes.openCommand(scope))!;
+      try {
+        const stdout = await runCommand(session, [
+          "call",
+          "image.generate",
+          "--prompt",
+          "A blue square",
+          "--export-format",
+          "webp",
+          "--live",
+          "--json",
+        ]);
+        const [activity] = routes.commandActivity(sessionId, "turn", "tool");
+        expect(activity).toMatchObject({
+          status: "ok",
+          outputs: [{ name: "image", mediaType: "image/webp" }],
+        });
+        const file = activity!.outputs![0]!;
+        expect(stdout).toContain(file.path);
+        expect(path.extname(file.path)).toBe(".webp");
+        const bytes = await fs.readFile(file.path);
+        expect(bytes.subarray(8, 16).toString("ascii")).toBe("WEBPVP8L");
+        const payload = submit.mock.calls[0]![1];
+        expect(payload.output_format ?? "png").toBe("png");
+        expect(payload).not.toHaveProperty("export");
+      } finally {
+        await session.close();
+      }
+      await keys.remove("openrouter");
+      const reopened = await worker();
+      expect(await reopened.recoverCommand(scope, "status")).toMatchObject([
+        { status: "ok" },
+      ]);
+      expect(reopened.commandActivity(sessionId, "turn", "tool")).toEqual(
+        routes.commandActivity(sessionId, "turn", "tool")
+      );
+      expect(submit).toHaveBeenCalledTimes(1);
+    }, 30_000);
+
     it("returns a chat file through the ordinary CLI and reopens its receipt offline", async () => {
       const first = await worker();
       const sessionId = "cli-image";
