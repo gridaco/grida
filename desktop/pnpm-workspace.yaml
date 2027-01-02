@@ -48,11 +48,11 @@ overrides:
 
 # Exactly the first-party FX and Nothing artifacts reviewed for Desktop.
 minimumReleaseAgeExclude:
-  - "@grida/fx-darwin-arm64@0.16.0"
-  - "@grida/fx-darwin-x64@0.16.0"
-  - "@grida/fx-linux-arm64-gnu@0.16.0"
-  - "@grida/fx-linux-x64-gnu@0.16.0"
-  - "@grida/fx@0.16.0"
+  - "@grida/fx-darwin-arm64@0.17.1"
+  - "@grida/fx-darwin-x64@0.17.1"
+  - "@grida/fx-linux-arm64-gnu@0.17.1"
+  - "@grida/fx-linux-x64-gnu@0.17.1"
+  - "@grida/fx@0.17.1"
   - "@nothing-sdk/editor@0.9.11"
   - "@nothing-sdk/runtime-darwin-arm64@0.9.11"
   - "@nothing-sdk/runtime-linux-x64-gnu@0.9.11"

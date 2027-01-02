@@ -19,6 +19,12 @@ Use the matching `grida.fx` SDK for local workflows such as batch resizing.
 Write generated assets to a fresh project directory. Use `grida-fx`
 directly for hosted operations or when the Python SDK is unavailable.
 
+For an existing PNG still, or a PNG from a generation or edit step, use
+`fx/image.encode@1` with `image` set to the file and `format: webp`. FX encodes
+locally and preserves transparency. Omit `quality` for lossless color or use
+`quality: 85` for lossy color. Check the named output with
+`grida-fx inspect RUN --verify`. Reuse a retained PNG for another export.
+
 ## Work with examples and workflows
 
 Use an authored workflow when the user wants an editable or reusable workflow.
